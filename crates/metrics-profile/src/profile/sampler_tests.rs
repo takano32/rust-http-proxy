@@ -13,7 +13,9 @@ use crate::profile::threads::{SYSCALL_NRS, state_names};
 fn the_sampler_accumulates_per_role_deltas() {
     let dir = std::env::temp_dir().join(format!("t143-sampler-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    // `schedstat` は `"run_time_ns wait_time_ns nr_timeslices"` の 1 行 (`None` で置かない)
+    // `schedstat` は `"run_time_ns wait_time_ns nr_timeslices"` の 1 行 (`None` で置かない)。
+    // 走った ns は tick とそろえる (CPU は走った ns の差で数えるので。T41.2)
+    let tick_ns = 1_000_000_000 / clock_tick();
     let write = |tid: u32, comm: &str, ticks: u64, syscall: Option<&str>, delay_ns: Option<u64>| {
         let d = dir.join(tid.to_string());
         std::fs::create_dir_all(&d).unwrap();
@@ -32,7 +34,11 @@ fn the_sampler_accumulates_per_role_deltas() {
             }
         }
         match delay_ns {
-            Some(ns) => std::fs::write(d.join("schedstat"), format!("999 {} 3\n", ns)).unwrap(),
+            Some(ns) => std::fs::write(
+                d.join("schedstat"),
+                format!("{} {} 3\n", ticks * tick_ns, ns),
+            )
+            .unwrap(),
             None => {
                 let _ = std::fs::remove_file(d.join("schedstat"));
             }
@@ -112,13 +118,14 @@ fn the_sampler_accumulates_per_role_deltas() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **休眠のまま ticks が同じスレッドは `syscall`・`schedstat` を読み直さない** (T29.21)。
-/// 走ったスレッド (ticks が進んだ / 状態が `S` でない) は毎回読む。
+/// **休眠のまま ticks が同じスレッドは `syscall` を読み直さない** (T29.21)。
+/// 走ったスレッド (ticks が進んだ / 状態が `S` でない) は毎回読む。`schedstat` は毎回読み、
+/// tick が同じでも 3 ms 走ったスレッドの CPU は走った ns の差で入る (T41.2)。
 #[test]
 fn the_sampler_skips_unchanged_sleeping_threads() {
     let dir = std::env::temp_dir().join(format!("t2921-skip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let write = |tid: u32, state: char, ticks: u64, nr: i64, delay_ns: u64| {
+    let write = |tid: u32, state: char, ticks: u64, run_ns: u64, nr: i64, delay_ns: u64| {
         let d = dir.join(tid.to_string());
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
@@ -127,7 +134,7 @@ fn the_sampler_skips_unchanged_sleeping_threads() {
         )
         .unwrap();
         std::fs::write(d.join("syscall"), format!("{nr} 0x0\n")).unwrap();
-        std::fs::write(d.join("schedstat"), format!("999 {delay_ns} 3\n")).unwrap();
+        std::fs::write(d.join("schedstat"), format!("{run_ns} {delay_ns} 3\n")).unwrap();
     };
     let slot = |nr: i64| state_slot(Some(nr), 'S').0;
     let (a, b) = (SYSCALL_NRS[0], SYSCALL_NRS[1]);
@@ -135,12 +142,17 @@ fn the_sampler_skips_unchanged_sleeping_threads() {
     let p = Profile::default();
     let mut s = Sampler::new(dir.clone(), 1);
     // 1 回目は全部読む
-    write(2, 'S', 5, a, 1_000);
-    write(3, 'R', 5, a, 1_000);
+    write(2, 'S', 5, 50_000_000, a, 1_000);
+    write(3, 'R', 5, 50_000_000, a, 1_000);
     s.sample(&p);
-    // 2 回目: 中身を書き換えるが、tid 2 は休眠のまま ticks も同じ → 前回の値のまま
-    write(2, 'S', 5, b, 9_000);
-    write(3, 'R', 5, b, 9_000);
+    assert_eq!(
+        p.cpu_source(),
+        "schedstat",
+        "どのスレッドも走った ns で数えた"
+    );
+    // 2 回目: 中身を書き換えるが、tid 2 は休眠のまま走った ns も同じ → `syscall` は前回の値のまま
+    write(2, 'S', 5, 50_000_000, b, 9_000);
+    write(3, 'R', 5, 50_000_000, b, 9_000);
     s.sample(&p);
     assert_eq!(
         s.pending[o].states[slot(a)],
@@ -150,23 +162,33 @@ fn the_sampler_skips_unchanged_sleeping_threads() {
     assert_eq!(s.pending[o].states[slot(b)], 1, "tid 3 (R) は読み直した");
     assert_eq!(
         s.pending_run_delay[o],
-        1_000 + 9_000,
-        "tid 2 の待ちは前のまま"
+        1_000 + 1_000 + 8_000 + 8_000,
+        "`schedstat` は毎回読むので、待ちの増えはどちらも入る (T41.2)"
     );
-    // 3 回目: tid 2 の ticks が進んだ → 読み直し、待ちの増えは累計の差でまとめて入る
-    write(2, 'S', 6, b, 9_000);
+    // 3 回目: tid 2 は tick が同じまま 3 ms 走った → `syscall` は読み直さないが (tick で決める)、
+    // CPU は走った ns の差で 3 ms ぶん入る (T41.2)
+    let cpu = s.pending[o].cpu_us;
+    write(2, 'S', 5, 53_000_000, b, 9_000);
     s.sample(&p);
-    assert_eq!(s.pending[o].states[slot(b)], 1 + 1 + 1);
     assert_eq!(
-        s.pending_run_delay[o],
-        9_000 + 9_000,
-        "待ちの増えが消えない"
+        s.pending[o].states[slot(a)],
+        2 + 1 + 1,
+        "tid 2 は読み直していない"
     );
+    assert_eq!(
+        s.pending[o].cpu_us - cpu,
+        3_000,
+        "tick に満たない CPU が 0 と数えられた"
+    );
+    // 4 回目: tid 2 の ticks が進んだ → 読み直す
+    write(2, 'S', 6, 60_000_000, b, 9_000);
+    s.sample(&p);
+    assert_eq!(s.pending[o].states[slot(b)], 1 + 1 + 1 + 1);
     assert_eq!(p.sampler(), SamplerState::On);
     // 自分 (標本を取るスレッド) の `syscall` は開かずに `read` (読めばそう見える)
     s.self_tid = Some(3);
     std::fs::remove_file(dir.join("3").join("syscall")).unwrap();
-    write(2, 'S', 7, b, 9_000);
+    write(2, 'S', 7, 70_000_000, b, 9_000);
     let reading = s.pending[o].states[slot(READ_NR)];
     s.sample(&p);
     assert_eq!(s.pending[o].states[slot(READ_NR)], reading + 1);
@@ -517,5 +539,77 @@ fn the_conn_cpu_is_split_by_the_state_of_the_connection_the_thread_holds() {
     assert_eq!(split, [0, 0, 0]);
     assert_eq!(super::split_slot(Some(ConnState::Queued)), 0);
     assert_eq!(super::split_slot(Some(ConnState::Parked)), 2);
+    // `schedstat` が無いので tick で数えた
+    assert_eq!(p.cpu_source(), "stat");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// スレッドの CPU は走った ns の差で数え、us への丸めは累計の側で取る (T41.2)。
+/// 走った ns が今か前回のどちらかに無ければ tick の差 (今までの数え方)。
+#[test]
+fn the_cpu_is_counted_from_the_run_time_in_ns() {
+    let tick = 1_000_000 / clock_tick();
+    // ns の差 (tick は見ない)
+    assert_eq!(
+        cpu_delta_us((5, Some(53_000_000)), Some((5, Some(50_000_000))), tick),
+        3_000
+    );
+    // 600 ns ずつ 3 回で 1 us 以上: 累計を割った差なので消えない
+    let mut sum = 0;
+    let mut before = 1_000_000;
+    for _ in 0..3 {
+        let now = before + 600;
+        sum += cpu_delta_us((0, Some(now)), Some((0, Some(before))), tick);
+        before = now;
+    }
+    assert_eq!(sum, 1, "1 us 未満の増分が標本ごとに消えた");
+    // はじめて見たスレッドは生まれてからのぶん
+    assert_eq!(cpu_delta_us((9, Some(2_500_000)), None, tick), 2_500);
+    assert_eq!(cpu_delta_us((9, None), None, tick), 9 * tick);
+    // 片方に走った ns が無ければ tick の差 (`schedstat` が読めた / 読めなくなった秒に 1 生分を積まない)
+    assert_eq!(cpu_delta_us((7, Some(1)), Some((5, None)), tick), 2 * tick);
+    assert_eq!(cpu_delta_us((7, None), Some((5, Some(1))), tick), 2 * tick);
+}
+
+/// tick に満たない CPU を少しずつ使う `conn` 役のスレッドも、`conn_split` に 0 でなく入る (T41.2)。
+///
+/// 前は 1 秒に 3 ms ずつ使う中継のスレッドが、tick (10 ms) を跨いだ秒にだけ 10 ms と数えられ、
+/// 跨がない秒は 0 だった。
+#[test]
+fn a_thread_using_less_than_a_tick_is_not_counted_as_zero() {
+    use crate::recent::ConnTable;
+    let dir = std::env::temp_dir().join(format!("t41-2-subtick-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |ticks: u64, run_ns: u64| {
+        let d = dir.join("2");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("2 (conn) S 1 1 0 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 8 0 100 0\n"),
+        )
+        .unwrap();
+        std::fs::write(d.join("schedstat"), format!("{run_ns} 0 3\n")).unwrap();
+    };
+    let table = ConnTable::new();
+    let relaying = table
+        .register(1, "192.0.2.1", Instant::now())
+        .expect("登録できる");
+    relaying.begin_tunnel("example.com:443");
+    relaying.set_tid(2);
+    let p = Profile::default();
+    let mut s = Sampler::new(dir.clone(), 1);
+    write(1, 10_000_000);
+    s.sample_unless_same_with(&p, None, Some(&table));
+    let _ = s.take();
+    // 5 秒の窓: 1 秒に 3 ms ずつ、tick は 1 のまま (10 ms に届かない)
+    for i in 1..=3 {
+        write(1, 10_000_000 + i * 3_000_000);
+        s.sample_unless_same_with(&p, None, Some(&table));
+    }
+    let (threads, top, _, split) = s.take();
+    assert_eq!(threads[ROLE_CONN].cpu_us, 9_000);
+    assert_eq!(split, [0, 9_000, 0], "中継の CPU が 0 と数えられた");
+    assert_eq!(top[0].cpu_us, 9_000);
+    assert_eq!(p.cpu_source(), "schedstat");
     let _ = std::fs::remove_dir_all(&dir);
 }

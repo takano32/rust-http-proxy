@@ -21,6 +21,8 @@ pub struct Profile {
     stage_totals: Mutex<Stages>,
     /// スレッドの標本の状態 ([`SamplerState`])
     sampler: std::sync::atomic::AtomicU8,
+    /// 役割ごとの CPU を `schedstat` の走った ns で数えているか (`/profile` の `cpu_source`。T41.2)
+    cpu_ns: std::sync::atomic::AtomicBool,
     /// 表に無いシステムコール番号と回数 (`sys_N` で出す。最大 [`MAX_UNKNOWN`] 種)
     unknown: Mutex<Vec<(i64, u64)>>,
 }
@@ -99,6 +101,22 @@ impl Profile {
     /// スレッドの標本の状態。
     pub fn sampler(&self) -> SamplerState {
         SamplerState::from_u8(self.sampler.load(Ordering::Relaxed))
+    }
+
+    /// 役割ごとの CPU を何で数えたかを書く (`profile-sample` スレッドだけが呼ぶ。T41.2)。
+    pub(crate) fn set_cpu_ns(&self, ns: bool) {
+        self.cpu_ns.store(ns, Ordering::Relaxed);
+    }
+
+    /// 役割ごとの CPU (`threads` の `cpu_us`・`threads_top`・`conn_split`) を何で数えたか (T41.2)。
+    /// `"schedstat"` = スレッドごとの `schedstat` の走った ns の差、`"stat"` = `stat` の
+    /// utime + stime (10 ms の tick) の差。この欄の無い版 (T41.2 より前) は `"stat"` と同じ。
+    pub fn cpu_source(&self) -> &'static str {
+        if self.cpu_ns.load(Ordering::Relaxed) {
+            "schedstat"
+        } else {
+            "stat"
+        }
     }
 
     /// 表に無いシステムコール番号を 1 回数える (`/profile` に `sys_N` で出す)。

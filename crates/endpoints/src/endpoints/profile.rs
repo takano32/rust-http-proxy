@@ -129,12 +129,14 @@ const SHUTDOWN_QUERY: &str = "res=60";
 fn write_head(out: &mut String, p: &Profile, res: usize) {
     // 応答の形の版は**いちばん先頭の鍵** (T14.49)
     out.push_str(SCHEMA_HEAD);
+    // `cpu_source` (T41.2): 役割ごとの CPU を何で数えたか (`schedstat` の ns / `stat` の tick)
     let _ = write!(
         out,
-        "\"interval_secs\":{},\"sample_ms\":{},\"sampler\":\"{}\",\"bounds_ms\":[",
+        "\"interval_secs\":{},\"sample_ms\":{},\"sampler\":\"{}\",\"cpu_source\":\"{}\",\"bounds_ms\":[",
         profile::RESOLUTIONS[res].0,
         profile::sample_ms(),
-        p.sampler().name()
+        p.sampler().name(),
+        p.cpu_source()
     );
     join(out, crate::history::WINDOW_BOUNDS_MS.iter(), |o, b| {
         let _ = write!(o, "{}", b);

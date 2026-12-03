@@ -37,7 +37,9 @@
 #   を秒と割合で、要求の分 ÷ その窓の要求の数 (us/要求) を添えて。**表示だけ** (判定表は変えない)。材料は
 #   `--profile` (24 時間ぶんの `/profile?res=60`。`collect-deployed.sh` がスナップショットの隣に置く
 #   `-profile_res_60.json`) があればそちら、無ければスナップショットの `/profile` の部で、どちらを使ったかと
-#   窓の長さを行に書く。`conn_split` の無い版 (0.39.11 より前) では行ごと出さない
+#   窓の長さを行に書く。`conn_split` の無い版 (0.39.11 より前) では行ごと出さない。
+#   T41.2 から `/profile` の頭に `cpu_source` (役割ごとの CPU を `schedstat` の ns と `stat` の tick のどちらで
+#   数えたか) があり、あればその数え方も行に書く (無い版は tick で、行は前と同じ)
 #
 # 使い方: scripts/snapshot-summary.py SNAP.json [--prev PREV.json] [--status-before STATUS.json]
 #                                     [--profile PROFILE60.json]
@@ -76,6 +78,8 @@ HIT_RATIO_MIN_PER_DAY = 100
 DEFAULT_LIMIT_BYTES = 4 * 1024 * 1024
 # `conn` 役の CPU の内訳の名前 (`/profile` の頭の `conn_split`。T39.11) の読み方 (T40.1)。知らない名前はそのまま出す
 CONN_SPLIT_LABELS = {"request": "要求", "relay": "中継", "idle": "空き"}
+# 役割ごとの CPU の数え方 (`/profile` の頭の `cpu_source`。T41.2) の読み方。知らない値はそのまま出す
+CPU_SOURCE_LABELS = {"schedstat": "`schedstat` の ns (T41.2)", "stat": "`stat` の 10 ms の tick"}
 
 
 # 包みを開かずに読む (`proxydata.load_json`。T34.134 で寄せた)
@@ -430,6 +434,10 @@ def conn_split_line(d, profile60):
         for name, us in zip(t["names"], t["us"]))
     text = (f"{shown}、計 {total / 1e6:,.2f} 秒 ({src} {num(t['samples'])} 標本 × {t['interval_secs']} 秒"
             f" = {span_text(t['secs'])})")
+    # T41.2: 役割ごとの CPU の数え方 (頭の `cpu_source`)。無い版 (T41.2 より前) は tick なので何も足さない
+    source = p.get("cpu_source")
+    if source:
+        text += "。数え方は " + CPU_SOURCE_LABELS.get(source, f"`{source}`")
     if "request" in t["names"]:
         if t["requests"]:
             per = t["us"][t["names"].index("request")] / t["requests"]

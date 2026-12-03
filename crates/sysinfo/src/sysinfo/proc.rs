@@ -18,7 +18,7 @@ use kept::keepable;
 pub use kept::{KeptFiles, read_small, read_small_into};
 pub use tasks::{Known, TaskSample, TaskScan, TaskStatFiles, scan_tasks, scan_tasks_reusing};
 #[cfg(test)]
-use tasks::{parse_schedstat, parse_syscall, parse_task_stat};
+use tasks::{parse_schedstat, parse_schedstat_pair, parse_syscall, parse_task_stat};
 
 /// プロセス全体のスレッド数 (`/proc/self/status` の `Threads:`)。
 ///

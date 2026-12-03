@@ -13,7 +13,7 @@
 //! | `ipv6_route` | `/proc/net/ipv6_route` の既定経路 | IPv6 で出られるか (T12.1 / T14.5 の読み方) |
 //! | `resolver_ms` | `example.com` を 1 回引く所要 ms | リゾルバが生きているか (失敗は `null`) |
 //! | `home_writable` | `$HOME` に書けるか | 状態ファイル・ブロックリストの保存 |
-//! | `proc_schedstat` | `/proc/self/task/<tid>/schedstat` | 走れるのに走れなかった時間 (`/profile` の `run_delay_us`。T15.0) |
+//! | `proc_schedstat` | `/proc/self/task/<tid>/schedstat` | 走れるのに走れなかった時間 (`/profile` の `run_delay_us`。T15.0) と役割ごとの CPU の ns (`cpu_source`。T41.2) |
 //!
 //! 並びは `flags()` / `to_json()` / `--check` の印字と同じ (新しい項目は**末尾**に足す)。
 //!

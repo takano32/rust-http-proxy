@@ -36,6 +36,8 @@ fn test_integration_profile_has_the_shape_the_dashboard_reads() {
         "\"interval_secs\":5",
         "\"sample_ms\":",
         "\"sampler\":\"off\"",
+        // T41.2: 役割ごとの CPU を何で数えたか (標本を取っていなければ `stat` のまま)
+        "\"sampler\":\"off\",\"cpu_source\":\"stat\",",
         "\"bounds_ms\":[1,2,5,10,25,50,100,250,500,1000,2500,5000]",
         // 新しい欄は**末尾**に足す (画面は位置で開くので、古い読み手はそのまま動く。T15.0)
         // T16.0 は `user_us` (役割ごと) と `cpu_user_us` (プロセス全体) を末尾に足した。

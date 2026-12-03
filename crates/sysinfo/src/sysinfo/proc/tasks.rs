@@ -22,6 +22,10 @@ pub struct TaskSample {
     /// **走れるのに走れなかった時間** の通算 (ns。`schedstat` の 2 番目の項目)。
     /// `None` = 読めなかった (`CONFIG_SCHEDSTATS` の無いカーネル / Linux 以外)
     pub run_delay_ns: Option<u64>,
+    /// **CPU の上で走った時間** の通算 (ns。`schedstat` の 1 番目の項目 = `sum_exec_runtime`。T41.2)。
+    /// `stat` の utime + stime (10 ms の tick) と同じ量を ns で数えたもの。`None` = 読めなかった、
+    /// または `"0 0 0"` しか出さないカーネル (`sched_info` が切ってある) で `ticks` が 0 でない
+    pub run_ns: Option<u64>,
 }
 
 /// [`scan_tasks`] の結果。
@@ -36,7 +40,7 @@ pub struct TaskScan {
 
 /// `root` (普通は `/proc/self/task`) の下のスレッドを全部読む。
 ///
-/// **1 本につき開くのは 3 ファイルだけ** (`stat` と `syscall` と `schedstat`)。スレッド名は
+/// **1 本につき読むのは 3 ファイルだけ** (`stat` と `syscall` と `schedstat`)。スレッド名は
 /// `stat` の 2 番目の項目にあるので `comm` は開かない (128 スレッドで 1 秒に 384 回の open)。
 /// ディレクトリが読めなければ `None` (呼び出し側は `sampler: "off"`)。
 ///
@@ -47,17 +51,21 @@ pub fn scan_tasks(root: &std::path::Path, buf: &mut Vec<u8>) -> Option<TaskScan>
     })
 }
 
-/// スレッドごとの `stat` を開いたまま持つ置き場 (T32.21)。標本を取る側が 1 つ持つ。
+/// スレッドごとの `stat` と `schedstat` を開いたまま持つ置き場 (T32.21。`schedstat` は T41.2)。
+/// 標本を取る側が 1 つ持つ。
 ///
 /// 毎秒の標本はスレッド 1 本ごとに `stat` を open・read・read・close していた (冷えた状態で
 /// 1 本 7 us、`profile-sample` のシステムコールの 9 割)。開いたまま `pread` 1 回で読み、
 /// 消えたスレッドの分は標本のたびに閉じる。tid が使い回されても、古い記述子は死んだ
 /// スレッドを指して `ESRCH` を返すので開き直す。`cap` を越えるスレッドは今までどおり開いて読む
 /// (記述子をスレッドの数だけ使うので、`ulimit -n` の小さい環境で接続のぶんを食わないように)。
+/// `schedstat` も同じ上限で別に持つ (T41.2。CPU を ns で数えるのに毎標本読むので。
+/// 記述子は最大で上限の 2 倍)。
 pub struct TaskStatFiles {
     root: std::path::PathBuf,
     cap: usize,
     pub(super) map: std::collections::HashMap<u32, std::fs::File>,
+    pub(super) sched: std::collections::HashMap<u32, std::fs::File>,
 }
 
 impl TaskStatFiles {
@@ -66,16 +74,22 @@ impl TaskStatFiles {
             root: std::path::PathBuf::new(),
             cap,
             map: std::collections::HashMap::new(),
+            sched: std::collections::HashMap::new(),
         }
     }
 
-    /// 開いたままにしている数。
+    /// 開いたままにしている `stat` の数。
     pub fn len(&self) -> usize {
         self.map.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.is_empty() && self.sched.is_empty()
+    }
+
+    /// 開いたままにしている `schedstat` の数 (T41.2)。
+    pub fn sched_len(&self) -> usize {
+        self.sched.len()
     }
 
     /// `tid` の `stat` (`dir` の下) を読む。
@@ -85,40 +99,62 @@ impl TaskStatFiles {
         dir: &std::path::Path,
         buf: &'a mut Vec<u8>,
     ) -> Option<&'a str> {
-        if self.cap == 0 {
-            return read_into(&dir.join("stat"), buf);
-        }
-        if let Some(f) = self.map.get(&tid) {
-            if let Some(n) = pread_all(f, buf) {
-                return std::str::from_utf8(&buf[..n]).ok();
-            }
-            self.map.remove(&tid);
-        }
-        let f = std::fs::File::open(dir.join("stat")).ok()?;
-        let n = pread_all(&f, buf)?;
-        if self.map.len() < self.cap {
-            self.map.insert(tid, f);
-        }
-        std::str::from_utf8(&buf[..n]).ok()
+        read_kept(&mut self.map, self.cap, tid, &dir.join("stat"), buf)
+    }
+
+    /// `tid` の `schedstat` (`dir` の下) を読む (T41.2)。
+    fn read_sched<'a>(
+        &mut self,
+        tid: u32,
+        dir: &std::path::Path,
+        buf: &'a mut Vec<u8>,
+    ) -> Option<&'a str> {
+        read_kept(&mut self.sched, self.cap, tid, &dir.join("schedstat"), buf)
     }
 }
 
+/// `map` に開いたままの記述子があれば `pread` 1 回で読み、無ければ開いて読み、`cap` に満たなければ持つ。
+/// 上限 0 は開いて読むだけ (open・read・close)。
+fn read_kept<'a>(
+    map: &mut std::collections::HashMap<u32, std::fs::File>,
+    cap: usize,
+    tid: u32,
+    path: &std::path::Path,
+    buf: &'a mut Vec<u8>,
+) -> Option<&'a str> {
+    if cap == 0 {
+        return read_into(path, buf);
+    }
+    if let Some(f) = map.get(&tid) {
+        if let Some(n) = pread_all(f, buf) {
+            return std::str::from_utf8(&buf[..n]).ok();
+        }
+        map.remove(&tid);
+    }
+    let f = std::fs::File::open(path).ok()?;
+    let n = pread_all(&f, buf)?;
+    if map.len() < cap {
+        map.insert(tid, f);
+    }
+    std::str::from_utf8(&buf[..n]).ok()
+}
+
 /// [`scan_tasks_reusing`] の呼び出し側が「もう分かっている」と返す値 (T29.21)。
-/// `Some` の項目は対応するファイルを開かずにその値を使い、`None` の項目は読む。
+/// `Some` なら `syscall` を開かずにその値を使い、`None` なら読む。
+///
+/// T41.2 で `schedstat` の項目を外した (CPU を ns で数えるのに毎標本読むので、使い回すものが無い)。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Known {
     /// `syscall` の値 ([`TaskSample::syscall`] と同じ意味)
     pub syscall: Option<Option<i64>>,
-    /// `schedstat` の値 ([`TaskSample::run_delay_ns`] と同じ意味)
-    pub run_delay_ns: Option<Option<u64>>,
 }
 
 /// [`scan_tasks`] の、前回の値を使い回せる版 (T29.21)。
 ///
-/// `stat` を先に読み、`reuse(tid, 状態, ticks)` が [`Known`] で値を返した項目は `syscall` /
-/// `schedstat` を**開かずに**その値を使う (呼び出し側は「休眠のままで ticks が前回と同じ」=
-/// 走っていないスレッドに前回の値を返す。暇なときはほぼ全部がこれで、1 本 3 ファイルが
-/// 1 ファイルになる)。
+/// `stat` と `schedstat` を先に読み (どちらも開いたままの記述子に `pread` 1 回)、
+/// `reuse(tid, 状態, ticks)` が [`Known`] で値を返したら `syscall` を**開かずに**その値を使う
+/// (呼び出し側は「休眠のままで ticks が前回と同じ」スレッドに前回の値を返す。
+/// 暇なときはほぼ全部がこれで、`syscall` の open が無くなる)。
 pub fn scan_tasks_reusing(
     root: &std::path::Path,
     buf: &mut Vec<u8>,
@@ -129,6 +165,7 @@ pub fn scan_tasks_reusing(
     // 見る場所が変わったら持っている記述子は使えない (試験が差し替える)
     if files.root != root {
         files.map.clear();
+        files.sched.clear();
         files.root = root.to_path_buf();
     }
     for entry in std::fs::read_dir(root).ok()? {
@@ -144,13 +181,18 @@ pub fn scan_tasks_reusing(
         let Some((comm, state, ticks, utime)) = parse_task_stat(text) else {
             continue;
         };
+        let sched = files
+            .read_sched(tid, &dir, buf)
+            .and_then(parse_schedstat_pair);
+        let run_delay_ns = sched.map(|(_, delay)| delay);
+        // `"0 0 0"` しか出さないカーネル (`sched_info` が切ってある) は、走った時間を tick で数える側に残す
+        let run_ns = sched
+            .map(|(run, _)| run)
+            .filter(|run| *run > 0 || ticks == 0);
         let known = reuse(tid, state, ticks);
         let syscall = known
             .syscall
             .unwrap_or_else(|| read_into(&dir.join("syscall"), buf).and_then(parse_syscall));
-        let run_delay_ns = known
-            .run_delay_ns
-            .unwrap_or_else(|| read_into(&dir.join("schedstat"), buf).and_then(parse_schedstat));
         if syscall.is_some() {
             out.syscalls_readable = true;
         }
@@ -165,13 +207,15 @@ pub fn scan_tasks_reusing(
             state,
             syscall,
             run_delay_ns,
+            run_ns,
         });
     }
     // 消えたスレッドの記述子を閉じる (読めたスレッドだけ残す)
-    if !files.map.is_empty() {
+    if !files.is_empty() {
         let mut live: Vec<u32> = out.tasks.iter().map(|t| t.tid).collect();
         live.sort_unstable();
         files.map.retain(|tid, _| live.binary_search(tid).is_ok());
+        files.sched.retain(|tid, _| live.binary_search(tid).is_ok());
     }
     Some(out)
 }
@@ -204,8 +248,20 @@ pub(crate) fn parse_task_stat(text: &str) -> Option<(String, char, u64, u64)> {
 /// 1 行は `"run_time_ns wait_time_ns nr_timeslices"` で、**2 番目**が
 /// 「走行可能なのに CPU に乗れずに待たされた ns の通算」(`sched_info.run_delay`)。
 /// CPU の絞り (cgroup の quota) と隣のプロセスとの取り合いは、どちらもここに出る。
+/// 標本は [`parse_schedstat_pair`] で 1 番目と一緒に読む (T41.2。これは試験だけが使う)。
+#[cfg(test)]
 pub(crate) fn parse_schedstat(text: &str) -> Option<u64> {
-    text.split_whitespace().nth(1)?.parse().ok()
+    parse_schedstat_pair(text).map(|(_, delay)| delay)
+}
+
+/// `schedstat` の 1 行目から (**CPU の上で走った ns**, 走れずに待った ns) を取る (T41.2)。
+///
+/// 1 番目は `sum_exec_runtime` で、`stat` の utime + stime (tick) はこれを tick に丸めたもの。
+pub(crate) fn parse_schedstat_pair(text: &str) -> Option<(u64, u64)> {
+    let mut it = text.split_whitespace();
+    let run = it.next()?.parse().ok()?;
+    let delay = it.next()?.parse().ok()?;
+    Some((run, delay))
 }
 
 /// `/proc/<pid>/task/<tid>/syscall` の 1 行目からシステムコール番号を取る。

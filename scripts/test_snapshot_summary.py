@@ -482,6 +482,15 @@ class ConnSplit(unittest.TestCase):
                          "計 0.72 秒 (スナップショットの `/profile` の部 3 標本 × 60 秒 = 3.0 分)。"
                          "要求の分 ÷ 窓の要求 9 本 = 10,000.0 us/要求" + self.NOTE)
 
+    def test_the_way_the_cpu_was_counted_is_written_when_the_profile_says_it(self):
+        """頭の `cpu_source` (T41.2) があれば、役割ごとの CPU の数え方を窓の長さの後ろに書く。無い版は何も足さない。"""
+        b = with_conn_split(read(B))
+        for source, label in (("schedstat", "`schedstat` の ns (T41.2)"), ("stat", "`stat` の 10 ms の tick")):
+            b["profile"]["cpu_source"] = source
+            with written(b=b) as paths:
+                md = run([paths["b"]])
+            self.assertIn("= 3.0 分)。数え方は " + label + "。要求の分 ÷ 窓の要求 9 本", self.row(md))
+
     def test_a_version_without_the_split_has_no_row(self):
         """`conn_split` の無い版 (0.39.11 より前) では行ごと出さない。`--profile` を渡しても、そこにも無ければ同じ。"""
         md = run([B])

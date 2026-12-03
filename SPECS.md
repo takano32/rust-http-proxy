@@ -503,8 +503,8 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 - `resolver_ms` は `example.com` を 1 回引くのにかかった ms (締め切り 2 秒、失敗は `null`)
 - `home_writable` は `$HOME` に書けるか (状態ファイルの置き場)
 - `proc_schedstat` は `/proc/self/task/<tid>/schedstat` (走れるのに走れなかった時間。`/profile` の
-  `run_delay_us`)。`schedstat` は `CONFIG_SCHEDSTATS` を入れていないカーネルでは
-  **ファイルごと無い**ので、そこでは `false` = `/profile` の `run_delay_us` が `null` になる
+  `run_delay_us`。CPU の上で走った ns も読み、役割ごとの CPU を数える。S22 の `cpu_source`、T41.2)。`schedstat` は `CONFIG_SCHEDSTATS` を入れていないカーネルでは
+  **ファイルごと無い**ので、そこでは `false` = `/profile` の `run_delay_us` が `null` になり、役割ごとの CPU は tick で数える
 - **判定は起動時 1 回と 1 時間ごと** (`.env` の監視スレッドのついで。要求の経路では何もしない)、
   `checked_at` がその時刻。Linux 以外では `/proc` も cgroup も無いので `false` になる
 
@@ -826,6 +826,17 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
     `/proc/<tid>/syscall` はスレッドが CPU に乗っている間は中身に関係なく `running` を返すので、
     カーネルの中で回り続ける処理 (`splice` の中継など) は `running` に出る。CPU の行き先は役割ごとの CPU を見る。
     また `conn` 役には**次の仕事を待っているワーカー**も入る (`futex`)
+  - **役割ごとの CPU の数え方 (`cpu_source`。T41.2)** — 役割ごとの `cpu_us`・`threads_top` の `cpu_us`・`conn_split` は、
+    スレッドごとの `/proc/self/task/<tid>/schedstat` の 1 番目 (CPU の上で走った ns の通算) の標本ごとの差で数える。
+    us への丸めは通算の側で取るので、1 us 未満の増分も標本をまたいで消えない。`schedstat` が読めないスレッド
+    (`CONFIG_SCHEDSTATS` の無いカーネル、`"0 0 0"` しか出さないカーネル) は `stat` の utime + stime (10 ms の tick) の差で数える。
+    頭の `cpu_source` が直近の標本の数え方で、読んだスレッドがどれも `schedstat` で数えられたら `"schedstat"`、
+    そうでなければ `"stat"`。この欄の無い版 (T41.2 より前) は `"stat"` と同じ。プロセス全体の `cpu_us` (標本の 3 列目と
+    CPU/要求) はいままでどおり `/proc/self/stat` の tick で、役割の和とは数え方が違う。
+    `schedstat` は開いたままの記述子を `pread` 1 回で毎標本読み、休眠のまま走った ns が前回と同じスレッドは
+    `syscall` を開かない (T29.21 を ns で決める形。`stat` と `schedstat` の記述子はそれぞれ 128 本まで)。
+    プロセスの tick とスレッド数と要求の数が前の秒と同じ秒は全スレッドを読まない (T32.37) ので、その秒に
+    tick に満たない CPU を使ったスレッドの分は、次に読んだ標本にまとめて入る
   - **`threads_top` (どのスレッドが回っているか)** — その窓で CPU を多く使ったスレッドを**最大 8 本**、
     `[tid, "comm", roles の添字, cpu_us, その窓に走行中だった標本の数]` で。役割ごとの集計では
     「`conn` 役の `running` がいつも 2.0 本」までしか読めず、**どのスレッド**かが出ないので、
@@ -838,6 +849,8 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
   - **`user_us` / `cpu_user_us` (ユーザー空間の CPU。T16.0)** — `keys` の末尾の 2 列。`user_us` は `roles` と同じ長さの配列で
     役割ごとの、`cpu_user_us` はプロセス全体の、その窓の CPU のうち**ユーザー空間** (utime の増分 us)。
     **カーネル側は `threads` の `cpu_us − user_us` / `cpu_us − cpu_user_us`** で出す (sys は持たない)。
+    utime は `stat` にしか無いので `user_us` は tick の差のままで、役割の `cpu_us` (`schedstat` の ns。`cpu_source`) と
+    数え方が違う。1 つの窓では `user_us` が `cpu_us` を越えることがあるので、役割のカーネル側は長い和 (1 時間・1 日) で引く。
     中継の CPU は大半がカーネル (`splice` / `poll`) なので、ビルドの設定のようにユーザー空間にしか効かない変更は
     合計では差が埋もれる。`recent` と `?summary=1` の各段の末尾にも `cpu_user_us` が付く
   - **`conn_split` (`conn` 役の CPU の振り分け。T39.11)** — `keys` の末尾の列。`conn` 役の CPU (us) を、標本を取るたびに
@@ -846,7 +859,8 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
     `serving` / `reading` / `queued` (要求で払う分) は `request`、接続を持たないスレッド (空き置き場で待つワーカー) は `idle`。
     3 つの和は `threads` の `conn` の `cpu_us` と同じ。振り分けは 1 秒の終わりの姿で決めるので、その 1 秒の途中で接続を
     手放したスレッドの CPU は手放した後の側に入る。読むのは標本を取るスレッドの 1 秒に 1 回の表引きだけで、
-    要求ごとの経路には 1 命令も足さない (状態と `tid` は接続の経路が前から書いている)。`PROXY_PROFILE_SAMPLE_MS=0` では 0
+    要求ごとの経路には 1 命令も足さない (状態と `tid` は接続の経路が前から書いている)。表の鍵の内側では
+    `(tid, state)` を写すだけにし、スレッドごとにまとめるのは鍵を放してから (T41.2)。`PROXY_PROFILE_SAMPLE_MS=0` では 0
   - **CPU/要求** — 窓の CPU (utime + stime の増分) ÷ 窓の要求数。`scripts/cpu-per-request.sh` と同じ物差しの値が
     デプロイ先でも読める (`recent.cpu_per_request_us` は直近 5 分)
   - **ロック** — 統計の表・名前解決の表・預かり所・ワーカーの 4 つが「待たされた」回数と、待ち行列で待った件数 / 合計 ms / 最大 ms

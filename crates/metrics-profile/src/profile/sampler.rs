@@ -51,6 +51,8 @@ struct PrevTask {
     syscall: Option<i64>,
     /// `schedstat` の走れずに待った ns (読めなければ `None`)
     run_delay_ns: Option<u64>,
+    /// `schedstat` の CPU の上で走った ns (読めなければ `None`。T41.2)
+    run_ns: Option<u64>,
     /// 役割 ([`role_of`])。全スレッドを読まない秒に前回の状態を積むのに使う (T32.37)
     role: usize,
 }
@@ -61,6 +63,12 @@ struct PrevTask {
 /// 「生まれてからのぶん」がそのまま増分になり (正しい)、消えたスレッドは最後の
 /// 1 標本ぶんだけ落ちる (役割別の CPU はその分だけ少なめに出る。`cpu_us` =
 /// プロセス全体はこの取りこぼしが無いので、**CPU/要求 は正確**)。
+///
+/// **スレッドの CPU は `schedstat` の 1 番目 (走った ns) の差で数える** (T41.2)。`stat` の
+/// utime + stime は 10 ms の tick なので、1 秒に数 ms ずつ使うスレッドは tick を跨いだ秒にだけ
+/// 10 ms がまとめて入り、`conn_split` の振り分けがその秒の接続の状態で決まってしまう。
+/// `schedstat` が読めないスレッドは今までどおり tick の差。ユーザー空間 (`user_us`) は
+/// `stat` にしか無いので tick のまま。
 pub(crate) struct Sampler {
     /// 普通は `/proc/self/task` (テストは差し替える)
     root: std::path::PathBuf,
@@ -114,10 +122,31 @@ pub(crate) fn split_slot(state: Option<crate::recent::ConnState>) -> usize {
     }
 }
 
+/// スレッド 1 本のこの標本の CPU (us) を、(ticks, 走った ns) の今と前回から出す (T41.2)。
+///
+/// 今と前回の両方に走った ns があれば ns の差、どちらかに無ければ tick の差 (今までの数え方)。
+/// はじめて見たスレッドは「生まれてからのぶん」(走った ns が読めればその us)。
+/// **us への丸めは累計の側で取る** (`now / 1000 - before / 1000`): 差を割ると 1 us 未満の
+/// 増分が標本ごとに消えて下向きに外れるが、累計を割った差なら標本をまたいで足し戻る。
+pub(crate) fn cpu_delta_us(
+    now: (u64, Option<u64>),
+    before: Option<(u64, Option<u64>)>,
+    tick_us: u64,
+) -> u64 {
+    let (ticks, run_ns) = now;
+    match (run_ns, before) {
+        (Some(ns), Some((_, Some(prev_ns)))) => (ns / 1_000).saturating_sub(prev_ns / 1_000),
+        (Some(ns), None) => ns / 1_000,
+        (_, Some((prev_ticks, _))) => ticks.saturating_sub(prev_ticks) * tick_us,
+        (None, None) => ticks * tick_us,
+    }
+}
+
 /// スレッドの `stat` を開いたまま持つ本数の上限 (T32.21)。
 ///
 /// 暇なときは 10 本前後、`--only idle-tunnels --conc 5000` でも 132 本。越えたぶんは
-/// 毎回開いて読む (記述子を接続のぶんから食い過ぎないように)。
+/// 毎回開いて読む (記述子を接続のぶんから食い過ぎないように)。`schedstat` も同じ上限で別に持つので、
+/// 記述子は最大でこの 2 倍 (T41.2)。
 const TASK_FILES_KEPT: usize = 128;
 
 impl Sampler {
@@ -245,10 +274,12 @@ impl Sampler {
     /// 1 回ぶん取る。読めなければ [`SamplerState::Off`] を書いて何もしない。
     /// `split` なら `conn` 役の CPU を `tid_states` で振り分ける (T39.11)。
     fn sample_split(&mut self, profile: &Profile, split: bool) {
-        // **休眠のまま ticks が前回と同じスレッドは `syscall` と `schedstat` を開かない**
-        // (T29.21)。走っていないので待ちの増えは 0、居るシステムコールも前回のまま
-        // (10 ms 未満だけ走って別の所で寝直したスレッドは 1 標本古く見える。待ちの増えは
-        // 次に読んだときに累計の差で入るので消えない)。暇なときの open は 1 本 3 → 1
+        // **休眠のまま ticks が前回と同じスレッドは `syscall` を開かない** (T29.21)。
+        // 居るシステムコールは前回のまま (10 ms 未満だけ走って別の所で寝直したスレッドは 1 標本古く見える)。
+        // **走った ns で決めない** (T41.2): ns で決めると、少しずつ CPU を使うスレッド (500 ms ごとに 1 往復する
+        // トンネル 200 本) が毎標本 `syscall` を開き、`profile-sample` の CPU が 1.24 → 2.32 ms/秒 に増えた。
+        // CPU は `schedstat` の走った ns で数えるので、ここを tick で決めても CPU は漏れない。
+        // `stat` と `schedstat` は開いたままの記述子に `pread` 1 回ずつ (T32.21)。暇なときの open は 1 本 0 回
         // **自分 (この標本を取っているスレッド) の `syscall` はいつも `read`** (自分の `syscall` を
         // 読むときはその `read` の中に居る) なので開かない
         let (prev, self_tid) = (&self.prev, self.self_tid);
@@ -256,12 +287,10 @@ impl Sampler {
             Some(p) if state == 'S' && p.state == 'S' && p.ticks == ticks => {
                 crate::sysinfo::Known {
                     syscall: Some(p.syscall),
-                    run_delay_ns: Some(p.run_delay_ns),
                 }
             }
             _ => crate::sysinfo::Known {
                 syscall: (Some(tid) == self_tid).then_some(Some(READ_NR)),
-                run_delay_ns: None,
             },
         };
         let Some(scan) =
@@ -277,6 +306,8 @@ impl Sampler {
             next.insert(t.tid, p);
         }
         self.prev = next;
+        // 読んだスレッドがどれも走った ns で数えられたか (`/profile` の `cpu_source`。T41.2)
+        profile.set_cpu_ns(!scan.tasks.is_empty() && scan.tasks.iter().all(|t| t.run_ns.is_some()));
         profile.set_sampler(if scan.syscalls_readable {
             SamplerState::On
         } else {
@@ -292,19 +323,24 @@ impl Sampler {
         split: bool,
     ) -> PrevTask {
         let role = role_of(t.tid, self.main_tid, &t.comm);
-        let (prev_ticks, prev_utime, prev_delay) = self.prev.get(&t.tid).map_or((0, 0, 0), |p| {
-            (p.ticks, p.utime, p.run_delay_ns.unwrap_or(0))
-        });
+        let prev = self.prev.get(&t.tid);
+        let (prev_utime, prev_delay) =
+            prev.map_or((0, 0), |p| (p.utime, p.run_delay_ns.unwrap_or(0)));
         let delay_ns = t.run_delay_ns.unwrap_or(0);
-        let cpu_us = t.ticks.saturating_sub(prev_ticks) * self.tick_us;
+        let cpu_us = cpu_delta_us(
+            (t.ticks, t.run_ns),
+            prev.map(|p| (p.ticks, p.run_ns)),
+            self.tick_us,
+        );
         if split && role == ROLE_CONN {
             // そのスレッドがいま持つ接続の状態で、要求・中継・空きに振り分ける (T39.11)
             self.pending_split[split_slot(self.tid_states.get(&t.tid).copied())] += cpu_us;
         }
         let w = &mut self.pending[role];
         w.cpu_us += cpu_us;
-        // ユーザー空間も同じ流儀の増分 (T16.0。同じ `stat` の 1 回の読みから取るので、
-        // 役割ごとには user <= 合計 がいつも成り立つ)
+        // ユーザー空間も同じ流儀の増分 (T16.0)。`stat` にしか無いので **tick のまま** (T41.2)。
+        // 合計は走った ns で数えるので、1 つの窓では user が合計を越えることがある
+        // (tick を跨いだ窓に 10 ms がまとめて入る)。長い和では user <= 合計
         w.user_us += t.utime.saturating_sub(prev_utime) * self.tick_us;
         w.samples += 1;
         let (slot, unknown) = state_slot(t.syscall, t.state);
@@ -335,6 +371,7 @@ impl Sampler {
             state: t.state,
             syscall: t.syscall,
             run_delay_ns: t.run_delay_ns,
+            run_ns: t.run_ns,
             role,
         }
     }

@@ -220,6 +220,13 @@ fn parses_the_schedstat_file() {
     assert_eq!(parse_schedstat("123456\n"), None);
     assert_eq!(parse_schedstat(""), None);
     assert_eq!(parse_schedstat("123456 x 42\n"), None);
+    // 1 番目 (CPU の上で走った ns) も一緒に取れる (T41.2)
+    assert_eq!(
+        parse_schedstat_pair("123456 7890 42\n"),
+        Some((123_456, 7890))
+    );
+    assert_eq!(parse_schedstat_pair("123456\n"), None);
+    assert_eq!(parse_schedstat_pair("x 7890 42\n"), None);
 }
 
 /// `/proc` が無いところを指したら `None` (`/profile` は `sampler: "off"`)。
@@ -255,7 +262,17 @@ fn a_task_directory_without_syscall_is_partial() {
     std::fs::write(dir.join("7/schedstat"), "100 250 3\n").expect("書けること");
     let scan = scan_tasks(&dir, &mut buf).expect("ディレクトリは読める");
     assert_eq!(scan.tasks[0].run_delay_ns, Some(250));
+    assert_eq!(
+        scan.tasks[0].run_ns,
+        Some(100),
+        "走った ns は 1 番目 (T41.2)"
+    );
     assert!(scan.schedstat_readable);
+    // `"0 0 0"` しか出さないカーネルで tick が進んでいれば、走った ns は使わない (tick で数える側。T41.2)
+    std::fs::write(dir.join("7/schedstat"), "0 0 0\n").expect("書けること");
+    let scan = scan_tasks(&dir, &mut buf).expect("ディレクトリは読める");
+    assert_eq!(scan.tasks[0].run_ns, None);
+    assert_eq!(scan.tasks[0].run_delay_ns, Some(0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -270,6 +287,15 @@ fn kept_task_files_follow_threads_that_come_and_go() {
     let none = |_, _, _| Known::default();
     let before = scan_tasks_reusing(root, &mut buf, &mut files, none).unwrap();
     assert_eq!(files.len(), before.tasks.len());
+    // `schedstat` も開いたまま持つ (T41.2。読めるカーネルなら、`stat` を読んでから `schedstat` を開くまでに
+    // 終わったスレッド (ほかの試験のもの) を除いて `stat` と同じ本数)
+    let readable = before
+        .tasks
+        .iter()
+        .filter(|t| t.run_delay_ns.is_some())
+        .count();
+    assert_eq!(files.sched_len(), readable);
+    assert_eq!(readable > 0, before.schedstat_readable);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let h = std::thread::Builder::new()
         .name("kept-probe".into())
@@ -311,7 +337,7 @@ fn kept_task_files_follow_threads_that_come_and_go() {
         .expect("終わったスレッドが消える");
     assert!(after.tasks.iter().all(|t| t.tid != probe_tid));
     assert!(
-        !files.map.contains_key(&probe_tid),
+        !files.map.contains_key(&probe_tid) && !files.sched.contains_key(&probe_tid),
         "消えたスレッドの記述子は閉じる"
     );
     // 上限 0 は開いたままにしない
