@@ -16,7 +16,7 @@
 #   `t38.py`         T38 の行 (T38.0・T38.1)
 #   `t39.py`         T39 の行 (T39.9)
 #   `t40.py`         T40 の行 (T40.4・T40.5・T40.7)
-#   `t41.py`         T41 の行 (T41.0)
+#   `t41.py`         T41 の行 (T41.0・T41.1)
 #   `rules.py`       閾の辞書 (`PHASE14`〜`T41_TH`)・`CRITERIA`・`FROZEN`・`RULES` (Phase の順に組む)
 # ここに残っているのは、`RULES` の行を順に呼ぶ `judge()` と、判定表の印字 (`render_criteria()`) だけ。
 #
@@ -101,8 +101,9 @@ from criteria.t40 import (  # noqa: E402,F401
     refresh_startup_text, span_hours_text, window_mismatch,
 )
 from criteria.t41 import (  # noqa: E402,F401
-    ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED, VOLUME_ROLES, _t41_idle_cost, idle_timed_sides,
-    role_evidence_text, role_split,
+    PEAK_EVIDENCE, PEAK_MAX_SHARE, PEAK_MIN_ERRORS, ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED,
+    VOLUME_ROLES, _t41_connect_errors, _t41_idle_cost, dead_outside_peaks, idle_timed_sides, peak_evidence_text, peak_hours,
+    role_evidence_text, role_split, web_error_hours,
 )
 from criteria.rules import (  # noqa: E402,F401
     CRITERIA, FROZEN, PHASE14, PHASE15, PHASE17, PHASE18, PHASE20, PHASE21, PHASE22, PHASE23, PHASE24,
@@ -382,15 +383,22 @@ INTRO = {
             "「判定できず」です (数字は出します)。起動してすぐは引き直しがまだ落ち着いていません (" + refresh_startup_text() + ")。"
             "起動してすぐの 1 枚が前に来ると、動きが同じでも後が何倍にも見えます。"
             "ほかの 25 行は T39 と同じです。"),
-    # T41.0。T40 の 27 行のうち、暇なときの費用の行を、時間で決まる裏の役割だけで読む
-    "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 1 行です (T41.0)。"
+    # T41.0・T41.1。T40 の 27 行のうち、暇なときの費用の行を時間で決まる裏の役割だけで読み、接続のエラーの行から短い山を外す
+    "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 2 行です (T41.0・T41.1)。"
             "T41.0: 25 行目の暇なときの費用は、T36 の「`/profile` の全体 − `conn` − `accept`」ではなく、**時間で決まる裏の役割** ("
             + "・".join(f"`{r}`" for r in TIMED_ROLES) + ") の CPU の和を機械の速さの物差しで割り、前の版の 1.1 倍未満かで読みます。"
             "全体 − `conn` − `accept` には、役割に振れない分 (終わったスレッドの CPU) と、接続の数で動く `idle-watch` が混ざり、"
             "要求が 1.55 倍になった 0.40.0 の締めでは、時間で決まる役割がほとんど動いていないのに 1.13 倍の届かずになりました "
             "(役割に振れない分 178 → 209、`idle-watch` 44 → 63 us/秒)。役割の分け方は、" + role_evidence_text() + "。"
             "量で動く分 (" + "・".join(f"`{r}`" for r in VOLUME_ROLES) + f"・{UNASSIGNED})、T36 の読み方、要求の量は表示だけです。"
-            "ほかの 26 行は T40 と同じです。"),
+            "T41.1: 13 行目の接続のエラー (443・80) は、T38.1 の「窓の中で 1 本も確立できなかった宛先」に加えて、**1 時間の短い山**も"
+            f"分子と分母から外して、同じ閾 (前の版の 1.5 倍未満か、後が 0.001 未満) で読みます。山は、起動からの `/history?res=3600` で "
+            f"1 時間に {PEAK_MIN_ERRORS} 件以上の時間を、多い順に窓の時間の数の {PEAK_MAX_SHARE * 100:g}% までです (長く続く悪化は"
+            "山として隠さない)。0.40.0 の締めでは、3 時間に毎分 1 本ほど続いた「到達できない」(214 件) の宛先が `/hosts` (上位 1,000 件) "
+            "から追い出されていて T38.1 では外せず、0.00055 → 0.00515 の届かずになりました。山の線の根拠は、" + peak_evidence_text() + "。"
+            "`last_seen` が外した山の時間にある宛先は、山と重なりうるので 2 度は外しません。外す前の率・T38 の読み方の率・"
+            "外した山と宛先は表示だけです。"
+            "ほかの 25 行は T40 と同じです。"),
 }
 
 

@@ -339,12 +339,16 @@ scripts/snapshot-diff.py a.json b.json --criteria T35 --daily b-daily.json \
 scripts/snapshot-diff.py a.json b.json --criteria T36 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
-# T41 (T41.0。`collect-deployed.sh` の既定) は T40 の 27 行のうち暇なときの費用の行を、時間で決まる裏の役割
+# T41 (T41.0・T41.1。`collect-deployed.sh` の既定) は T40 の 27 行のうち 2 行を直したもの。T41.0 は暇なときの費用の行を、時間で決まる裏の役割
 # (`history`・`persist`・`cache-probe`・`other`) の CPU だけを物差しで割って前の版の 1.1 倍未満かで読むもの。
 # 「全体 − `conn` − `accept`」(T36 の読み方) には、役割に振れない分 (終わったスレッドの CPU) と接続の数で動く `idle-watch` が
 # 混ざり、要求が 1.55 倍になった 0.40.0 の締めで 1.13 倍の届かずになった (時間で決まる役割だけなら 1.03 倍)。役割の分け方は、
 # 24 時間の `/profile?res=60` 3 つを 1 時間ずつ束ね、要求の数・`conn` 役の標本の数との相関がどの日も 0.5 未満の役割にした。
-# 量で動く分 (`idle-watch`・`dns-refresh`・`profile-sample`・役割に振れない分) と T36 の読み方は表示だけ
+# 量で動く分 (`idle-watch`・`dns-refresh`・`profile-sample`・役割に振れない分) と T36 の読み方は表示だけ。
+# T41.1 は接続のエラー (443・80) の行から、T38.1 の 1 本も確立できなかった宛先に加えて、1 時間の短い山 (起動からの
+# `/history?res=3600` で 1 時間に 20 件以上の時間を、多い順に窓の時間の 1 割まで) を外すもの。0.40.0 の締めの、3 時間に
+# 毎分 1 本ほど続いた「到達できない」(宛先は `/hosts` の上位 1,000 件から追い出されていた) で 0.00515 の届かずだった行が
+# 0.00031 になる。`last_seen` が山の時間にある宛先は 2 度は外さない。外す前の率と T38 の読み方は表示だけ
 scripts/snapshot-diff.py a.json b.json --criteria T41 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
@@ -444,6 +448,7 @@ T16.99 の数字 (`conn` 役 0.0013 コア、`dns_warm_max` 15、`warm_evicted` 
 `scripts/testdata/deployed-2026-11-26-profile_res_60.anon.json` (1.4 MiB。T40.1) は **0.39.13 の `/profile?res=60` の 24 時間ぶん** (2026-11-26、1,440 標本。`conn_split` のある版) だけの写しです (CPU の標本だけで、接続元も宛先も入っていません。スナップショットは入れていません)。要点の `conn` 役の内訳の行の試験 (要求 0.59 秒・中継 9.09 秒・空き 5.96 秒、要求 17,932 本) と、0.40.0 の締めの「前」の CPU の材料 (`PROFILE_BEFORE`) に使います。
 `scripts/testdata/deployed-2026-11-24-profile_res_60.anon.json` (1.4 MiB。T40.4) は、同じ版 0.39.13 の**もう 1 日** (2026-11-24、1,440 標本) の写しです。隣の `deployed-2026-11-24-history_dns.json` と `deployed-2026-11-26-history_dns.json` (3.4 KiB ずつ) は、その日のスナップショットの `/history` から、判定表の `conn` 役の CPU を値付けし合う行が読む数字 (名前解決の失敗の数 = `errors_by_cause` の `dns`。`res=60` の 1,440 標本と `res=3600` の最後の 72 標本) だけを抜いたものです (スナップショットそのものは入れていません)。この 4 つで、**同じ版の 2 日をどちらの向きで比べても、判定表 `T40` の値付けし合う行が届かずにならない**ことを見ています (2026-11-24 → 2026-11-26 は 0.799 倍で満たした、前と後を入れ替えると 1.251 倍で、同じ版の日ごとのぶれの帯 1.1〜1.3 倍の内の判定できず。`T39` の読み方では届かず。T40.4)。同じ 4 つで、**材料の窓の見方** (T40.5) も見ています: 2 日で `/profile` だけが入れ替わった組は、前の `/profile?res=60` の窓を前のスナップショットの `/history` が覆っていないので判定できず (`T39` の読み方では、名前解決の失敗を 0 本と数えた 1.299 倍の届かず)、停止の 9 分前に取った `/profile?res=60` の形 (`res=60` に無い頭の 9 分を `res=3600` が覆う) は判定されます。裏の引き直しを合計で読む行 (T40.5) の試験は、同じ版 0.39.13 の 6 枚と次の版の 1 枚から、行が読む数 (起動からの秒・`dns.refreshes`・答えのある名前の数・表の名前の数・`expired` のミスの数) だけを `scripts/test_snapshot_criteria_t40.py` の中に写したもので、材料のファイルは足していません。
 `scripts/testdata/deployed-2026-11-28-profile_hourly.json` (4.1 KiB。T41.0) は、0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を窓の頭から 1 時間ずつ 24 に束ね、役割ごとの `cpu_us` と標本の数・要求の数・全体の `cpu_us` だけを残したものです (スレッドの名前・状態の内訳・段の時間は入れていません)。判定表 `T41` の暇なときの費用の行は窓の全体の和しか読まないので、0.40.0 の締めの行 (時間で決まる役割で 1.03 倍、T36 の読み方なら 1.13 倍) と、役割の分け方の根拠の相関を、上の 2 日の写しと合わせて試験 (`scripts/test_snapshot_criteria_t41.py`) が出し直します。
+`scripts/testdata/deployed-2026-11-28-closeout_errors.json` (8.4 KiB。T41.1) は、0.40.0 の締めの 2 枚 (0.39.13 の停止の 1 枚と 0.40.0 の 48.1 時間の 1 枚) から、判定表 `T41` の接続のエラーの行が読む数だけを抜いたものです: 起動からの `/history?res=3600` の 443・80 の数の欄と、`/hosts` のうち 1 本も確立できなかった 443・80 の宛先の `requests`・`errors`・`errors_by_cause`・`last_seen` (宛先の名前は入れず、ポートだけ)。試験はこれから最小のスナップショットを組み、0.40.0 の締めのこの行 (0.00055 → 0.00031。T38 の読み方なら 0.00515) を出し直します。
 
 **いまの数字は 2026-11-28、tokyo (`tokyo.sorahost.net:60357`) に 0.40.0 をデプロイして 48 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
 `scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`VIA=$HTTPS_PROXY scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`

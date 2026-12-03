@@ -36,7 +36,7 @@ from .t39 import _t39_conn_priced
 from .t40 import (
     CONN_DAY_BAND_MAX, CONN_HISTORY_COVER_MIN, REFRESH_MIN_HOURS, _t40_conn_priced, _t40_refresh_total,
 )
-from .t41 import _t41_idle_cost
+from .t41 import PEAK_MAX_SHARE, PEAK_MIN_ERRORS, _t41_connect_errors, _t41_idle_cost
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -346,11 +346,14 @@ T40_TH = dict(T39_TH, conn_day_band_max=CONN_DAY_BAND_MAX, conn_history_cover_mi
 CRITERIA["T40"] = T40_TH
 
 # T41 = T40 の 27 行のうち 25 番目 (暇なときの費用) を、時間で決まる裏の役割 (`history`・`persist`・`cache-probe`・`other`) の
-# CPU だけを物差しで割って前の版と比べる行に差し替えたもの (T41.0)。量で動く分 (`idle-watch`・`dns-refresh`・`profile-sample`・
-# 役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍)。並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
-T41_REPLACED = {25: _t41_idle_cost}
+# CPU だけを物差しで割って前の版と比べる行に (T41.0)、13 番目 (接続のエラー (443・80)) を、1 時間の短い山と窓の中で 1 本も
+# 確立できなかった宛先を外した率で読む行に (T41.1) 差し替えたもの。25 番目の量で動く分 (`idle-watch`・`dns-refresh`・
+# `profile-sample`・役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍) と、T38 と同じ
+# `connect_error_factor` (1.5 倍) か下限 0.001。山は 1 時間に `connect_peak_min_errors` (20) 件以上の時間を、窓の時間の数の
+# `connect_peak_max_share` (1 割) まで。並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
+T41_REPLACED = {13: _t41_connect_errors, 25: _t41_idle_cost}
 RULES["T41"] = replaced(RULES["T40"], T41_REPLACED)
-T41_TH = dict(T40_TH)
+T41_TH = dict(T40_TH, connect_peak_min_errors=PEAK_MIN_ERRORS, connect_peak_max_share=PEAK_MAX_SHARE)
 CRITERIA["T41"] = T41_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを

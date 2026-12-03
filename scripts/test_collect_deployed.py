@@ -309,7 +309,10 @@ class CollectBeforeZeroTest(unittest.TestCase):
         d, out, _ = self.run_collect(criteria=None)
         tail = self.judged(out)
         self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T41)", tail)
-        self.assertIn("1〜27 行の並びと材料は T40 と同じです。直したのは 1 行です (T41.0)。", tail)
+        self.assertIn("1〜27 行の並びと材料は T40 と同じです。直したのは 2 行です (T41.0・T41.1)。", tail)
+        # T41.1: 接続のエラーの行は、1 時間の短い山も外して読む
+        self.assertIn("| 接続のエラー (443・80 宛て、名前解決の失敗を除く) ÷ 試行 が前の版の 1.5 倍未満か、後が 0.001 未満 "
+                      "(**1 時間の短い山**と、窓の中で 1 本も確立できなかった宛先を外す。T41.1。", tail)
         # T41.0: 暇なときの費用の行は、時間で決まる裏の役割だけで読む
         self.assertIn("| 暇なときの費用: **時間で決まる裏の役割** (`history`・`persist`・`cache-probe`・`other`) の CPU を"
                       "**機械の速さの物差しで割って**、前の版の 1.1 倍未満 (us/秒。T41.0。", tail)
@@ -322,8 +325,6 @@ class CollectBeforeZeroTest(unittest.TestCase):
         # T40.5: 裏の引き直しの行は、答えのある名前 1 つあたりではなく合計で前の期間と比べる
         self.assertIn("| 裏の引き直しの**合計** (回/時) が前の期間の 1.5 倍未満 (T40.5。", tail)
         self.assertNotIn("答えのある名前 1 つあたりで前の期間の 1.5 倍未満 (T.33.2。", tail)
-        # T38.1: 接続のエラーの行は、窓の中で 1 本も確立できなかった宛先を外して読む
-        self.assertIn("(窓の中で 1 本も確立できなかった宛先を外す。T38.1。T36.3。", tail)
         # T36.2: CPU の 2 行は機械の速さの物差しで割ってから比べ、物差しの前後の比は表示だけの 27 行目
         self.assertIn("機械の速さの物差し: `history` 役の CPU ÷ その役の標本の数 (us/秒) の前後の比", tail)
         # T36.1: heap の行はキャッシュと名前解決の表の持ち物を引いた残りで読む (このスナップショットは
