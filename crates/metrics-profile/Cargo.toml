@@ -1,6 +1,6 @@
 [package]
 name = "proxy-metrics-profile"
-version = "0.39.11"
+version = "0.41.2"
 edition = "2024"
 
 [lib]
