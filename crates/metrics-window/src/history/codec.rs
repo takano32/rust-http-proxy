@@ -18,7 +18,7 @@ use crate::rrd::{Dec, Enc};
 /// 2. [`Sample::encode`] の末尾に `u64` を 1 つ足す (= 予備の先頭を 1 つ使う)
 /// 3. [`Sample::decode`] の末尾で読む (古いレコードはそこがゼロ埋めなので 0 になる)
 /// 4. この数を増やす ([`Sample::encode`] の `debug_assert` と下の `const` が見張る)
-pub const SAMPLE_ITEMS: usize = 124;
+pub const SAMPLE_ITEMS: usize = 125;
 
 /// **版 3 を始めた時点の**固定の欄の数 (T14.14 のときの [`SAMPLE_ITEMS`])。
 ///
@@ -97,6 +97,8 @@ impl Sample {
         e.u64(self.dns_fail_ms_sum);
         // T33.3 で足した 2 項目 (`decode` と同じ順)
         e.u64(self.web_dns_misses).u64(self.web_dns_ms_sum);
+        // T41.1 で足した 1 項目 (`decode` と同じ順)
+        e.u64(self.known_peer_web_errors);
         debug_assert_eq!(e.0.len(), SAMPLE_ITEMS * 8, "固定の欄の数と食い違っている");
         e.0
     }
@@ -165,6 +167,8 @@ impl Sample {
         // T33.3。それより前のレコードはここがゼロ埋めなので 0 で読み戻る
         s.web_dns_misses = d.u64();
         s.web_dns_ms_sum = d.u64();
+        // T41.1。それより前のレコードはここがゼロ埋めなので 0 で読み戻る
+        s.known_peer_web_errors = d.u64();
         Some(s)
     }
 }

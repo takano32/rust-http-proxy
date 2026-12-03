@@ -127,11 +127,17 @@ pub struct Sample {
     /// **T33.3 より前のレコードは 0** で読み戻る (= `dns_slow` はその標本では立たない)
     pub web_dns_misses: u64,
     pub web_dns_ms_sum: u64,
+    /// その区間の、**前に一度でもつながった相手** (ホスト別の表のその鍵の行で `misses + bypass` が 1 以上) への
+    /// 443・80 宛ての、名前解決に成功した (原因 `dns` 以外の) エラーの件数 (T41.1)。判定表 `T41` の接続のエラーの
+    /// 行の分子。表に行が無い相手 (初めての相手と、満杯の表から追い出された相手) は数えない。原因別の内訳と
+    /// 443・80 以外の分は `/status` の `known_peer_errors` と `/metrics` だけが持つ (予備が 3 項目しか無いので
+    /// 1 項目だけ足した)。**T41.1 より前のレコードは 0** で読み戻る
+    pub known_peer_web_errors: u64,
 }
 
 /// `/history` の 1 標本の列名 (この順で [`Sample::push_row`] が値を並べる)。
 /// **キーを標本ごとに繰り返さない**ため、JSON は配列の配列にしてある (T12.4)。
-pub const KEYS: [&str; 57] = [
+pub const KEYS: [&str; 58] = [
     "t",
     "requests",
     "bytes",
@@ -195,6 +201,8 @@ pub const KEYS: [&str; 57] = [
     // T33.3 で末尾に足したもの (443・80 宛ての、名前解決に成功したミスの回数と ms。`dns_slow` が読む)
     "web_dns_misses",
     "web_dns_ms_sum",
+    // T41.1 で末尾に足したもの (前に一度でもつながった相手への 443・80 宛てのエラー。判定表 `T41` が読む)
+    "known_peer_web_errors",
 ];
 
 /// [`KEYS`] と**同じ長さ・同じ並び**の「その列の読み方」(`/history` の `key_kinds`。T15.0)。
@@ -271,6 +279,7 @@ pub const KEY_KINDS: [&str; KEYS.len()] = [
     "delta",      // dns_fail_ms_sum
     "delta",      // web_dns_misses
     "delta",      // web_dns_ms_sum
+    "delta",      // known_peer_web_errors
 ];
 
 impl Sample {
@@ -343,7 +352,9 @@ impl Sample {
         // T32.16 で末尾に足したもの
         let _ = write!(out, ",{}", self.dns_fail_ms_sum);
         // T33.3 で末尾に足したもの
-        let _ = write!(out, ",{},{}]", self.web_dns_misses, self.web_dns_ms_sum);
+        let _ = write!(out, ",{},{}", self.web_dns_misses, self.web_dns_ms_sum);
+        // T41.1 で末尾に足したもの
+        let _ = write!(out, ",{}]", self.known_peer_web_errors);
     }
 
     /// ゲージを畳むときの重み (= その行に畳んだ 5 秒の標本の数。T16.0)。
@@ -447,6 +458,7 @@ impl Sample {
             dns_fail_ms_sum: sum(|s| s.dns_fail_ms_sum),
             web_dns_misses: sum(|s| s.web_dns_misses),
             web_dns_ms_sum: sum(|s| s.web_dns_ms_sum),
+            known_peer_web_errors: sum(|s| s.known_peer_web_errors),
         }
     }
 }

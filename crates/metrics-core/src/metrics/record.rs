@@ -236,6 +236,15 @@ impl Interval {
             }
         }
     }
+
+    /// 前に一度でもつながった相手への失敗を 1 件足す (T41.1。[`HostTable::count_host`] のエラーの経路だけが呼ぶ)。
+    #[inline]
+    pub(super) fn note_known_error(&mut self, s: &Shape, detail: &Detail) {
+        if let Some(c) = detail.cause {
+            self.known_errors_by_cause[c as usize] += 1;
+        }
+        self.known_web_errors += s.web_error as u64;
+    }
 }
 
 impl HostTable {
@@ -298,6 +307,13 @@ impl HostTable {
             if s.failed {
                 self.dests
                     .on_error(stats, host, took.is_some(), s.web_error);
+                // 前に一度でもつながった相手への失敗 (T41.1)。行がある = 表から追い出されていない相手だけ。
+                // **エラーの経路の中**なので、成功の経路は 1 命令も増えない
+                if stats.misses + stats.bypass != 0 {
+                    for iv in [&mut self.total, &mut self.interval] {
+                        iv.note_known_error(s, detail);
+                    }
+                }
             }
             // 上位 16 ホストなら時系列にも 1 標本ぶん (T14.22)。旗が無ければ分岐 1 回で終わり
             if let Some(slot) = stats.series_slot {

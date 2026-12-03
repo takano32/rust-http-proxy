@@ -174,7 +174,7 @@ impl Metrics {
     /// `rate_bps_total` は T14.39、`rejected_requests` は T14.28、`sni_mismatches` は
     /// T14.38、`self_bench` は T14.43、`readers` は T14.53、`syn_retrans_total` は
     /// T14.46、`records` は T14.41、`heavy_rejected` は T14.51、`slow_transfer_closed` は
-    /// T29.34、`hosts_evicted` は T32.10、`silent_closes` は T33.0 で末尾に足したもの。
+    /// T29.34、`hosts_evicted` は T32.10、`silent_closes` は T33.0、`known_peer_errors` は T41.1 で末尾に足したもの。
     /// `boot` は T24.0 で `kernel` の隣 (直後) に足した (**既存の鍵の順は動かさない**)。
     #[allow(clippy::too_many_arguments)]
     fn push_tail(
@@ -193,7 +193,8 @@ impl Metrics {
                 "\"kernel\":{},\"boot\":{},\"memory\":{},\"recent_quantiles\":{},\"rate_bps_total\":{},",
                 "\"rejected_requests\":{},\"sni_mismatches\":{},\"self_bench\":{},",
                 "\"readers\":{},\"syn_retrans_total\":{},\"records\":\"{}\",",
-                "\"heavy_rejected\":{},\"slow_transfer_closed\":{},\"hosts_evicted\":{},\"silent_closes\":{}}}"
+                "\"heavy_rejected\":{},\"slow_transfer_closed\":{},\"hosts_evicted\":{},\"silent_closes\":{},",
+                "\"known_peer_errors\":{}}}"
             ),
             // カーネルと cgroup の統計 (5 秒の標本で読んだ最新の値。T14.12)。
             // ここから直に呼べるのは `dns` / `ipv6` と同じ**下の層**だから
@@ -230,9 +231,28 @@ impl Metrics {
             // 満杯のホスト別統計から古い行を捨てた数 (T32.10)。ホスト表の鍵 1 回
             self.hosts_evicted(),
             // 1 バイトも来ないまま締め切りを過ぎ、408 を返さずに閉じた接続 (T33.0)
-            self.silent_closes.load(Ordering::Relaxed)
+            self.silent_closes.load(Ordering::Relaxed),
+            // 前に一度でもつながった相手への失敗の、起動からの通算 (T41.1)。ホスト表の鍵 1 回
+            known_peer_errors_json(&self.totals())
         );
     }
+}
+
+/// `/status` の `known_peer_errors` (T41.1)。`{"by_cause":[8 つ],"web":N}`。
+///
+/// `by_cause` は前に一度でもつながった相手 (ホスト別の表のその鍵の行で `misses + bypass` が 1 以上) への
+/// 失敗の原因別 (`errors_by_cause` の先頭 8 つと同じ並び。全部のポート)、`web` はそのうち 443・80 宛ての、
+/// 名前解決に成功した (原因 `dns` 以外の) もの (`/history` の `known_peer_web_errors` の通算)。
+pub(super) fn known_peer_errors_json(t: &Interval) -> String {
+    let mut out = String::from("{\"by_cause\":[");
+    for (i, n) in t.known_errors_by_cause.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{}", n);
+    }
+    let _ = write!(out, "],\"web\":{}}}", t.known_web_errors);
+    out
 }
 
 /// `/status` の `slow_transfer_closed` (T29.34)。`{"response":N,"request_body":N,"tunnel":N}`。

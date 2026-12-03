@@ -276,3 +276,145 @@ fn the_counted_key_is_decided_by_the_prefix_only() {
         assert_eq!(counted_key(key), want, "{}", key);
     }
 }
+
+/// **T41.1**: 前に一度でもつながった相手 (行の `misses + bypass` が 1 以上) への失敗だけを原因別に数え、
+/// そのうち 443・80 宛ての名前解決に成功したものを `known_web_errors` に数える。初めての相手・`HIT` だけの相手・
+/// 表から追い出された相手は数えない。名前解決の失敗は原因別には入るが `known_web_errors` には入らない。
+#[test]
+fn only_failures_to_peers_reached_before_are_counted_as_known() {
+    let m = Metrics::new();
+    let d = Duration::from_millis(5);
+    let took = Some(d);
+    let fail = |cause| Detail {
+        cause: Some(cause),
+        ..Detail::default()
+    };
+    // 初めての相手: 数えない (行はこの失敗で作られる)
+    m.record_host_detail(
+        "connect://new:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Timeout),
+    );
+    // その行に成功が無いまま、もう一度失敗しても数えない
+    m.record_host_detail(
+        "connect://new:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Timeout),
+    );
+    // つながったことのある相手 (CONNECT の確立 = `BYPASS`) への失敗: 数える
+    m.record_host_timed("connect://ok:443", HostOutcome::Bypass, 10, d);
+    m.record_host_detail(
+        "connect://ok:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Unreachable),
+    );
+    // 名前解決の失敗は原因別の `dns` に入るが、443・80 の数には入らない
+    m.record_host_detail(
+        "connect://ok:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Dns),
+    );
+    // 443・80 以外: 原因別には入るが、443・80 の数には入らない
+    m.record_host_timed("connect://mail:993", HostOutcome::Bypass, 10, d);
+    m.record_host_detail(
+        "connect://mail:993",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Timeout),
+    );
+    // forward の `MISS` もつながったうちに入る。`HIT` だけの相手はつながったとは数えない
+    m.record_host_timed("http://web:80", HostOutcome::Miss, 10, d);
+    m.record_host_detail(
+        "http://web:80",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Refused),
+    );
+    m.record_host_timed("http://cached:80", HostOutcome::Hit, 10, d);
+    m.record_host_detail(
+        "http://cached:80",
+        HostOutcome::Error,
+        0,
+        took,
+        fail(ErrCause::Refused),
+    );
+    let t = m.totals();
+    assert_eq!(t.errors, 7, "全部の失敗");
+    let mut want = [0u64; ERR_CAUSES];
+    want[ErrCause::Unreachable as usize] = 1;
+    want[ErrCause::Dns as usize] = 1;
+    want[ErrCause::Timeout as usize] = 1;
+    want[ErrCause::Refused as usize] = 1;
+    assert_eq!(t.known_errors_by_cause, want);
+    assert_eq!(
+        t.known_web_errors, 2,
+        "ok:443 の unreachable と web:80 の refused"
+    );
+    // 区間も同じ数 (5 秒の標本の元)
+    let iv = m.take_interval();
+    assert_eq!(iv.known_errors_by_cause, want);
+    assert_eq!(iv.known_web_errors, 2);
+    assert_eq!(m.take_interval().known_web_errors, 0, "読んだら 0 に戻る");
+}
+
+/// **T41.1**: 満杯の表から追い出された相手は「分からない」ので数えない (新しい行として入り直す)。
+#[test]
+fn a_peer_evicted_from_the_full_table_is_not_counted_as_known() {
+    let m = Metrics::new();
+    let now = crate::cache::now_epoch();
+    let rows = (0..MAX_HOSTS)
+        .map(|i| {
+            let s = HostStats {
+                requests: 1,
+                bypass: 1,
+                last_seen: now - if i == 0 { 20 } else { 14 } * 86_400,
+                ..HostStats::default()
+            };
+            (format!("connect://h{i}.example:443"), s)
+        })
+        .collect();
+    m.restore(rows, Vec::new());
+    let took = Some(Duration::from_millis(5));
+    let fail = Detail {
+        cause: Some(ErrCause::Timeout),
+        ..Detail::default()
+    };
+    // 行が残っている相手 (h1) は数える
+    m.record_host_detail(
+        "connect://h1.example:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail,
+    );
+    assert_eq!(m.totals().known_web_errors, 1);
+    // 新しい鍵で h0 (いちばん古い) を追い出してから、h0 に失敗しても数えない
+    m.record_host("connect://new.example:443", HostOutcome::Bypass, 0);
+    assert!(m.hosts_evicted() >= 1);
+    m.record_host_detail(
+        "connect://h0.example:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail,
+    );
+    assert_eq!(
+        m.totals().known_web_errors,
+        1,
+        "追い出された相手は分からない"
+    );
+    assert_eq!(
+        m.totals().known_errors_by_cause[ErrCause::Timeout as usize],
+        1
+    );
+}

@@ -55,19 +55,20 @@ fn keeps_the_newest_samples_in_order() {
     // (`dns_warm_max` / `dns_warm_sum` / `gauge_n`)、さらにうしろが T28.45 の
     // `excess` の窓 4 列と `dns_fail_misses`、そのうしろが T29.12 の `conn_excess` の窓 4 列、
     // そのうしろが T30.3 の 2 列 (`other_port_attempts` / `other_port_errors`)、
-    // そのうしろが T32.16 の `dns_fail_ms_sum`、いちばんうしろが T33.3 の 2 列 (`web_dns_misses` / `web_dns_ms_sum`)
+    // そのうしろが T32.16 の `dns_fail_ms_sum`、そのうしろが T33.3 の 2 列 (`web_dns_misses` / `web_dns_ms_sum`)、
+    // いちばんうしろが T41.1 の `known_peer_web_errors`
     assert!(
         json.contains(
             ",0,0,0,[0,0,0,0,0,0,0,0,0,0,0,0,0],0,0,0,0,0,0,0,\
              0,0,0,[0,0,0,0,0,0,0,0,0,0,0,0,0],0,\
-             0,0,0,[0,0,0,0,0,0,0,0,0,0,0,0,0],0,0,0,0,0]],\"closed\":{"
+             0,0,0,[0,0,0,0,0,0,0,0,0,0,0,0,0],0,0,0,0,0,0]],\"closed\":{"
         ),
         "{}",
         &json[json.len() - 600..]
     );
     // `keys` の隣に同じ長さの `key_kinds` が並ぶ (T15.0)
     assert!(
-        json.contains("\"evicted_idle\",\"waits\",\"wait_ms_sum\",\"wait_ms_max\",\"wait_buckets\",\"dns_warm\",\"requests_delta\",\"bytes_delta\",\"active_peak\",\"dns_warm_max\",\"dns_warm_sum\",\"gauge_n\",\"excesses\",\"excess_ms_sum\",\"excess_ms_max\",\"excess_buckets\",\"dns_fail_misses\",\"conn_excesses\",\"conn_excess_ms_sum\",\"conn_excess_ms_max\",\"conn_excess_buckets\",\"other_port_attempts\",\"other_port_errors\",\"dns_fail_ms_sum\",\"web_dns_misses\",\"web_dns_ms_sum\"],\"key_kinds\":[\"time\",\"cumulative\","),
+        json.contains("\"evicted_idle\",\"waits\",\"wait_ms_sum\",\"wait_ms_max\",\"wait_buckets\",\"dns_warm\",\"requests_delta\",\"bytes_delta\",\"active_peak\",\"dns_warm_max\",\"dns_warm_sum\",\"gauge_n\",\"excesses\",\"excess_ms_sum\",\"excess_ms_max\",\"excess_buckets\",\"dns_fail_misses\",\"conn_excesses\",\"conn_excess_ms_sum\",\"conn_excess_ms_max\",\"conn_excess_buckets\",\"other_port_attempts\",\"other_port_errors\",\"dns_fail_ms_sum\",\"web_dns_misses\",\"web_dns_ms_sum\",\"known_peer_web_errors\"],\"key_kinds\":[\"time\",\"cumulative\","),
         "{}",
         &json[..900]
     );

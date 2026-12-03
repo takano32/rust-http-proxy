@@ -234,6 +234,8 @@ pub fn take_sample(metrics: &Metrics, cache: &Cache) -> Sample {
         // 443・80 宛ての、名前解決に成功したミスの回数と ms (T33.3。`dns_slow` が読む)
         web_dns_misses: iv.web_dns_misses,
         web_dns_ms_sum: iv.web_dns_ms_sum,
+        // 前に一度でもつながった相手への 443・80 宛てのエラー (T41.1。判定表 `T41` が読む)
+        known_peer_web_errors: iv.known_web_errors,
     }
 }
 

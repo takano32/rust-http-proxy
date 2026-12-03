@@ -441,4 +441,32 @@ pub(super) fn error_metrics(out: &mut String, m: &Metrics, totals: &Interval) {
             line(out, "errors_total", &format!("cause=\"{}\"", name), n);
         }
     }
+    // 前に一度でもつながった相手への失敗 (T41.1。`/status` の `known_peer_errors` と同じ値)。
+    // 原因は `errors_total` の先頭 8 つと同じ並びで、0 の原因も出す (`errors_total` と並べて割れるように)
+    header(
+        out,
+        "known_peer_errors_total",
+        "counter",
+        "Failed requests to peers this proxy had reached before, by cause",
+    );
+    for (i, name) in crate::metrics::ERR_CAUSE_NAMES.iter().enumerate() {
+        line(
+            out,
+            "known_peer_errors_total",
+            &format!("cause=\"{}\"", name),
+            totals.known_errors_by_cause[i],
+        );
+    }
+    header(
+        out,
+        "known_peer_web_errors_total",
+        "counter",
+        "Of those, failures to ports 443/80 after the name resolved",
+    );
+    line(
+        out,
+        "known_peer_web_errors_total",
+        "",
+        totals.known_web_errors,
+    );
 }
