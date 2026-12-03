@@ -9,6 +9,7 @@
     Criteria41IdleTimed       25 行目 (暇なときの費用) を、時間で決まる裏の役割だけで読むこと (T41.0)。作り物
     IdleCostOfTheDeployed     同じ版の 2 日と 0.40.0 の締めの実物の材料で、同じ行が出す数字と、役割の分け方の根拠
     Criteria41ConnectPeaks    13 行目 (接続のエラー (443・80)) から、1 時間の短い山も外すこと (T41.1)。作り物
+    Criteria41CpuSource       5 行目と 25 行目 (役割ごとの CPU を比べる 2 行) は、前後の `cpu_source` が違えば判定できず。作り物
     ConnectErrorsOfTheCloseout  0.40.0 の締めの実物の材料で、同じ行が出す数字
     DeployedIdleCost・DeployedConnectErrors   手元に実物があるときだけ回る
 
@@ -46,6 +47,7 @@ from _criteria_testing import (  # noqa: E402
     A,
     B,
     DEPLOYED,
+    Criteria39Parts,
     build,
     read,
     run,
@@ -107,17 +109,19 @@ class Criteria41IdleTimed(unittest.TestCase):
             rows.append([self.T0 + 60 * i, round(30 * volume), cpu, threads])
         return {"interval_secs": 60, "keys": ["t", "requests", "cpu_us", "threads"], "roles": names, "samples": rows}
 
-    def test_T41_replaces_the_connect_error_row_and_the_idle_cost_row_of_T40(self):
+    def test_T41_replaces_three_rows_of_T40(self):
         t40, t41_rules = sd.RULES["T40"], sd.RULES["T41"]
         self.assertEqual(len(t40), len(t41_rules))
-        self.assertEqual([i for i in range(len(t40)) if t40[i] is not t41_rules[i]], [12, 24])
+        self.assertEqual([i for i in range(len(t40)) if t40[i] is not t41_rules[i]], [4, 12, 24])
+        self.assertIs(t41_rules[4], sc._t41_conn_priced)
+        self.assertIs(t40[4], sc._t40_conn_priced)
         self.assertIs(t41_rules[12], sc._t41_connect_errors)
         self.assertIs(t40[12], sc._t38_connect_errors)
         self.assertIs(t41_rules[24], sc._t41_idle_cost)
         self.assertIs(t40[24], sc._t36_idle_cost)
         # 差し替えは `replaced` の形で 1 か所にまとめてある (あとから行を足すときは、この辞書に 1 行足す)
         self.assertEqual(sc.RULES["T41"], rules.replaced(sc.RULES["T40"], rules.T41_REPLACED))
-        self.assertEqual(sorted(rules.T41_REPLACED), [13, 25])
+        self.assertEqual(sorted(rules.T41_REPLACED), [5, 13, 25])
         # 閾は T40 のものに、山の線と山の時間の上限を名前つきで足しただけ
         self.assertEqual(sc.T41_TH, dict(sc.T40_TH, connect_peak_min_errors=20, connect_peak_max_share=0.1))
         self.assertNotIn("connect_peak_min_errors", sc.T40_TH)
@@ -192,9 +196,9 @@ class Criteria41IdleTimed(unittest.TestCase):
 
     def test_the_intro_and_the_row_say_the_same_evidence(self):
         intro = sc.INTRO["T41"]
-        self.assertIn("直したのは 2 行です (T41.0・T41.1)。", intro)
+        self.assertIn("直したのは 3 行です (T41.0・T41.1 と、数え方の違いの判定できず)。", intro)
         self.assertIn(sc.role_evidence_text(), intro)
-        self.assertIn("ほかの 25 行は T40 と同じです。", intro)
+        self.assertIn("ほかの 24 行は T40 と同じです", intro)
         row = t41(c_of(self.profile(), self.profile()))
         self.assertTrue(row[4].endswith("。役割の分け方: " + sc.role_evidence_text()), row[4])
         self.assertIn("どの日も 0.5 未満の役割を時間で決まる役割にした (3 日のうちいちばん大きい相関は `history` 0.31・"
@@ -206,10 +210,11 @@ class Criteria41IdleTimed(unittest.TestCase):
         d41 = build([A, B, "--criteria", "T41", "--no-dns"])["criteria"]
         self.assertEqual((d40["name"], d41["name"]), ("T40", "T41"))
         self.assertEqual(len(d41["rows"]), 27)
-        self.assertEqual([i for i in range(27) if d40["rows"][i] != d41["rows"][i]], [12, 24])
-        # 架空の 2 枚は `/profile?res=60` を渡していないので、25 行目は T40 と同じ理由で判定できず。13 行目も、`/history` に
+        self.assertEqual([i for i in range(27) if d40["rows"][i] != d41["rows"][i]], [4, 12, 24])
+        # 架空の 2 枚は `/profile?res=60` を渡していないので、5 行目と 25 行目は T40 と同じ理由で判定できず。13 行目も、`/history` に
         # `other_port_*` の欄が無いので T40 と同じ理由で判定できず (名前の欄だけが違う)
         self.assertEqual(d41["rows"][24][2:], d40["rows"][24][2:])
+        self.assertEqual(d41["rows"][4][1:], d40["rows"][4][1:])
         self.assertEqual(d41["rows"][12][1:], d40["rows"][12][1:])
         self.assertEqual(d41["tally"], d40["tally"])
         out = run([A, B, "--criteria", "T41", "--no-dns"])
@@ -419,6 +424,83 @@ class Criteria41ConnectPeaks(unittest.TestCase):
         self.assertIn("1 時間に 20 件以上の時間を、多い順に窓の時間の数の 10% までです", intro)
         self.assertIn(sc.peak_evidence_text(), intro)
         self.assertEqual((sc.PEAK_MIN_ERRORS, sc.PEAK_MAX_SHARE), (20, 0.1))
+
+
+class Criteria41CpuSource(unittest.TestCase):
+    """役割ごとの CPU を比べる 2 行 (5 行目と 25 行目) は、前後の `/profile?res=60` の `cpu_source` が違えば判定できず。
+
+    T41.2 で、本体は役割ごとの CPU を `/proc` の stat の 10 ms 刻みから schedstat の ns で数えるようにし、`/profile` の頭に
+    `cpu_source` を足した (欄の無い版は `"stat"`)。作り物には欄を持つものと持たないものを使う。
+    """
+
+    def with_source(self, p, source):
+        """`/profile` の写しに `cpu_source` を付ける (`None` なら欄を持たない形)。"""
+        q = dict(p)
+        q.pop("cpu_source", None)
+        if source is not None:
+            q["cpu_source"] = source
+        return q
+
+    def idle_pair(self, before, after, rest=1.0):
+        maker = Criteria41IdleTimed()
+        return c_of(self.with_source(maker.profile(), before), self.with_source(maker.profile(rest=rest), after))
+
+    def conn_pair(self, before, after, k=1.0):
+        parts = Criteria39Parts()
+        pa, pb = parts.profile(30), parts.profile(30, us_req=1000 * k, us_relay=50 * k)
+        return parts.c(self.with_source(pa, before), self.with_source(pb, after))
+
+    def test_cpu_source_is_stat_without_the_field(self):
+        self.assertEqual(sc.cpu_source({}), "stat")
+        self.assertEqual(sc.cpu_source({"cpu_source": "schedstat"}), "schedstat")
+
+    def test_the_same_source_is_judged_as_before(self):
+        for before, after in ((None, None), (None, "stat"), ("stat", None), ("schedstat", "schedstat")):
+            with self.subTest(before=before, after=after):
+                c = self.idle_pair(before, after, rest=1.3)
+                self.assertIsNone(sc.cpu_source_mismatch(c, sc.T41_TH))
+                self.assertEqual(t41(c)[3], sd.MISSED)
+                conn = self.conn_pair(before, after)
+                row, old = sc._t41_conn_priced(conn, sc.T41_TH), sc._t40_conn_priced(conn, sc.T40_TH)
+                self.assertEqual(row[2:], old[2:])
+                self.assertEqual(row[3], sd.MET)
+
+    def test_a_different_source_cannot_be_judged_and_shows_the_numbers_for_reference(self):
+        for before, after, text in ((None, "schedstat", "前は stat の 10 ms 刻み、後は schedstat の ns"),
+                                    ("schedstat", "stat", "前は schedstat の ns、後は stat の 10 ms 刻み")):
+            with self.subTest(before=before, after=after):
+                c = self.idle_pair(before, after, rest=1.3)
+                same = t41(self.idle_pair(None, None, rest=1.3))
+                row = t41(c)
+                self.assertEqual(row[3], sd.UNKNOWN)
+                self.assertEqual(row[2], "参考: " + same[2])
+                self.assertTrue(row[4].startswith("役割ごとの CPU の数え方が違う (%s。" % text), row[4])
+                self.assertIn("次の締めからは、同じ数え方どうしで比べられる。数字は参考。" + same[4], row[4])
+                conn = self.conn_pair(before, after, k=1.5)
+                old, got = sc._t40_conn_priced(conn, sc.T40_TH), sc._t41_conn_priced(conn, sc.T41_TH)
+                self.assertEqual(old[3], sd.MISSED)
+                self.assertEqual(got[3], sd.UNKNOWN)
+                self.assertEqual(got[2], "参考: " + old[2])
+                self.assertTrue(got[4].startswith("役割ごとの CPU の数え方が違う (%s。" % text), got[4])
+
+    def test_the_labels_say_it(self):
+        c = self.conn_pair(None, None)
+        self.assertIn("前の版の 1.1 倍未満 (前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず。1.1 倍以上",
+                      sc._t41_conn_priced(c, sc.T41_TH)[0])
+        self.assertIn("前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず)", t41(self.idle_pair(None, None))[0])
+        self.assertIn("**前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば「判定できず」**", sc.INTRO["T41"])
+
+    def test_without_material_the_reason_comes_from_the_rows(self):
+        maker = Criteria41IdleTimed()
+        c = c_of(self.with_source(maker.profile(hours=6), None), self.with_source(maker.profile(), "schedstat"))
+        self.assertIsNone(sc.cpu_source_mismatch(c, sc.T41_TH))
+        self.assertEqual(t41(c)[4], t36(c)[4])
+
+    def test_the_process_wide_rows_are_not_touched(self):
+        # 機械の速さの物差しの行 (表示だけ) は数え方が違っても同じ
+        c = self.idle_pair(None, "schedstat")
+        self.assertEqual(sd.RULES["T41"][26], sc._t36_machine_speed)
+        self.assertEqual(sc._t36_machine_speed(c, sc.T41_TH)[3], sd.SHOWN)
 
 
 def closeout_snap(side):

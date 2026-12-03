@@ -309,7 +309,7 @@ class CollectBeforeZeroTest(unittest.TestCase):
         d, out, _ = self.run_collect(criteria=None)
         tail = self.judged(out)
         self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T41)", tail)
-        self.assertIn("1〜27 行の並びと材料は T40 と同じです。直したのは 2 行です (T41.0・T41.1)。", tail)
+        self.assertIn("1〜27 行の並びと材料は T40 と同じです。直したのは 3 行です (T41.0・T41.1 と、数え方の違いの判定できず)。", tail)
         # T41.1: 接続のエラーの行は、1 時間の短い山も外して読む
         self.assertIn("| 接続のエラー (443・80 宛て、名前解決の失敗を除く) ÷ 試行 が前の版の 1.5 倍未満か、後が 0.001 未満 "
                       "(**1 時間の短い山**と、窓の中で 1 本も確立できなかった宛先を外す。T41.1。", tail)
@@ -320,7 +320,7 @@ class CollectBeforeZeroTest(unittest.TestCase):
         # T40.4: その比が 1.1 倍以上 1.3 倍以下なら、同じ版の日ごとのぶれの内で判定できず。
         # T40.5: `/profile?res=60` の窓を同じスナップショットの `/history` が覆っていなければ判定できず
         self.assertIn("`conn` 役の CPU を**名前解決に成功した要求と中継の時間で値付けし合って**、前の版の 1.1 倍未満 "
-                      "(1.1 倍以上 1.3 倍以下は同じ版の日ごとのぶれの内で判定できず、1.3 倍を越えたら届かず。T40.4。"
+                      "(前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず。1.1 倍以上 1.3 倍以下は同じ版の日ごとのぶれの内で判定できず、1.3 倍を越えたら届かず。T40.4。"
                       "前か後の `/profile?res=60` の窓を同じスナップショットの `/history` が覆っていなければ判定できず。T40.5。T39.9。", tail)
         # T40.5: 裏の引き直しの行は、答えのある名前 1 つあたりではなく合計で前の期間と比べる
         self.assertIn("| 裏の引き直しの**合計** (回/時) が前の期間の 1.5 倍未満 (T40.5。", tail)

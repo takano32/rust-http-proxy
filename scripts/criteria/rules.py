@@ -36,7 +36,7 @@ from .t39 import _t39_conn_priced
 from .t40 import (
     CONN_DAY_BAND_MAX, CONN_HISTORY_COVER_MIN, REFRESH_MIN_HOURS, _t40_conn_priced, _t40_refresh_total,
 )
-from .t41 import PEAK_MAX_SHARE, PEAK_MIN_ERRORS, _t41_connect_errors, _t41_idle_cost
+from .t41 import PEAK_MAX_SHARE, PEAK_MIN_ERRORS, _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -351,7 +351,9 @@ CRITERIA["T40"] = T40_TH
 # `profile-sample`・役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍) と、T38 と同じ
 # `connect_error_factor` (1.5 倍) か下限 0.001。山は 1 時間に `connect_peak_min_errors` (20) 件以上の時間を、窓の時間の数の
 # `connect_peak_max_share` (1 割) まで。並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
-T41_REPLACED = {13: _t41_connect_errors, 25: _t41_idle_cost}
+# 5 番目と 25 番目 (役割ごとの CPU を前後の版で比べる 2 行) は、前後の `/profile?res=60` の数え方 (`cpu_source`。T41.2 で
+# stat の 10 ms 刻みから schedstat の ns に変えた) が違えば判定できず (数字は参考。2026-12-03、利用者が選んだ)
+T41_REPLACED = {5: _t41_conn_priced, 13: _t41_connect_errors, 25: _t41_idle_cost}
 RULES["T41"] = replaced(RULES["T40"], T41_REPLACED)
 T41_TH = dict(T40_TH, connect_peak_min_errors=PEAK_MIN_ERRORS, connect_peak_max_share=PEAK_MAX_SHARE)
 CRITERIA["T41"] = T41_TH

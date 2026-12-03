@@ -102,7 +102,7 @@ from criteria.t40 import (  # noqa: E402,F401
 )
 from criteria.t41 import (  # noqa: E402,F401
     PEAK_EVIDENCE, PEAK_MAX_SHARE, PEAK_MIN_ERRORS, ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED,
-    VOLUME_ROLES, _t41_connect_errors, _t41_idle_cost, dead_outside_peaks, idle_timed_sides, peak_evidence_text, peak_hours,
+    VOLUME_ROLES, _t41_conn_priced, _t41_connect_errors, _t41_idle_cost, cpu_source, cpu_source_mismatch, dead_outside_peaks, idle_timed_sides, peak_evidence_text, peak_hours,
     role_evidence_text, role_split, web_error_hours,
 )
 from criteria.rules import (  # noqa: E402,F401
@@ -384,7 +384,7 @@ INTRO = {
             "起動してすぐの 1 枚が前に来ると、動きが同じでも後が何倍にも見えます。"
             "ほかの 25 行は T39 と同じです。"),
     # T41.0・T41.1。T40 の 27 行のうち、暇なときの費用の行を時間で決まる裏の役割だけで読み、接続のエラーの行から短い山を外す
-    "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 2 行です (T41.0・T41.1)。"
+    "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 3 行です (T41.0・T41.1 と、数え方の違いの判定できず)。"
             "T41.0: 25 行目の暇なときの費用は、T36 の「`/profile` の全体 − `conn` − `accept`」ではなく、**時間で決まる裏の役割** ("
             + "・".join(f"`{r}`" for r in TIMED_ROLES) + ") の CPU の和を機械の速さの物差しで割り、前の版の 1.1 倍未満かで読みます。"
             "全体 − `conn` − `accept` には、役割に振れない分 (終わったスレッドの CPU) と、接続の数で動く `idle-watch` が混ざり、"
@@ -398,7 +398,12 @@ INTRO = {
             "から追い出されていて T38.1 では外せず、0.00055 → 0.00515 の届かずになりました。山の線の根拠は、" + peak_evidence_text() + "。"
             "`last_seen` が外した山の時間にある宛先は、山と重なりうるので 2 度は外しません。外す前の率・T38 の読み方の率・"
             "外した山と宛先は表示だけです。"
-            "ほかの 25 行は T40 と同じです。"),
+            "役割ごとの CPU を前後の版で比べる 2 行 (5 行目の `conn` 役の CPU を値付けし合う行と、25 行目の暇なときの費用) は、"
+            "**前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば「判定できず」**にして、数字は参考で出します。T41.2 で、役割ごとの "
+            "CPU を `/proc` の stat の 10 ms 刻みから schedstat の ns で数えるようにしました (欄の無い版は stat)。少しずつ CPU を使う"
+            "スレッドは stat では 0 と数えられることが多く、数え方の違う 2 つは比べられません。次の締めからは同じ数え方どうしで比べます。"
+            "プロセス全体の `cpu_us` で読む行は対象の外です。"
+            "ほかの 24 行は T40 と同じです (5 行目は、数え方が同じなら名前の欄の断りのほかは T40 と同じ)。"),
 }
 
 

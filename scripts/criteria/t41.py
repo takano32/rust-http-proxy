@@ -1,7 +1,8 @@
 # 判定表 (`scripts/snapshot_criteria.py`) の **T41 の行** (T41.0・T41.1)。
 #
 # T40 の 27 行のうち、暇なときの費用の行 (25 番目) を、**時間で決まる裏の役割だけ**の CPU で読む行に差し替え (T41.0)、
-# 接続のエラーの行 (13 番目) を、**1 時間の短い山**も外して読む行に差し替える (T41.1。このファイルの後ろの半分)。並べるのは `RULES` (`criteria/rules.py`)。**T40 以前の行と文面は 1 つも動かさない** (`t36.py`・`phase29_30.py` は触らず、
+# 接続のエラーの行 (13 番目) を、**1 時間の短い山**も外して読む行に差し替える (T41.1)。役割ごとの CPU を比べる 2 行 (5・25 番目) は、
+# 前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できずにする (このファイルの末尾)。並べるのは `RULES` (`criteria/rules.py`)。**T40 以前の行と文面は 1 つも動かさない** (`t36.py`・`phase29_30.py` は触らず、
 # その小物をそのまま呼ぶ)。
 #
 # なぜ (T41.0): T36 の行は「`/profile` の全体 − `conn` − `accept`」を物差しで割って比べる。0.40.0 の締め (T40.99) で
@@ -40,6 +41,7 @@ from .common import CAUSE_NAMES, MET, MISSED, UNKNOWN, n, part, started_at
 from .phase29_30 import _p29_profile_sides, history_part, profile_roles_us
 from .t36 import CONNECT_ERROR_FLOOR, MACHINE_ROLE, machine_sides, machine_text
 from .t38 import _t38_connect_errors
+from .t40 import _t40_conn_priced
 
 # 時間で決まる裏の役割 (この和だけを判定に使う。T41.0)
 TIMED_ROLES = ("history", "persist", "cache-probe", "other")
@@ -121,7 +123,7 @@ def _t41_idle_cost(c, th):
     volume = "・".join(f"`{r}`" for r in VOLUME_ROLES)
     label = (f"暇なときの費用: **時間で決まる裏の役割** ({roles}) の CPU を**機械の速さの物差しで割って**、前の版の {k} 倍未満 "
              f"(us/秒。T41.0。物差しは `{MACHINE_ROLE}` 役の us/秒。量で動く分 ({volume}・{UNASSIGNED}) と、"
-             "T36 の読み方 (全体 − `conn` − `accept`) は表示だけ)")
+             "T36 の読み方 (全体 − `conn` − `accept`) は表示だけ。前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず)")
     limit = f"< 前 ×{k} (物差しで割って)"
     got, srcs, why = idle_timed_sides(c, th)
     if got is None:
@@ -148,7 +150,9 @@ def _t41_idle_cost(c, th):
              f"。要求 {ratio_text(b['req'], a['req'])} 本/時")
     src = (f"`/profile` の役割ごとの `cpu_us` のうち、時間で決まる役割 ({roles}) の和を秒で割ったもの (T41.0)。"
            + "。".join(srcs) + "。" + machine_text(m) + "。役割の分け方: " + role_evidence_text())
-    return (label, limit, shown, MET if r < k else MISSED, src)
+    row = (label, limit, shown, MET if r < k else MISSED, src)
+    source = cpu_source_mismatch(c, th)
+    return unjudged_for_source(row, source) if source else row
 
 
 # --- T41.1: 接続のエラー (443・80) の率から、1 時間の短い山も外す (13 番目の行) ---
@@ -348,3 +352,62 @@ def _t41_connect_errors(c, th):
         verdict = MET
         src += f"。外したあとの後の {ra:.5f} が下限 {floor} 未満なので、前の何倍かに依らず満たした (T36.3)"
     return (label, limit, shown, verdict, src)
+
+
+# --- 役割ごとの CPU の数え方 (`/profile` の `cpu_source`) が前と後で違えば、役割ごとの CPU を比べる 2 行を判定できずにする ---
+#
+# なぜ (2026-12-03、利用者が選んだ決まり): T41.2 で、本体は役割ごとの CPU (`threads` の `cpu_us`・`threads_top`・`conn_split`) を
+# `/proc` の stat の 10 ms 刻みから、schedstat の走った ns の差で数えるようにした。`/profile` の頭 (`sampler` のすぐ後ろ) に
+# `"cpu_source": "schedstat" | "stat"` が付く。欄の無い版 (0.40.0 まで) は `"stat"` と同じ。少しずつ CPU を使うスレッドは、stat
+# では 5 秒の窓の 42〜50% が 0 と数えられていた (60 秒の `conn` 役で、stat 123〜146 ms に対して schedstat 181〜195 ms)。
+# 数え方の違う 2 つの `/profile` を比べると、コードが同じでも役割ごとの CPU が何割も動く。そこで、役割ごとの CPU を前と後で
+# 比べる 2 行 (5 番目の `conn` 役の CPU を値付けし合う行と、25 番目の暇なときの費用の行) は、前と後の `cpu_source` が違えば
+# 判定できずにして、数字は参考で出す。プロセス全体の `cpu_us` (`/proc/self/stat` の tick のまま) で読む行は対象の外。
+# 27 番目の物差しの行は表示だけなので、そのまま出す。
+
+# 欄の無い版の数え方
+CPU_SOURCE_DEFAULT = "stat"
+# 数え方の書き方 (理由の文に入れる)
+CPU_SOURCE_TEXT = {"stat": "stat の 10 ms 刻み", "schedstat": "schedstat の ns"}
+
+
+def cpu_source(p):
+    """`/profile` の JSON 1 つの、役割ごとの CPU の数え方 (`cpu_source`。欄が無ければ `"stat"`)。"""
+    v = p.get("cpu_source") if isinstance(p, dict) else None
+    return v if isinstance(v, str) and v else CPU_SOURCE_DEFAULT
+
+
+def cpu_source_mismatch(c, th):
+    """前と後の `/profile` の `cpu_source` が違えば、判定できずの理由の文。同じか、材料が無ければ None。"""
+    sides, _ = _p29_profile_sides(c, th)
+    if sides is None:
+        return None
+    got = {who: cpu_source(p) for who, _, p, _ in sides}
+    if got["前"] == got["後"]:
+        return None
+    b, a = (CPU_SOURCE_TEXT.get(got[w], f"`{got[w]}`") for w in ("前", "後"))
+    return (f"役割ごとの CPU の数え方が違う (前は {b}、後は {a}。`/profile` の `cpu_source`、欄が無ければ stat)。"
+            "少しずつ CPU を使うスレッドは、stat では 5 秒の窓の 42〜50% が 0 と数えられる (T41.2。60 秒の `conn` 役で stat 123〜146 ms、"
+            "schedstat 181〜195 ms) ので、数え方の違う 2 つは比べない。次の締めからは、同じ数え方どうしで比べられる。数字は参考")
+
+
+def unjudged_for_source(row, why):
+    """行 (`(名前, 閾, 実測, 判定, 出どころ)`) を、数え方の違いで判定できずにした形にする (数字は参考)。"""
+    label, limit, shown, _, src = row
+    shown = shown if shown == "—" else "参考: " + shown
+    return (label, limit, shown, UNKNOWN, why + "。" + src)
+
+
+SOURCE_LABEL = "前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず"
+
+
+def _t41_conn_priced(c, th):
+    """T40 の `conn` 役の CPU を値付けし合う行 (`_t40_conn_priced`) に、数え方の違いの判定できずを足したもの。
+
+    前と後の `cpu_source` が同じなら、名前の欄に断りが付くほかは T40 の行と同じ。
+    """
+    label, limit, shown, verdict, src = _t40_conn_priced(c, th)
+    label = label.replace(" (", f" ({SOURCE_LABEL}。", 1) if " (" in label else label + f" ({SOURCE_LABEL})"
+    why = cpu_source_mismatch(c, th)
+    row = (label, limit, shown, verdict, src)
+    return unjudged_for_source(row, why) if why else row

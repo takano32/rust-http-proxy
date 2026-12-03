@@ -348,7 +348,9 @@ scripts/snapshot-diff.py a.json b.json --criteria T36 --daily b-daily.json \
 # T41.1 は接続のエラー (443・80) の行から、T38.1 の 1 本も確立できなかった宛先に加えて、1 時間の短い山 (起動からの
 # `/history?res=3600` で 1 時間に 20 件以上の時間を、多い順に窓の時間の 1 割まで) を外すもの。0.40.0 の締めの、3 時間に
 # 毎分 1 本ほど続いた「到達できない」(宛先は `/hosts` の上位 1,000 件から追い出されていた) で 0.00515 の届かずだった行が
-# 0.00031 になる。`last_seen` が山の時間にある宛先は 2 度は外さない。外す前の率と T38 の読み方は表示だけ
+# 0.00031 になる。`last_seen` が山の時間にある宛先は 2 度は外さない。外す前の率と T38 の読み方は表示だけ。
+# 役割ごとの CPU を比べる 2 行 (`conn` 役を値付けし合う行と暇なときの費用) は、前後の `/profile?res=60` の `cpu_source`
+# (T41.2 の schedstat か、stat の 10 ms 刻み。欄が無ければ stat) が違えば判定できず (数字は参考)
 scripts/snapshot-diff.py a.json b.json --criteria T41 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
