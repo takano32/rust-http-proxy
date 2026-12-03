@@ -94,6 +94,8 @@ pub(crate) struct Sampler {
     pending_split: ConnSplit,
     /// 標本ごとに引き直す「スレッドの番号 → そのスレッドが持つ接続の状態」(使い回し。T39.11)
     tid_states: std::collections::HashMap<u32, crate::recent::ConnState>,
+    /// 接続の表の鍵の内側で写す `(tid, state)` の置き場 (使い回し。T41.2)
+    tid_pairs: Vec<(u32, crate::recent::ConnState)>,
 }
 
 /// `conn` 役の CPU の振り分け先の名前 (`/profile` の `conn_split` の順。T39.11)。
@@ -136,6 +138,7 @@ impl Sampler {
             skipped: 0,
             pending_split: [0; CONN_SPLIT.len()],
             tid_states: std::collections::HashMap::new(),
+            tid_pairs: Vec::new(),
         }
     }
 
@@ -196,7 +199,7 @@ impl Sampler {
         }
         self.last_whole = whole;
         match conns {
-            Some(t) => t.tid_states(&mut self.tid_states),
+            Some(t) => t.tid_states(&mut self.tid_pairs, &mut self.tid_states),
             None => self.tid_states.clear(),
         }
         self.sample_split(profile, conns.is_some());

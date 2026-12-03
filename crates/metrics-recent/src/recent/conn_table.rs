@@ -235,15 +235,23 @@ impl ConnTable {
     /// 振り分けるため)。接続の経路には 1 命令も増えない (状態と `tid` は今も接続の経路が原子で
     /// 書いている)。`tid` が 0 (預かり所) の接続は入れない。同じスレッドに 2 本載っていたら
     /// (受け持ちを書き換える前の一瞬) 中継より要求を残す。`out` は先に空にする。
-    pub fn tid_states(&self, out: &mut HashMap<u32, ConnState>) {
+    ///
+    /// **鍵の内側では `(tid, state)` を `pairs` に写すだけ**にし、`out` に詰めるのは鍵を
+    /// 放してから (T41.2)。鍵の内側で `HashMap` に詰めると、240 行すべてにスレッドが載る形で
+    /// 鍵を 38.2 us 持つ (T40.2 の計測。写すだけなら 9.6 us)。`pairs` は呼ぶ側が使い回す。
+    pub fn tid_states(&self, pairs: &mut Vec<(u32, ConnState)>, out: &mut HashMap<u32, ConnState>) {
+        pairs.clear();
         out.clear();
-        let g = self.inner.locked();
-        for s in g.slots.values() {
-            let tid = s.tid();
-            if tid == 0 {
-                continue;
+        {
+            let g = self.inner.locked();
+            for s in g.slots.values() {
+                let tid = s.tid();
+                if tid != 0 {
+                    pairs.push((tid, s.state()));
+                }
             }
-            let st = s.state();
+        }
+        for &(tid, st) in pairs.iter() {
             out.entry(tid)
                 .and_modify(|e| {
                     if *e == ConnState::Relaying {
