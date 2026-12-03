@@ -1591,8 +1591,8 @@ def parser():
                         "T41 = T40 の 27 行のうち 2 行を直したもの。暇なときの費用の行を、時間で決まる裏の役割 (`history`・"
                         "`persist`・`cache-probe`・`other`) の CPU だけを物差しで割って前の版の 1.1 倍未満かで読み (量で動く "
                         "`idle-watch`・`dns-refresh`・`profile-sample`・役割に振れない分は表示だけ。T41.0)、接続のエラー "
-                        "(443・80) の行から、窓の中で 1 本も確立できなかった宛先に加えて、1 時間に 20 件以上の短い山を "
-                        "窓の時間の 1 割まで外す (T41.1)")
+                        "(443・80) の行を、前に一度でもつながった相手への失敗 (`/history` の `known_peer_web_errors`。0.41 から) "
+                        "だけで読む (前後のどちらかに欄が無ければ判定できず。T41.1)")
     p.add_argument("--out", choices=["md", "json"], default="md", help="出力の形 (既定 md)")
     p.add_argument("--top", type=int, default=20, metavar="N", help="各表に出す行数 (既定 20)")
     p.add_argument("--burst-median-k", type=int, default=None, metavar="K",

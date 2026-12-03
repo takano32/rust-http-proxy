@@ -101,9 +101,9 @@ from criteria.t40 import (  # noqa: E402,F401
     refresh_startup_text, span_hours_text, window_mismatch,
 )
 from criteria.t41 import (  # noqa: E402,F401
-    PEAK_EVIDENCE, PEAK_MAX_SHARE, PEAK_MIN_ERRORS, ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED,
-    VOLUME_ROLES, _t41_conn_priced, _t41_connect_errors, _t41_idle_cost, cpu_source, cpu_source_mismatch, dead_outside_peaks, idle_timed_sides, peak_evidence_text, peak_hours,
-    role_evidence_text, role_split, web_error_hours,
+    KNOWN_LABEL, ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED, VOLUME_ROLES, _t41_conn_priced,
+    _t41_connect_errors, _t41_idle_cost, cpu_source, cpu_source_mismatch, idle_timed_sides, known_web_counts,
+    role_evidence_text, role_split,
 )
 from criteria.rules import (  # noqa: E402,F401
     CRITERIA, FROZEN, PHASE14, PHASE15, PHASE17, PHASE18, PHASE20, PHASE21, PHASE22, PHASE23, PHASE24,
@@ -383,7 +383,8 @@ INTRO = {
             "「判定できず」です (数字は出します)。起動してすぐは引き直しがまだ落ち着いていません (" + refresh_startup_text() + ")。"
             "起動してすぐの 1 枚が前に来ると、動きが同じでも後が何倍にも見えます。"
             "ほかの 25 行は T39 と同じです。"),
-    # T41.0・T41.1。T40 の 27 行のうち、暇なときの費用の行を時間で決まる裏の役割だけで読み、接続のエラーの行から短い山を外す
+    # T41.0・T41.1。T40 の 27 行のうち、暇なときの費用の行を時間で決まる裏の役割だけで読み、接続のエラーの行を
+    # 前に一度でもつながった相手への失敗だけで読む
     "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 3 行です (T41.0・T41.1 と、数え方の違いの判定できず)。"
             "T41.0: 25 行目の暇なときの費用は、T36 の「`/profile` の全体 − `conn` − `accept`」ではなく、**時間で決まる裏の役割** ("
             + "・".join(f"`{r}`" for r in TIMED_ROLES) + ") の CPU の和を機械の速さの物差しで割り、前の版の 1.1 倍未満かで読みます。"
@@ -391,13 +392,12 @@ INTRO = {
             "要求が 1.55 倍になった 0.40.0 の締めでは、時間で決まる役割がほとんど動いていないのに 1.13 倍の届かずになりました "
             "(役割に振れない分 178 → 209、`idle-watch` 44 → 63 us/秒)。役割の分け方は、" + role_evidence_text() + "。"
             "量で動く分 (" + "・".join(f"`{r}`" for r in VOLUME_ROLES) + f"・{UNASSIGNED})、T36 の読み方、要求の量は表示だけです。"
-            "T41.1: 13 行目の接続のエラー (443・80) は、T38.1 の「窓の中で 1 本も確立できなかった宛先」に加えて、**1 時間の短い山**も"
-            f"分子と分母から外して、同じ閾 (前の版の 1.5 倍未満か、後が 0.001 未満) で読みます。山は、起動からの `/history?res=3600` で "
-            f"1 時間に {PEAK_MIN_ERRORS} 件以上の時間を、多い順に窓の時間の数の {PEAK_MAX_SHARE * 100:g}% までです (長く続く悪化は"
-            "山として隠さない)。0.40.0 の締めでは、3 時間に毎分 1 本ほど続いた「到達できない」(214 件) の宛先が `/hosts` (上位 1,000 件) "
-            "から追い出されていて T38.1 では外せず、0.00055 → 0.00515 の届かずになりました。山の線の根拠は、" + peak_evidence_text() + "。"
-            "`last_seen` が外した山の時間にある宛先は、山と重なりうるので 2 度は外しません。外す前の率・T38 の読み方の率・"
-            "外した山と宛先は表示だけです。"
+            "T41.1: 13 行目の接続のエラー (443・80) は、**前に一度でもつながった相手への失敗だけ**を分子にして、同じ閾 (前の版の "
+            "1.5 倍未満か、後が 0.001 未満) で読みます。数は本体が数えて `/history` の `known_peer_web_errors` に出します (0.41 から。"
+            "つながった = ホスト別の表のその鍵の行で `misses + bypass` が 1 以上。表から追い出された相手は数えません)。分母は今までどおり "
+            "443・80 宛ての試行です。全部の失敗を数えると、利用者が死んでいる相手に繰り返しつないだだけで跳ねます (0.40.0 の締めは、"
+            "ある相手への 3 時間の「到達できない」214 件で 0.00055 → 0.00515 の届かずで、その相手は `/hosts` (上位 1,000 件) から追い出されていて"
+            "T38.1 では外せませんでした)。**前と後のどちらかにこの欄が無ければ「判定できず」**にして、T38.1 の読み方の数字を参考に出します。"
             "役割ごとの CPU を前後の版で比べる 2 行 (5 行目の `conn` 役の CPU を値付けし合う行と、25 行目の暇なときの費用) は、"
             "**前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば「判定できず」**にして、数字は参考で出します。T41.2 で、役割ごとの "
             "CPU を `/proc` の stat の 10 ms 刻みから schedstat の ns で数えるようにしました (欄の無い版は stat)。少しずつ CPU を使う"

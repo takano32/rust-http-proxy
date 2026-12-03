@@ -8,19 +8,16 @@
 
     Criteria41IdleTimed       25 行目 (暇なときの費用) を、時間で決まる裏の役割だけで読むこと (T41.0)。作り物
     IdleCostOfTheDeployed     同じ版の 2 日と 0.40.0 の締めの実物の材料で、同じ行が出す数字と、役割の分け方の根拠
-    Criteria41ConnectPeaks    13 行目 (接続のエラー (443・80)) から、1 時間の短い山も外すこと (T41.1)。作り物
+    Criteria41KnownPeers      13 行目 (接続のエラー (443・80)) を、前に一度でもつながった相手への失敗だけで読むこと (T41.1)。作り物
     Criteria41CpuSource       5 行目と 25 行目 (役割ごとの CPU を比べる 2 行) は、前後の `cpu_source` が違えば判定できず。作り物
-    ConnectErrorsOfTheCloseout  0.40.0 の締めの実物の材料で、同じ行が出す数字
     DeployedIdleCost・DeployedConnectErrors   手元に実物があるときだけ回る
 
-**実物の材料** (いつも回る) は `scripts/testdata/` の 4 つ:
+**実物の材料** (いつも回る) は `scripts/testdata/` の 3 つ:
 
     deployed-2026-11-24-profile_res_60.anon.json   0.39.13 の `/profile?res=60` の 24 時間 (T40.4 で入れた匿名の写し)
     deployed-2026-11-26-profile_res_60.anon.json   0.39.13 のもう 1 日 (T40.1 で入れた匿名の写し)。0.40.0 の締めの「前」
     deployed-2026-11-28-profile_hourly.json        0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を、
                                                    窓の頭から 1 時間ずつ 24 に束ねたもの (T41.0)
-    deployed-2026-11-28-closeout_errors.json       0.40.0 の締めの 2 枚 (前 = 0.39.13 の停止の 1 枚、後 = 0.40.0 の 48.1 時間) から、
-                                                   接続のエラーの行が読む数だけを抜いたもの (T41.1)
 
 暇なときの費用の行は、`/profile` の役割ごとの `cpu_us`・標本の数・要求の数・全体の `cpu_us` を、窓の全体で足してから読む
 (足す前の 1 分ごとの並びは使わない)。それで 0.40.0 の締めの「後」は、1 時間ずつ束ねた和 (`interval_secs` 3600 の 24 標本。
@@ -29,12 +26,9 @@
 (`snapshot`)・版 (`version`) の 3 つの文字列だけ。手元に実物の `/profile?res=60` (リポジトリの `status/`。リポジトリには入れない)
 があれば、`DeployedIdleCost` が、束ねた写しと実物で行が 1 文字も違わないことを見る。
 
-接続のエラーの行が読むのは、起動からの `/history?res=3600` の 443・80 の数の欄 (`t`・`errors`・`errors_by_cause`・`connects`・
-`other_port_errors`・`other_port_attempts`) と、`/hosts` のうち窓の中で試して通算で 1 本も確立していない 443・80 の宛先の
-`requests`・`errors`・`errors_by_cause`・`last_seen`。それで `deployed-2026-11-28-closeout_errors.json` には、前と後のそれぞれに、
-その欄と、宛先は名前の代わりにポートだけ (`port`) と、`taken_at`・`uptime_secs`・`/hosts` の行の数 (`count`・`shown`・`truncated`) を
-入れた。名前と番地は入れていない。試験はこれから最小のスナップショット (宛先の鍵は `dead-<番号>.invalid:<ポート>`) を組む。
-手元に実物があれば、`DeployedConnectErrors` が、最小の形と実物で行が 1 文字も違わないことを見る。
+接続のエラーの行 (T41.1) は、本体が 0.41 から `/history` に出す `known_peer_web_errors` を読む。手元の実物 (0.40.0 まで) には
+この欄が無いので、実物の材料は入れていない。手元に 0.40.0 の締めの実物があれば、`DeployedConnectErrors` が、その行が判定できずで
+T38.1 の読み方の数字を参考に出すことを見る。
 """
 
 import math
@@ -59,10 +53,6 @@ import criteria.rules as rules  # noqa: E402
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata")
 # 0.40.0 の締めの「後」の `/profile?res=60` を 1 時間ずつ束ねた写し (T41.0)
-CLOSEOUT_ERRORS = os.path.join(DATA, "deployed-2026-11-28-closeout_errors.json")
-CLOSEOUT_ERRORS_WHAT = ("0.40.0 の締めの 2 枚のスナップショットから、接続のエラーの行 (T41.1) が読む数だけを抜いたもの: "
-                        "`/history?res=3600` の起動からの 443・80 の数の欄と、`/hosts` のうち 1 本も確立できなかった 443・80 の宛先の数 "
-                        "(名前は入れない)。中身と使い方は `scripts/test_snapshot_criteria_t41.py` の頭に書いてある")
 HOURLY_1128 = os.path.join(DATA, "deployed-2026-11-28-profile_hourly.json")
 HOURLY_WHAT = ("`/profile?res=60` の 24 時間ぶん (1,440 標本) を、1 時間ずつ束ねて、役割ごとの `cpu_us` と標本の数・要求の数・"
                "全体の `cpu_us` だけを残したもの (T41.0)。中身と使い方は `scripts/test_snapshot_criteria_t41.py` の頭に書いてある")
@@ -122,9 +112,8 @@ class Criteria41IdleTimed(unittest.TestCase):
         # 差し替えは `replaced` の形で 1 か所にまとめてある (あとから行を足すときは、この辞書に 1 行足す)
         self.assertEqual(sc.RULES["T41"], rules.replaced(sc.RULES["T40"], rules.T41_REPLACED))
         self.assertEqual(sorted(rules.T41_REPLACED), [5, 13, 25])
-        # 閾は T40 のものに、山の線と山の時間の上限を名前つきで足しただけ
-        self.assertEqual(sc.T41_TH, dict(sc.T40_TH, connect_peak_min_errors=20, connect_peak_max_share=0.1))
-        self.assertNotIn("connect_peak_min_errors", sc.T40_TH)
+        # 閾は T40 と同じ (13 行目は T38 の `connect_error_factor` と下限をそのまま使う)
+        self.assertEqual(sc.T41_TH, sc.T40_TH)
         self.assertEqual(sc.T41_TH["idle_cost_factor"], 1.1)
         self.assertEqual(sc.criteria_name("T41"), "T41")
         self.assertIn("T41", sc.INTRO)
@@ -325,22 +314,25 @@ class IdleCostOfTheDeployed(unittest.TestCase):
         self.assertTrue(all(got[r] >= line for r in sc.VOLUME_ROLES + ("unassigned",)), got)
 
 
-class Criteria41ConnectPeaks(unittest.TestCase):
-    """`--criteria T41` (T41.1): 接続のエラー (443・80) の率から、1 時間の短い山も外す。"""
+class Criteria41KnownPeers(unittest.TestCase):
+    """`--criteria T41` (T41.1): 接続のエラー (443・80) の率を、前に一度でもつながった相手への失敗だけで読む。"""
 
     T0 = 1_800_000_000
     KEYS = ["t", "errors", "errors_by_cause", "connects", "other_port_errors", "other_port_attempts"]
 
-    def snap(self, hours, dead=()):
-        """`hours` は 1 時間ごとの `(エラー, 試行)` (443・80、名前解決の失敗は 0)。起動は最初の時間の 30 分後 (その時間も数える)。
-        `dead` は `/hosts` の 1 本も確立できなかった宛先の `(エラー, 最後に試した時間の番号)`。"""
-        samples = [[self.T0 + 3600 * i, e, [0, 0, e, 0, 0, 0, 0, 0], q - e, 0, 0] for i, (e, q) in enumerate(hours)]
+    def snap(self, hours, known=True, dead=()):
+        """`hours` は 1 時間ごとの `(全部の失敗, つながったことのある相手への失敗, 試行)` (443・80、名前解決の失敗は 0)。
+        起動は最初の時間の 30 分後 (その時間も数える)。`known` が偽なら `known_peer_web_errors` の欄が無い (0.40.0 までの版)。
+        `dead` は `/hosts` の 1 本も確立できなかった宛先の失敗の数 (T38.1 の読み方が外すもの)。"""
+        keys = self.KEYS + (["known_peer_web_errors"] if known else [])
+        samples = []
+        for i, (e, k, q) in enumerate(hours):
+            row = [self.T0 + 3600 * i, e, [0, 0, e, 0, 0, 0, 0, 0], q - e, 0, 0]
+            samples.append(row + [k] if known else row)
         hosts = [{"host": "dead-%d.invalid:443" % j, "requests": e, "errors": e, "errors_by_cause": [0, 0, e, 0, 0, 0, 0, 0],
-                  "last_seen": self.T0 + 3600 * h + 600} for j, (e, h) in enumerate(dead)]
-        hosts.append({"host": "alive.invalid:443", "requests": 500, "errors": 3, "errors_by_cause": [0, 0, 3, 0, 0, 0, 0, 0],
-                      "last_seen": self.T0 + 3600})
+                  "last_seen": self.T0 + 600} for j, e in enumerate(dead)]
         return {"taken_at": self.T0 + 3600 * len(hours), "uptime_secs": 3600 * len(hours) - 1800,
-                "history": {"3600": {"interval_secs": 3600, "causes": list(sc.CAUSE_NAMES), "keys": self.KEYS,
+                "history": {"3600": {"interval_secs": 3600, "causes": list(sc.CAUSE_NAMES), "keys": keys,
                                      "samples": samples}},
                 "hosts": {"hosts": hosts, "count": len(hosts), "truncated": False}}
 
@@ -351,67 +343,59 @@ class Criteria41ConnectPeaks(unittest.TestCase):
         return sc._t38_connect_errors({"a": a, "b": b}, sc.T40_TH)
 
     @staticmethod
-    def quiet(n=48, errors_every=2):
-        """ふだんの時間: 1 時間に 1,000 本試し、`errors_every` 時間に 1 件のエラー (率 0.0005)。"""
-        return [(1 if i % errors_every == 0 else 0, 1000) for i in range(n)]
+    def quiet(n=48):
+        """ふだんの時間: 1 時間に 1,000 本試し、2 時間に 1 件の失敗 (どれもつながったことのある相手。率 0.0005)。"""
+        return [(1, 1, 1000) if i % 2 == 0 else (0, 0, 1000) for i in range(n)]
 
-    def test_a_short_peak_is_removed_and_the_T38_row_was_missed(self):
+    def test_failures_to_peers_never_reached_do_not_count(self):
+        # 後に、つながったことのない相手への 3 時間の「到達できない」214 件 (0.40.0 の締めの形)
         after = self.quiet()
-        after[20:23] = [(65, 1000), (70, 1000), (79, 1000)]
+        after[20:23] = [(66, 1, 1000), (70, 0, 1000), (79, 0, 1000)]
         a, b = self.snap(self.quiet()), self.snap(after)
         old, row = self.t38(a, b), self.row(a, b)
         self.assertEqual((old[3], row[3]), (sd.MISSED, sd.MET))
-        self.assertTrue(row[2].startswith("0.00050 (24 / 48,000) → **0.00049** (22 / 45,000) (山と、1 本も確立できなかった"
-                                          "宛先を外した)。表示だけ (T41.1): 外した山 前 0 時間・後 3 時間 214 件 ("), row[2])
-        self.assertIn("外した宛先 前 0 個 0 件・後 0 個 0 件 (`last_seen` が山の時間にあって外さなかった宛先 前 0 個・後 0 個)。"
-                      "T38 の読み方 (宛先だけ外す) 0.00050 (24 / 48,000) → 0.00492 (236 / 48,000)。", row[2])
-        self.assertIn("(前 48 時間で 4 時間、後 48 時間で 4 時間)", row[4])
+        self.assertTrue(row[2].startswith("0.00050 (24 / 48,000) → **0.00048** (23 / 48,000) (前に一度でもつながった相手への"
+                                          "失敗)。表示だけ (T41.1): T38.1 の読み方 0.00050 (24 / 48,000) → 0.00494 (237 / 48,000)"),
+                        row[2])
+        self.assertIn("前 48 / 後 48 標本 (T41.1)", row[4])
 
-    def test_a_long_rise_is_not_hidden(self):
-        # どの時間も 30 件 (率 0.03): 山の線は越えるが、外せるのは窓の 1 割 (4 時間) だけなので、残りで届かず
-        a, b = self.snap(self.quiet()), self.snap([(30, 1000)] * 48)
+    def test_a_rise_of_failures_to_known_peers_is_missed(self):
+        a, b = self.snap(self.quiet()), self.snap([(3, 3, 1000)] * 48)
         row = self.row(a, b)
         self.assertEqual(row[3], sd.MISSED, row)
-        self.assertIn("外した山 前 0 時間・後 4 時間 120 件", row[2])
-        self.assertIn("→ **0.03000** (1,320 / 44,000)", row[2])
+        self.assertIn("→ **0.00300** (144 / 48,000)", row[2])
 
-    def test_at_most_a_tenth_of_the_hours_and_the_biggest_first(self):
-        # 20 時間の窓では 2 時間まで: 3 つの山のうち、いちばん小さい 25 件の時間は残る
-        hours = self.quiet(20)
-        hours[3], hours[9], hours[15] = (40, 1000), (25, 1000), (60, 1000)
-        got = sc.peak_hours(sc.web_error_hours(self.snap(hours)), sc.T41_TH)
-        self.assertEqual([(t - self.T0) // 3600 for t, _, _ in got], [3, 15])
-        # 9 時間の窓では 0 時間 (切り捨て)
-        self.assertEqual(sc.peak_hours(sc.web_error_hours(self.snap(hours[:9])), sc.T41_TH), [])
+    def test_the_limit_is_1_5_times_or_under_0_001(self):
+        # 前 0.0005 の 1.4 倍は満たし、1.6 倍でも後が 0.001 未満なら満たす。0.001 以上で 1.5 倍以上は届かず
+        for per_48, verdict in ((34, sd.MET), (38, sd.MET), (48, sd.MISSED)):
+            hours = [(1, 1, 1000) if i < per_48 else (0, 0, 1000) for i in range(48)]
+            with self.subTest(per_48=per_48):
+                self.assertEqual(self.row(self.snap(self.quiet()), self.snap(hours))[3], verdict)
+        self.assertEqual(self.row(self.snap(self.quiet()), self.snap([(0, 0, 1000)] * 48))[3], sd.MET)
 
-    def test_the_line_is_20_errors_in_an_hour(self):
-        for errors, peaks in ((19, 0), (20, 1)):
-            hours = self.quiet()
-            hours[10] = (errors, 1000)
-            with self.subTest(errors=errors):
-                self.assertEqual(len(sc.peak_hours(sc.web_error_hours(self.snap(hours)), sc.T41_TH)), peaks)
-
-    def test_the_hourly_sums_are_the_counts_of_the_T38_row(self):
+    def test_the_denominator_is_the_attempts_of_the_T38_row(self):
         hours = self.quiet()
-        hours[5] = (33, 900)
+        hours[5] = (33, 2, 900)
         snap = self.snap(hours)
-        got = sc.web_error_hours(snap)
-        self.assertEqual((sum(h[1] for h in got), sum(h[2] for h in got), len(got)), sc.web_error_counts(snap))
+        num, den, n_ = sc.known_web_counts(snap)
+        self.assertEqual((num, n_), (26, 48))
+        self.assertEqual(den, sc.web_error_counts(snap)[1])
 
-    def test_a_dead_destination_seen_in_a_peak_hour_is_not_removed_twice(self):
+    def test_without_the_column_on_either_side_it_cannot_be_judged_and_shows_the_T38_numbers(self):
         after = self.quiet()
-        after[20] = (50, 1000)
-        # 1 つは山の時間 (20) に最後に試した宛先、1 つはふだんの時間 (30) の宛先
-        b = self.snap(after, dead=[(50, 20), (4, 30)])
-        row = self.row(self.snap(self.quiet()), b)
-        self.assertIn("外した宛先 前 0 個 0 件・後 1 個 4 件 (`last_seen` が山の時間にあって外さなかった宛先 前 0 個・後 1 個)", row[2])
-        self.assertIn("→ **0.00040** (19 / 46,996)", row[2])
-        # 宛先が外れるのは、山を外した残りの分子まで
-        many = self.row(self.snap(self.quiet()), self.snap(after, dead=[(100, 30)]))
-        self.assertIn("後 1 個 23 件", many[2])
-        self.assertIn("→ **0.00000** (0 / 46,977)", many[2])
+        after[20:23] = [(66, 1, 1000), (70, 0, 1000), (79, 0, 1000)]
+        for who, a, b in (("前", self.snap(self.quiet(), known=False), self.snap(after)),
+                          ("後", self.snap(self.quiet()), self.snap(after, known=False)),
+                          ("前・後", self.snap(self.quiet(), known=False), self.snap(after, known=False))):
+            with self.subTest(who=who):
+                row, old = self.row(a, b), self.t38(a, b)
+                self.assertEqual(row[3], sd.UNKNOWN)
+                self.assertEqual(row[2], "参考 (T38.1 の読み方): " + old[2].replace("**", ""))
+                self.assertTrue(row[4].startswith(f"{who}のスナップショットの `/history?res=3600` に `known_peer_web_errors` が"
+                                                  "無い (0.41 より前の版) ので、"), row[4])
+                self.assertTrue(row[4].endswith(old[4]), row[4])
 
-    def test_without_the_columns_it_is_the_reason_of_the_T38_row(self):
+    def test_without_the_history_it_is_the_reason_of_the_T38_row(self):
         a, b = self.snap(self.quiet()), self.snap(self.quiet())
         h = b["history"]["3600"]
         b["history"]["3600"] = dict(h, keys=h["keys"][:4], samples=[s[:4] for s in h["samples"]])
@@ -419,11 +403,41 @@ class Criteria41ConnectPeaks(unittest.TestCase):
         self.assertEqual(row[3], sd.UNKNOWN)
         self.assertEqual(row[1:], old[1:])
 
-    def test_the_intro_says_the_line_and_the_share_with_the_same_numbers(self):
+    def test_no_attempts_cannot_be_judged(self):
+        row = self.row(self.snap(self.quiet()), self.snap([(0, 0, 0)] * 48))
+        self.assertEqual(row[3], sd.UNKNOWN)
+        self.assertTrue(row[4].endswith("。後の 443・80 の試行が 0"), row[4])
+
+    def test_the_label_and_the_intro(self):
+        row = self.row(self.snap(self.quiet()), self.snap(self.quiet()))
+        self.assertEqual(row[0], sc.KNOWN_LABEL.format(k=1.5, floor=0.001))
+        self.assertEqual(row[1], "< 前 ×1.5 か < 0.001")
         intro = sc.INTRO["T41"]
-        self.assertIn("1 時間に 20 件以上の時間を、多い順に窓の時間の数の 10% までです", intro)
-        self.assertIn(sc.peak_evidence_text(), intro)
-        self.assertEqual((sc.PEAK_MIN_ERRORS, sc.PEAK_MAX_SHARE), (20, 0.1))
+        self.assertIn("**前に一度でもつながった相手への失敗だけ**を分子にして", intro)
+        self.assertIn("`known_peer_web_errors`", intro)
+        self.assertIn("**前と後のどちらかにこの欄が無ければ「判定できず」**", intro)
+        # 作り直す前の形 (1 時間の山を外す) は残っていない
+        for gone in ("山", "connect_peak"):
+            self.assertNotIn(gone, intro)
+            self.assertNotIn(gone, row[0])
+        self.assertFalse(any(k.startswith("connect_peak") for k in sc.T41_TH))
+
+
+REAL_CLOSEOUT = {who: os.path.join(DEPLOYED, "tokyo", stamp + "-snapshot.json")
+                 for who, stamp in (("before", "2026-11-26T100514Z-shutdown"), ("after", "2026-11-28T101209Z"))}
+
+
+@unittest.skipUnless(all(os.path.isfile(p) for p in REAL_CLOSEOUT.values()), "tokyo の実データが無い")
+class DeployedConnectErrors(unittest.TestCase):
+    """手元に実物のスナップショットがあるときだけ回る: 0.40.0 の締めは前後とも欄が無いので判定できず (T38.1 の数字が参考)。"""
+
+    def test_the_closeout_of_0_40_0_cannot_be_judged(self):
+        d = build([REAL_CLOSEOUT["before"], REAL_CLOSEOUT["after"], "--criteria", "T41", "--no-dns"])["criteria"]
+        row = d["rows"][12]
+        self.assertEqual(row[3], sd.UNKNOWN)
+        self.assertTrue(row[2].startswith("参考 (T38.1 の読み方): 0.00055 (35 / 63,301) → 0.00515 (227 / 44,052) (窓の中で 1 本も確立できなかった"
+                                          "宛先を外した)。"), row[2])
+        self.assertTrue(row[4].startswith("前・後のスナップショットの `/history?res=3600` に `known_peer_web_errors` が無い"), row[4])
 
 
 class Criteria41CpuSource(unittest.TestCase):
@@ -501,76 +515,6 @@ class Criteria41CpuSource(unittest.TestCase):
         c = self.idle_pair(None, "schedstat")
         self.assertEqual(sd.RULES["T41"][26], sc._t36_machine_speed)
         self.assertEqual(sc._t36_machine_speed(c, sc.T41_TH)[3], sd.SHOWN)
-
-
-def closeout_snap(side):
-    """`deployed-2026-11-28-closeout_errors.json` の片側から、最小のスナップショットを組む。"""
-    hosts = [{"host": "dead-%d.invalid:%d" % (i, d["port"]), "requests": d["requests"], "errors": d["errors"],
-              "errors_by_cause": d["errors_by_cause"], "last_seen": d["last_seen"]} for i, d in enumerate(side["hosts"]["dead"])]
-    return {"taken_at": side["taken_at"], "uptime_secs": side["uptime_secs"], "history": {"3600": side["history_3600"]},
-            "hosts": {"hosts": hosts, "count": side["hosts"]["count"], "truncated": side["hosts"]["truncated"]}}
-
-
-class ConnectErrorsOfTheCloseout(unittest.TestCase):
-    """0.40.0 の締め (T40.99) の実物の材料で、13 行目は 0.00055 → 0.00031 の満たした (T38 の読み方は 0.00515 の届かず)。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.doc = read(CLOSEOUT_ERRORS)
-        cls.c = {"a": closeout_snap(cls.doc["before"]), "b": closeout_snap(cls.doc["after"])}
-
-    def test_the_material_holds_only_counts_and_plain_strings(self):
-        self.assertEqual(set(self.doc), {"what", "before", "after"})
-        self.assertEqual(self.doc["what"], CLOSEOUT_ERRORS_WHAT)
-        for who, stamp, version in (("before", "2026-11-26T100514Z-shutdown", "0.39.13+11e9be52"),
-                                    ("after", "2026-11-28T101209Z", "0.40.0+71301a2d")):
-            side = self.doc[who]
-            self.assertEqual(set(side), {"snapshot", "version", "taken_at", "uptime_secs", "history_3600", "hosts"})
-            self.assertEqual((side["snapshot"], side["version"]), (stamp, version))
-            self.assertEqual(side["history_3600"]["keys"], Criteria41ConnectPeaks.KEYS)
-            self.assertEqual(set(side["hosts"]), {"count", "shown", "truncated", "dead"})
-            for d in side["hosts"]["dead"]:
-                self.assertEqual(set(d), {"port", "requests", "errors", "errors_by_cause", "last_seen"})
-        self.assertEqual([len(self.doc[w]["history_3600"]["samples"]) for w in ("before", "after")], [94, 48])
-
-    def test_the_row_is_met_and_the_T38_row_is_missed(self):
-        row, old = sc._t41_connect_errors(self.c, sc.T41_TH), sc._t38_connect_errors(self.c, sc.T40_TH)
-        self.assertEqual((row[3], old[3]), (sd.MET, sd.MISSED))
-        self.assertEqual(row[2], "0.00055 (35 / 63,301) → **0.00031** (13 / 41,676) (山と、1 本も確立できなかった宛先を外した)。"
-                                 "表示だけ (T41.1): 外した山 前 0 時間・後 3 時間 214 件 (11-26 19:00Z 65 件・11-26 20:00Z 70 件・"
-                                 "11-26 21:00Z 79 件)。外した宛先 前 3 個 28 件・後 5 個 39 件 (`last_seen` が山の時間にあって"
-                                 "外さなかった宛先 前 0 個・後 0 個)。T38 の読み方 (宛先だけ外す) 0.00055 (35 / 63,301) → "
-                                 "0.00515 (227 / 44,052)。外す前 0.00099 (63 / 63,329) → 0.00603 (266 / 44,091)")
-        self.assertTrue(old[2].startswith("0.00055 (35 / 63,301) → **0.00515** (227 / 44,052)"), old[2])
-
-    def test_the_peak_line_does_not_change_the_verdict_between_15_and_50(self):
-        for line in (15, 30, 50):
-            with self.subTest(line=line):
-                self.assertEqual(sc._t41_connect_errors(self.c, dict(sc.T41_TH, connect_peak_min_errors=line))[3], sd.MET)
-        # 山を外さなければ (上限 0) T38 と同じ率で届かず
-        none = sc._t41_connect_errors(self.c, dict(sc.T41_TH, connect_peak_max_share=0))
-        self.assertEqual(none[3], sd.MISSED)
-        self.assertIn("→ **0.00515** (227 / 44,052)", none[2])
-
-
-REAL_CLOSEOUT = {who: os.path.join(DEPLOYED, "tokyo", stamp + "-snapshot.json")
-                 for who, stamp in (("before", "2026-11-26T100514Z-shutdown"), ("after", "2026-11-28T101209Z"))}
-
-
-@unittest.skipUnless(all(os.path.isfile(p) for p in REAL_CLOSEOUT.values()), "tokyo の実データが無い")
-class DeployedConnectErrors(unittest.TestCase):
-    """手元に実物のスナップショットがあるときだけ回る: 最小の形と実物で、13 行目が 1 文字も違わない。"""
-
-    def test_the_small_material_gives_the_same_row_as_the_real_snapshots(self):
-        real = {"a": sd.load_source(REAL_CLOSEOUT["before"], False), "b": sd.load_source(REAL_CLOSEOUT["after"], False)}
-        doc = read(CLOSEOUT_ERRORS)
-        small = {"a": closeout_snap(doc["before"]), "b": closeout_snap(doc["after"])}
-        self.assertEqual(sc._t41_connect_errors(small, sc.T41_TH), sc._t41_connect_errors(real, sc.T41_TH))
-
-    def test_the_tool_prints_the_row_for_the_closeout(self):
-        d = build([REAL_CLOSEOUT["before"], REAL_CLOSEOUT["after"], "--criteria", "T41", "--no-dns"])["criteria"]
-        self.assertEqual(d["rows"][12][3], sd.MET)
-        self.assertTrue(d["rows"][12][2].startswith("0.00055 (35 / 63,301) → **0.00031** (13 / 41,676)"), d["rows"][12][2])
 
 
 REAL_1128 = os.path.join(DEPLOYED, "tokyo", "2026-11-28T101209Z-profile_res_60.json")

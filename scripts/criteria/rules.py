@@ -36,7 +36,7 @@ from .t39 import _t39_conn_priced
 from .t40 import (
     CONN_DAY_BAND_MAX, CONN_HISTORY_COVER_MIN, REFRESH_MIN_HOURS, _t40_conn_priced, _t40_refresh_total,
 )
-from .t41 import PEAK_MAX_SHARE, PEAK_MIN_ERRORS, _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
+from .t41 import _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -346,16 +346,16 @@ T40_TH = dict(T39_TH, conn_day_band_max=CONN_DAY_BAND_MAX, conn_history_cover_mi
 CRITERIA["T40"] = T40_TH
 
 # T41 = T40 の 27 行のうち 25 番目 (暇なときの費用) を、時間で決まる裏の役割 (`history`・`persist`・`cache-probe`・`other`) の
-# CPU だけを物差しで割って前の版と比べる行に (T41.0)、13 番目 (接続のエラー (443・80)) を、1 時間の短い山と窓の中で 1 本も
-# 確立できなかった宛先を外した率で読む行に (T41.1) 差し替えたもの。25 番目の量で動く分 (`idle-watch`・`dns-refresh`・
-# `profile-sample`・役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍) と、T38 と同じ
-# `connect_error_factor` (1.5 倍) か下限 0.001。山は 1 時間に `connect_peak_min_errors` (20) 件以上の時間を、窓の時間の数の
-# `connect_peak_max_share` (1 割) まで。並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
+# CPU だけを物差しで割って前の版と比べる行に (T41.0)、13 番目 (接続のエラー (443・80)) を、前に一度でもつながった相手への
+# 失敗 (`/history` の `known_peer_web_errors`。0.41 から) で読む行に (T41.1) 差し替えたもの。25 番目の量で動く分 (`idle-watch`・
+# `dns-refresh`・`profile-sample`・役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍) と、T38 と同じ
+# `connect_error_factor` (1.5 倍) か下限 0.001。13 番目は前後のどちらかに欄が無ければ判定できず (T38.1 の読み方を参考に出す)。
+# 並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
 # 5 番目と 25 番目 (役割ごとの CPU を前後の版で比べる 2 行) は、前後の `/profile?res=60` の数え方 (`cpu_source`。T41.2 で
 # stat の 10 ms 刻みから schedstat の ns に変えた) が違えば判定できず (数字は参考。2026-12-03、利用者が選んだ)
 T41_REPLACED = {5: _t41_conn_priced, 13: _t41_connect_errors, 25: _t41_idle_cost}
 RULES["T41"] = replaced(RULES["T40"], T41_REPLACED)
-T41_TH = dict(T40_TH, connect_peak_min_errors=PEAK_MIN_ERRORS, connect_peak_max_share=PEAK_MAX_SHARE)
+T41_TH = dict(T40_TH)
 CRITERIA["T41"] = T41_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを
