@@ -36,7 +36,7 @@
 #   6. その間の出来事 (`/events`。無い版では飛ばす)
 #   7. エラーの原因別の件数 (`/hosts` の `errors_by_cause` の差分と `/errors` の個票)
 #   8. バーストの写真 (`/bursts`。無ければ `/history` から山の数だけ出す)
-#   9. `--criteria phase14|phase15|phase17|phase18|phase20|phase21|phase22|phase23|phase24|phase25|phase26|phase27|phase28|phase29|phase30|T35|T36|T37|T38|T39|T40` で **Phase の完了の定義に対する判定表**
+#   9. `--criteria phase14|phase15|phase17|phase18|phase20|phase21|phase22|phase23|phase24|phase25|phase26|phase27|phase28|phase29|phase30|T35|T36|T37|T38|T39|T40|T41` で **Phase の完了の定義に対する判定表**
 #      (満たした / 届かず / 判定できず)。判定の 1 行 = 1 つの関数で、`RULES` に並べてある
 #      (**判定の部は `scripts/snapshot_criteria.py`**。T20.1 で割った)
 #      (T15.0。**材料の部がスナップショットに無ければ「判定できず」**で、0 とは書かない)。
@@ -1587,7 +1587,10 @@ def parser():
                         "判定できずにし (名前解決の失敗を、覆われていない所は 0 本と数えてしまう。別の日の `/profile?res=60` を"
                         "渡したときなど。T40.5)、裏の引き直しの行を、答えのある名前 1 つあたりではなく合計 (回/時) が前の期間の "
                         "1.5 倍未満かで読む (名前 1 つあたりは起動からの時間で値が変わる。T40.5。前か後を割った時間が "
-                        "3 時間に満たなければ判定できず。T40.7)")
+                        "3 時間に満たなければ判定できず。T40.7)。"
+                        "T41 = T40 の 27 行のうち暇なときの費用の行を、時間で決まる裏の役割 (`history`・`persist`・"
+                        "`cache-probe`・`other`) の CPU だけを物差しで割って前の版の 1.1 倍未満かで読むもの (量で動く "
+                        "`idle-watch`・`dns-refresh`・`profile-sample`・役割に振れない分は表示だけ。T41.0)")
     p.add_argument("--out", choices=["md", "json"], default="md", help="出力の形 (既定 md)")
     p.add_argument("--top", type=int, default=20, metavar="N", help="各表に出す行数 (既定 20)")
     p.add_argument("--burst-median-k", type=int, default=None, metavar="K",

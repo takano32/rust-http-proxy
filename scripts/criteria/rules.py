@@ -1,6 +1,6 @@
 # 判定表 (`scripts/snapshot_criteria.py`) の**閾と並び** (T34.129 で割った)。
 #
-# Phase ごとの閾の辞書 (`PHASE14`〜`T40_TH`)・`--criteria` の名前から閾を引く `CRITERIA`・出力を
+# Phase ごとの閾の辞書 (`PHASE14`〜`T41_TH`)・`--criteria` の名前から閾を引く `CRITERIA`・出力を
 # 変えない定義 `FROZEN`・名前から判定の関数の並びを引く `RULES` を、Phase の順に組む。判定の関数は
 # `criteria/phase*.py` にある。`RULES` の並びは `test_snapshot_criteria.py` の `RulesOrder` が固定している
 # (判定表ごとの試験は `test_snapshot_criteria_*.py`。T38.6)。
@@ -36,6 +36,7 @@ from .t39 import _t39_conn_priced
 from .t40 import (
     CONN_DAY_BAND_MAX, CONN_HISTORY_COVER_MIN, REFRESH_MIN_HOURS, _t40_conn_priced, _t40_refresh_total,
 )
+from .t41 import _t41_idle_cost
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -343,6 +344,14 @@ RULES["T40"] = replaced(RULES["T39"], {5: _t40_conn_priced, 15: _t40_refresh_tot
 T40_TH = dict(T39_TH, conn_day_band_max=CONN_DAY_BAND_MAX, conn_history_cover_min=CONN_HISTORY_COVER_MIN,
               refresh_min_hours=REFRESH_MIN_HOURS)
 CRITERIA["T40"] = T40_TH
+
+# T41 = T40 の 27 行のうち 25 番目 (暇なときの費用) を、時間で決まる裏の役割 (`history`・`persist`・`cache-probe`・`other`) の
+# CPU だけを物差しで割って前の版と比べる行に差し替えたもの (T41.0)。量で動く分 (`idle-watch`・`dns-refresh`・`profile-sample`・
+# 役割に振れない分) は表示だけ。閾は T36 と同じ `idle_cost_factor` (1.1 倍)。並びは同じ。**T40 以前の並びと文面は 1 つも動かない**
+T41_REPLACED = {25: _t41_idle_cost}
+RULES["T41"] = replaced(RULES["T40"], T41_REPLACED)
+T41_TH = dict(T40_TH)
+CRITERIA["T41"] = T41_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを
 # 同じ命令で出し直せるように名前を残し、タスクの番号の名前を**別名**として足す (中身と出力は同じもの)。

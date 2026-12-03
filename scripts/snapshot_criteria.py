@@ -16,7 +16,8 @@
 #   `t38.py`         T38 の行 (T38.0・T38.1)
 #   `t39.py`         T39 の行 (T39.9)
 #   `t40.py`         T40 の行 (T40.4・T40.5・T40.7)
-#   `rules.py`       閾の辞書 (`PHASE14`〜`T40_TH`)・`CRITERIA`・`FROZEN`・`RULES` (Phase の順に組む)
+#   `t41.py`         T41 の行 (T41.0)
+#   `rules.py`       閾の辞書 (`PHASE14`〜`T41_TH`)・`CRITERIA`・`FROZEN`・`RULES` (Phase の順に組む)
 # ここに残っているのは、`RULES` の行を順に呼ぶ `judge()` と、判定表の印字 (`render_criteria()`) だけ。
 #
 # 小物までこちら側にあるのは、`snapshot-diff.py` は名前に `-` があって `import` できないため
@@ -99,9 +100,13 @@ from criteria.t40 import (  # noqa: E402,F401
     conn_priced_index, history_cover_secs, profile_history_cover, refresh_evidence_text, refresh_hours,
     refresh_startup_text, span_hours_text, window_mismatch,
 )
+from criteria.t41 import (  # noqa: E402,F401
+    ROLE_CORRELATION, ROLE_CORRELATION_LINE, TIMED_ROLES, UNASSIGNED, VOLUME_ROLES, _t41_idle_cost, idle_timed_sides,
+    role_evidence_text, role_split,
+)
 from criteria.rules import (  # noqa: E402,F401
     CRITERIA, FROZEN, PHASE14, PHASE15, PHASE17, PHASE18, PHASE20, PHASE21, PHASE22, PHASE23, PHASE24,
-    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, RULES,
+    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, T41_TH, RULES,
     CRITERIA_ALIASES, criteria_name,
 )
 
@@ -377,6 +382,15 @@ INTRO = {
             "「判定できず」です (数字は出します)。起動してすぐは引き直しがまだ落ち着いていません (" + refresh_startup_text() + ")。"
             "起動してすぐの 1 枚が前に来ると、動きが同じでも後が何倍にも見えます。"
             "ほかの 25 行は T39 と同じです。"),
+    # T41.0。T40 の 27 行のうち、暇なときの費用の行を、時間で決まる裏の役割だけで読む
+    "T41": ("1〜27 行の並びと材料は T40 と同じです。直したのは 1 行です (T41.0)。"
+            "T41.0: 25 行目の暇なときの費用は、T36 の「`/profile` の全体 − `conn` − `accept`」ではなく、**時間で決まる裏の役割** ("
+            + "・".join(f"`{r}`" for r in TIMED_ROLES) + ") の CPU の和を機械の速さの物差しで割り、前の版の 1.1 倍未満かで読みます。"
+            "全体 − `conn` − `accept` には、役割に振れない分 (終わったスレッドの CPU) と、接続の数で動く `idle-watch` が混ざり、"
+            "要求が 1.55 倍になった 0.40.0 の締めでは、時間で決まる役割がほとんど動いていないのに 1.13 倍の届かずになりました "
+            "(役割に振れない分 178 → 209、`idle-watch` 44 → 63 us/秒)。役割の分け方は、" + role_evidence_text() + "。"
+            "量で動く分 (" + "・".join(f"`{r}`" for r in VOLUME_ROLES) + f"・{UNASSIGNED})、T36 の読み方、要求の量は表示だけです。"
+            "ほかの 26 行は T40 と同じです。"),
 }
 
 
