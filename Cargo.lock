@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-cache"
-version = "0.39.6"
+version = "0.42.0"
 dependencies = [
  "proxy-base",
  "proxy-cachecfg",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-cachemem"
-version = "0.35.12"
+version = "0.42.0"
 dependencies = [
  "proxy-base",
  "proxy-cachekey",
@@ -306,7 +306,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-server"
-version = "0.41.2"
+version = "0.42.0"
 dependencies = [
  "proxy-base",
  "proxy-blocklist",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "rust-http-proxy"
-version = "0.41.2"
+version = "0.42.0"
 dependencies = [
  "proxy-endpoints",
  "proxy-run",

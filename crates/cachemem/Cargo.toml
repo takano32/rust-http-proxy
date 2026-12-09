@@ -1,6 +1,6 @@
 [package]
 name = "proxy-cachemem"
-version = "0.35.12"
+version = "0.42.0"
 edition = "2024"
 
 [lib]
