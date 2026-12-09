@@ -27,6 +27,9 @@ pub struct StoreSink<'a> {
     pub(super) meta: Meta,
     pub(super) ttl: Duration,
     pub(super) mem_buf: Option<Vec<u8>>,
+    /// `mem_buf` のために [`MemTier::reserve_inflight`](super::memory::MemTier::reserve_inflight)
+    /// で数えたバイト数 (T42.0)
+    pub(super) mem_reserved: u64,
     pub(super) disk: Option<DiskWriter<'a>>,
     pub(super) total: u64,
     pub(super) conn_id: usize,
@@ -35,10 +38,10 @@ pub struct StoreSink<'a> {
 impl StoreSink<'_> {
     pub fn write(&mut self, chunk: &[u8]) {
         self.total = self.total.saturating_add(chunk.len() as u64);
-        if let Some(buf) = self.mem_buf.as_mut() {
-            if self.total > self.cache.cfg.mem_max_object_size {
-                self.mem_buf = None;
-            } else {
+        if self.mem_buf.is_some() {
+            if self.total > self.cache.cfg.mem_max_object_size || !self.grow_mem_buf(chunk.len()) {
+                self.drop_mem_buf();
+            } else if let Some(buf) = self.mem_buf.as_mut() {
                 buf.extend_from_slice(chunk);
             }
         }
@@ -65,6 +68,39 @@ impl StoreSink<'_> {
         }
     }
 
+    /// `mem_buf` に `extra` バイトを足せるよう、足りなければ先に予算に数えてから確保を広げる
+    /// (倍々。T42.0)。予算に収まらなければ `false`。
+    fn grow_mem_buf(&mut self, extra: usize) -> bool {
+        let Some(buf) = self.mem_buf.as_mut() else {
+            return false;
+        };
+        let need = buf.len().saturating_add(extra);
+        if need <= buf.capacity() {
+            return true;
+        }
+        let want = need
+            .max(buf.capacity().saturating_mul(2))
+            .min((self.cache.cfg.mem_max_object_size as usize).max(need));
+        let more = (want - buf.capacity()) as u64;
+        match self.cache.mem.reserve_inflight(more) {
+            Some(evicted) => {
+                self.cache.count_evictions(evicted);
+                self.mem_reserved = self.mem_reserved.saturating_add(more);
+                buf.reserve_exact(want - buf.len());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// メモリに溜めるのをやめ、数えていた分を返す。
+    fn drop_mem_buf(&mut self) {
+        self.mem_buf = None;
+        self.cache
+            .mem
+            .release_inflight(std::mem::take(&mut self.mem_reserved));
+    }
+
     pub fn finish(mut self) -> StoreOutcome {
         let cache = self.cache;
         let mut out = StoreOutcome {
@@ -74,13 +110,28 @@ impl StoreSink<'_> {
         if let Some(mut buf) = self.mem_buf.take() {
             // 長さの分からない (chunked の) 本文は 64 KiB から倍々で育てたので、余りを返してから置く
             // (10 MB の本文で 6.8 MB が `cache_memory` の外に残っていた。T35.11)。保存 1 件に高々 1 回の
-            // 写しで、長さの分かった本文 (確保 = 長さ) では何もしない。HIT の経路は変わらない
-            buf.shrink_to_fit();
-            let evicted = cache
-                .mem
-                .insert(self.key, Arc::new(buf), self.meta, cache.tick());
-            cache.count_evictions(evicted);
-            out.memory = cache.mem.capacity() >= self.total;
+            // 写しで、長さの分かった本文 (確保 = 長さ) では何もしない。HIT の経路は変わらない。
+            // 写しの間は新旧が両方あるので、新しい方も予算に数えてから写す (T42.0)
+            let copy = if buf.capacity() > buf.len() {
+                buf.len() as u64
+            } else {
+                0
+            };
+            let reserved = std::mem::take(&mut self.mem_reserved);
+            if let Some(evicted) = cache.mem.reserve_inflight(copy) {
+                cache.count_evictions(evicted);
+                buf.shrink_to_fit();
+                // 置く前に保存中から外す (置いた本文はエントリとして数える)
+                cache.mem.release_inflight(reserved.saturating_add(copy));
+                let evicted = cache
+                    .mem
+                    .insert(self.key, Arc::new(buf), self.meta, cache.tick());
+                cache.count_evictions(evicted);
+                out.memory = cache.mem.capacity() >= self.total;
+            } else {
+                drop(buf);
+                cache.mem.release_inflight(reserved);
+            }
         }
         if let Some(w) = self.disk.take() {
             match w.finish(cache.tick()) {
@@ -118,6 +169,15 @@ impl StoreSink<'_> {
         if let Some(w) = self.disk.take() {
             w.abort();
         }
-        self.mem_buf = None;
+        self.drop_mem_buf();
+    }
+}
+
+impl Drop for StoreSink<'_> {
+    /// `finish` も `abort` も呼ばれずに捨てられても、保存中として数えた分は返す (T42.0)。
+    fn drop(&mut self) {
+        if self.mem_reserved > 0 {
+            self.drop_mem_buf();
+        }
     }
 }

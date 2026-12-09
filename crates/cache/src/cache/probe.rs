@@ -216,7 +216,7 @@ impl Cache {
         let mem_ceiling = self.reserve_ceiling(self.mem.usage().0, false);
         let disk_ceiling = self.reserve_ceiling(self.disk.usage().0, self.disk_probing());
         self.mem
-            .release_ballast(self.mem.usage().0, self.mem.capacity().min(mem_ceiling));
+            .release_ballast(self.mem.held(), self.mem.capacity().min(mem_ceiling));
         self.disk.release_ballast_to(disk_ceiling);
         // 予算で追い出したら理由を残す (T32.7。中身は `ops.rs`)
         let evicted = self.enforce_budget();

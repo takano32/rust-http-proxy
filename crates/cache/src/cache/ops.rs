@@ -408,13 +408,18 @@ impl Cache {
         if self.cfg.enabled {
             self.remember_variant(url, key);
         }
+        // メモリに溜める本文は、確保する前に保存中として予算に数える (T42.0)。収まらなければ溜めない
+        let mut mem_reserved = 0;
         let mem_buf =
             if self.cfg.enabled && expected.is_none_or(|e| e <= self.cfg.mem_max_object_size) {
-                Some(Vec::with_capacity(
-                    expected
-                        .unwrap_or(64 * 1024)
-                        .min(self.cfg.mem_max_object_size) as usize,
-                ))
+                let initial = expected
+                    .unwrap_or(64 * 1024)
+                    .min(self.cfg.mem_max_object_size);
+                self.mem.reserve_inflight(initial).map(|evicted| {
+                    self.count_evictions(evicted);
+                    mem_reserved = initial;
+                    Vec::with_capacity(initial as usize)
+                })
             } else {
                 None
             };
@@ -443,6 +448,7 @@ impl Cache {
             meta,
             ttl,
             mem_buf,
+            mem_reserved,
             disk,
             total: 0,
             conn_id,

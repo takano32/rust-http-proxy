@@ -13,6 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// 解放時に確実に OS へ返るようにする。
 pub const BALLAST_CHUNK: usize = 64 * 1024 * 1024;
 
+/// 塊を足すときに、足したあとも予算に残しておく量 (T42.0)。
+///
+/// 返すのは「エントリ + 保存中 + バラスト > 予算」になったときなので、足す側に余りを取らないと、
+/// 予算がその境目の近くで揺れるたびに 64 MiB を取っては返す (0.40.0 の tokyo で 12-04 05:37〜05:39 に
+/// 十数回。上限 256 MiB のコンテナで、予算が 145〜153 MiB を行き来していた)。半塊ぶんの開きを置く。
+pub const BALLAST_FILL_SLACK: u64 = BALLAST_CHUNK as u64 / 2;
+
 /// バラストの塊と、その合計 (鍵を取らずに読めるよう原子で持つ)。
 pub(super) struct MemBallast {
     chunks: Mutex<Vec<Vec<u8>>>,
@@ -54,7 +61,8 @@ impl MemBallast {
         drop(freed);
     }
 
-    /// `cache_bytes() + バラスト + 1 塊` が `limit()` に収まる間、塊を足す。戻り値は足したバイト数。
+    /// `cache_bytes() + バラスト + 1 塊 + 余り` ([`BALLAST_FILL_SLACK`]) が `limit()` に収まる間、
+    /// 塊を足す。戻り値は足したバイト数。
     ///
     /// 上限とエントリの合計は 1 塊ごとに読み直す (確保の間に予算もエントリも動くため)。
     pub(super) fn fill(&self, limit: impl Fn() -> u64, cache_bytes: impl Fn() -> u64) -> u64 {
@@ -65,7 +73,11 @@ impl MemBallast {
         loop {
             let capacity = limit();
             let owned = cache_bytes().saturating_add(self.bytes());
-            if owned.saturating_add(BALLAST_CHUNK as u64) > capacity {
+            if owned
+                .saturating_add(BALLAST_CHUNK as u64)
+                .saturating_add(BALLAST_FILL_SLACK)
+                > capacity
+            {
                 break;
             }
             let mut chunk: Vec<u8> = Vec::new();

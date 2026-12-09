@@ -4,7 +4,7 @@
 use super::{fresh, on_disk_test_dir, test_dir, wire};
 use crate::cache::config::{CacheConfig, DiskQuota, Limit, MIB, Reserve};
 use crate::cache::key::cache_key;
-use crate::cache::memory::{BALLAST_CHUNK, MemTier};
+use crate::cache::memory::{BALLAST_CHUNK, BALLAST_FILL_SLACK, MemTier};
 use crate::cache::{Body, Cache, CacheSource, Meta, format};
 use std::env;
 use std::fs;
@@ -122,11 +122,12 @@ fn sweep_removes_garbage_from_both_tiers() {
 #[test]
 fn memory_ballast_gives_way_to_entries_and_budget_cuts() {
     let tier = MemTier::new(true);
-    tier.set_capacity(BALLAST_CHUNK as u64);
+    tier.set_capacity(BALLAST_CHUNK as u64 + BALLAST_FILL_SLACK);
     assert_eq!(tier.fill_ballast(u64::MAX), BALLAST_CHUNK as u64);
     assert_eq!(tier.owned(), BALLAST_CHUNK as u64);
 
-    // 1 MiB のエントリが入るとバラストは 1 ブロック解放される
+    // 予算がちょうど 1 塊のところへ 1 MiB のエントリが入ると、バラストは 1 ブロック解放される
+    tier.set_capacity(BALLAST_CHUNK as u64);
     let meta = Meta {
         stored_at: 0,
         expires_at: u64::MAX,
@@ -143,7 +144,7 @@ fn memory_ballast_gives_way_to_entries_and_budget_cuts() {
     );
 
     // 予算が増えれば埋め直し、減ればバラストから返す
-    tier.set_capacity(2 * BALLAST_CHUNK as u64 + 2 * MIB);
+    tier.set_capacity(2 * BALLAST_CHUNK as u64 + BALLAST_FILL_SLACK + 2 * MIB);
     assert_eq!(tier.fill_ballast(u64::MAX), 2 * BALLAST_CHUNK as u64);
     tier.set_capacity(BALLAST_CHUNK as u64);
     assert_eq!(
@@ -153,6 +154,185 @@ fn memory_ballast_gives_way_to_entries_and_budget_cuts() {
     );
     assert_eq!(tier.ballast_bytes(), 0);
     assert_eq!(tier.usage().1, 1);
+}
+
+/// 足すときは余り ([`BALLAST_FILL_SLACK`]) を残すので、予算が返す境目の近くで揺れても
+/// 取っては返すを繰り返さない (T42.0。0.40.0 の tokyo で、エントリ 81.4 MiB・予算 145〜153 MiB の
+/// 揺れのあいだに 64 MiB を 7 回取って 7 回返した)。
+#[test]
+fn memory_ballast_does_not_flap_when_the_budget_wobbles_at_the_edge() {
+    let tier = MemTier::new(true);
+    let meta = Meta {
+        stored_at: 0,
+        expires_at: u64::MAX,
+        validators: false,
+    };
+    for i in 0..81 {
+        let url = format!("http://a/{}", i);
+        tier.set_capacity(u64::MAX);
+        tier.insert(
+            cache_key("GET", &url),
+            Arc::new(vec![1u8; MIB as usize]),
+            meta,
+            i,
+        );
+    }
+    let held = tier.held();
+    let edge = held + BALLAST_CHUNK as u64;
+    let mut fills = 0;
+    for step in 0..40u64 {
+        // 返す境目 (エントリ + 1 塊) の上下 4 MiB を行き来する
+        let cap = if step % 2 == 0 {
+            edge + 4 * MIB
+        } else {
+            edge - 4 * MIB
+        };
+        tier.set_capacity(cap);
+        tier.enforce();
+        if tier.fill_ballast(u64::MAX) > 0 {
+            fills += 1;
+        }
+    }
+    assert_eq!(fills, 0, "境目の近くでは足さない");
+    // 余りぶん広がれば 1 度だけ足し、そのあと境目を割るまでは返さない
+    tier.set_capacity(edge + BALLAST_FILL_SLACK);
+    assert_eq!(tier.fill_ballast(u64::MAX), BALLAST_CHUNK as u64);
+    tier.set_capacity(edge + MIB);
+    assert_eq!(tier.enforce(), 0);
+    assert_eq!(tier.fill_ballast(u64::MAX), 0);
+    assert_eq!(tier.ballast_bytes(), BALLAST_CHUNK as u64);
+}
+
+/// 保存中の本文も予算に数える (T42.0)。数える前にバラスト → LRU の古い方の順に空け、
+/// 保存中だけで予算を越えるものは数えない。
+#[test]
+fn memory_inflight_bodies_count_toward_the_budget() {
+    let tier = MemTier::new(true);
+    let meta = Meta {
+        stored_at: 0,
+        expires_at: u64::MAX,
+        validators: false,
+    };
+    tier.set_capacity(10 * MIB);
+    for i in 0..8 {
+        let url = format!("http://a/{}", i);
+        tier.insert(
+            cache_key("GET", &url),
+            Arc::new(vec![1u8; MIB as usize]),
+            meta,
+            i,
+        );
+    }
+    assert_eq!(tier.reserve_inflight(4 * MIB), Some(2));
+    assert_eq!(tier.usage(), (6 * MIB, 6));
+    assert_eq!(tier.inflight_bytes(), 4 * MIB);
+    assert_eq!(tier.owned(), 10 * MIB);
+    // 保存中の 4 MiB と合わせて 11 MiB になるものは数えない (エントリも追い出さない)
+    assert_eq!(tier.reserve_inflight(7 * MIB), None);
+    assert_eq!(tier.inflight_bytes(), 4 * MIB);
+    assert_eq!(tier.usage().1, 6);
+    // 予算が縮めば、プローブは保存中を差し引いてエントリを追い出す
+    tier.set_capacity(8 * MIB);
+    assert_eq!(tier.enforce(), 2);
+    assert_eq!(tier.usage(), (4 * MIB, 4));
+    // 置くときは、保存中を返してから入れる
+    tier.release_inflight(4 * MIB);
+    assert_eq!(tier.inflight_bytes(), 0);
+    tier.release_inflight(MIB);
+    assert_eq!(tier.inflight_bytes(), 0, "返しすぎても 0 で止まる");
+}
+
+/// 保存の受け口は、メモリに溜める本文の確保を育てる前に予算に数え、終えたら・諦めたら・
+/// 捨てられたら返す (T42.0)。
+#[test]
+fn store_sink_reserves_its_memory_buffer_and_gives_it_back() {
+    let cache = fresh("shp-test-inflight-sink", 4 * MIB, 0);
+    for i in 0..3 {
+        let url = format!("http://example.com/old/{}", i);
+        cache.put(
+            cache_key("GET", &url),
+            &url,
+            vec![b'o'; MIB as usize],
+            Duration::from_secs(60),
+            i,
+        );
+    }
+    assert_eq!(cache.mem_usage(), (3 * MIB, 3));
+    // 長さの分からない本文: 64 KiB から倍々に育てるたびに数え、足りなければ古いエントリを追い出す
+    let url = "http://example.com/chunked";
+    let mut sink = cache.begin_store(
+        cache_key("GET", url),
+        url,
+        Duration::from_secs(60),
+        0,
+        false,
+        None,
+        1,
+    );
+    assert_eq!(cache.mem.inflight_bytes(), 64 * 1024);
+    for _ in 0..24 {
+        sink.write(&[b'c'; 64 * 1024]);
+    }
+    let reserved = cache.mem.inflight_bytes();
+    assert_eq!(reserved, 2 * MIB, "64 KiB から倍々で 2 MiB");
+    assert!(cache.mem_usage().0 + reserved <= 4 * MIB);
+    assert_eq!(cache.mem_usage().1, 2, "古い方から 1 件追い出した");
+    let out = sink.finish();
+    assert!(out.memory);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+    assert_eq!(
+        cache.mem.alloc_bytes(),
+        cache.mem_usage().0,
+        "余りは返してから置く"
+    );
+    assert!(cache.mem_usage().0 <= 4 * MIB);
+
+    // 途中で諦めても、捨てられても返す
+    let url = "http://example.com/aborted";
+    let mut sink = cache.begin_store(
+        cache_key("GET", url),
+        url,
+        Duration::from_secs(60),
+        0,
+        false,
+        Some(MIB),
+        1,
+    );
+    sink.write(&[b'a'; 1024]);
+    assert_eq!(cache.mem.inflight_bytes(), MIB);
+    sink.abort();
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+    let sink = cache.begin_store(
+        cache_key("GET", url),
+        url,
+        Duration::from_secs(60),
+        0,
+        false,
+        Some(MIB),
+        1,
+    );
+    assert_eq!(cache.mem.inflight_bytes(), MIB);
+    drop(sink);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+
+    // 予算より大きくなる本文はメモリに溜めるのをやめ、数えた分を返す (ディスクの層は別)
+    let url = "http://example.com/too-big";
+    let mut sink = cache.begin_store(
+        cache_key("GET", url),
+        url,
+        Duration::from_secs(60),
+        0,
+        false,
+        None,
+        1,
+    );
+    for _ in 0..80 {
+        sink.write(&[b'b'; 64 * 1024]);
+    }
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+    let out = sink.finish();
+    assert!(!out.memory);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
 }
 
 #[test]
@@ -186,8 +366,12 @@ fn staged_reservation_waits_until_the_cache_is_actually_used() {
         "798 B の 2 倍では 64 MiB のブロックは取れない"
     );
 
-    // eager は従来どおり、保存 0 件でも予算いっぱいまで押さえる
-    let mut cfg = CacheConfig::fixed(2 * BALLAST_CHUNK as u64, 0, test_dir("shp-test-eager"));
+    // eager は従来どおり、保存 0 件でも予算いっぱいまで押さえる (余りの半塊は残す。T42.0)
+    let mut cfg = CacheConfig::fixed(
+        2 * BALLAST_CHUNK as u64 + BALLAST_FILL_SLACK,
+        0,
+        test_dir("shp-test-eager"),
+    );
     cfg.reserve = Reserve::Eager;
     let eager = Cache::new(cfg);
     eager.probe_tick();

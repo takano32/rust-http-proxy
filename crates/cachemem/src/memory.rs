@@ -2,7 +2,12 @@
 //!
 //! バラストは 64 MiB 単位の `Vec<u8>` を 0 以外で埋めて全ページをコミットさせたもの。
 //! キャッシュエントリが増えるとその分だけバラストを解放し、常に
-//! `エントリ + バラスト <= 予算` を保つ。予算が縮んだときはバラスト → LRU の順に手放す。
+//! `エントリ + 保存中 + バラスト <= 予算` を保つ。予算が縮んだときはバラスト → LRU の順に手放す。
+//!
+//! 保存中の本文 (まだ LRU に入っていない `Vec`) も、確保する前に [`MemTier::reserve_inflight`] で
+//! 予算に数える (T42.0)。数えないと、予算いっぱいのエントリの上に同時の保存 (1 件 32 MiB まで) が
+//! 載り、上限 256 MiB のコンテナで 5 秒ごとのプローブが縮める前に OOM killer に殺される
+//! (手元の再現: エントリ 170 MiB・予算 196 MiB に 30 MiB の chunked を 3 本で `oom_kill` 1)。
 //!
 //! 期限切れでもバリデータ (ETag / Last-Modified) を持つエントリは再検証用に残す。
 
@@ -17,8 +22,8 @@ use crate::lru::{LruEntry, Store};
 
 mod ballast;
 
-pub use ballast::BALLAST_CHUNK;
 use ballast::MemBallast;
+pub use ballast::{BALLAST_CHUNK, BALLAST_FILL_SLACK};
 /// 予算縮退時に 1 回のロックで追い出す最大件数 (ロック保持時間を抑える)。
 const EVICT_BATCH: usize = 256;
 
@@ -53,6 +58,8 @@ pub struct MemHit {
 pub struct MemTier {
     store: Mutex<Store<MemEntry>>,
     capacity: AtomicU64,
+    /// 保存中の本文の確保の合計 (T42.0)
+    inflight: AtomicU64,
     ballast: MemBallast,
     reserve: bool,
 }
@@ -62,6 +69,7 @@ impl MemTier {
         Self {
             store: Mutex::new(Store::default()),
             capacity: AtomicU64::new(0),
+            inflight: AtomicU64::new(0),
             ballast: MemBallast::new(),
             reserve,
         }
@@ -91,9 +99,76 @@ impl MemTier {
         self.ballast.bytes()
     }
 
-    /// エントリ + バラスト (自分がシステムから取っている分)。
+    /// 保存中の本文の確保の合計 ([`Self::reserve_inflight`] で数えたもの。T42.0)。
+    pub fn inflight_bytes(&self) -> u64 {
+        self.inflight.load(Ordering::Relaxed)
+    }
+
+    /// エントリ + 保存中 (バラストを出し入れするときの「使っている量」)。
+    pub fn held(&self) -> u64 {
+        self.usage().0.saturating_add(self.inflight_bytes())
+    }
+
+    /// エントリ + 保存中 + バラスト (自分がシステムから取っている分)。
     pub fn owned(&self) -> u64 {
-        self.usage().0.saturating_add(self.ballast_bytes())
+        self.held().saturating_add(self.ballast_bytes())
+    }
+
+    /// 保存中の本文に `bytes` を足す前に予算に数える (T42.0)。足りなければバラスト → LRU の
+    /// 古い方の順に空ける。保存中だけで予算を越えるなら数えずに `None` (呼び手はメモリに溜めるのを
+    /// やめる)。戻り値の `Some` は、空けるために追い出したエントリの件数。
+    pub fn reserve_inflight(&self, bytes: u64) -> Option<usize> {
+        if bytes == 0 {
+            return Some(0);
+        }
+        let capacity = self.capacity();
+        let inflight = self
+            .inflight
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        if inflight > capacity {
+            self.release_inflight(bytes);
+            return None;
+        }
+        Some(self.make_room(capacity))
+    }
+
+    /// [`Self::reserve_inflight`] で数えた分を返す (保存を終えた・諦めたとき)。
+    pub fn release_inflight(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let _ = self
+            .inflight
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(bytes))
+            });
+    }
+
+    /// `エントリ + 保存中 + バラスト <= capacity` になるまで、バラスト → LRU の順に手放す。
+    /// 戻り値は追い出したエントリの件数。
+    fn make_room(&self, capacity: u64) -> usize {
+        self.release_ballast(self.held(), capacity);
+        let room = capacity.saturating_sub(self.inflight_bytes());
+        let mut total = 0;
+        loop {
+            let mut dropped = Vec::new();
+            {
+                let mut store = self.store.locked();
+                while store.bytes() > room && dropped.len() < EVICT_BATCH {
+                    match store.pop_lru() {
+                        Some((_, e)) => dropped.push(e.data),
+                        None => break,
+                    }
+                }
+            }
+            if dropped.is_empty() {
+                break;
+            }
+            total += dropped.len();
+            drop(dropped);
+        }
+        total
     }
 
     /// LRU に触らずにエントリの (サイズ, メタ情報) を見る。
@@ -146,10 +221,11 @@ impl MemTier {
             if let Some(old) = store.insert(key, entry, seq) {
                 dropped.push(old.data);
             }
-            let evicted = evict_over(&mut store, capacity, &mut dropped);
+            let room = capacity.saturating_sub(self.inflight_bytes());
+            let evicted = evict_over(&mut store, room, &mut dropped);
             (store.bytes(), evicted)
         };
-        self.release_ballast(bytes, capacity);
+        self.release_ballast(bytes.saturating_add(self.inflight_bytes()), capacity);
         drop(dropped);
         evicted
     }
@@ -175,27 +251,10 @@ impl MemTier {
     }
 
     /// 予算に合わせる (プローブから呼ぶ)。バラスト → LRU の順に手放し、追い出し件数を返す。
+    /// 保存中の本文 (T42.0) はエントリより先に予算から差し引く。
     pub fn enforce(&self) -> usize {
         let capacity = self.capacity();
-        self.release_ballast(self.usage().0, capacity);
-        let mut total = 0;
-        loop {
-            let mut dropped = Vec::new();
-            {
-                let mut store = self.store.locked();
-                while store.bytes() > capacity && dropped.len() < EVICT_BATCH {
-                    match store.pop_lru() {
-                        Some((_, e)) => dropped.push(e.data),
-                        None => break,
-                    }
-                }
-            }
-            if dropped.is_empty() {
-                break;
-            }
-            total += dropped.len();
-            drop(dropped);
-        }
+        let total = self.make_room(capacity);
         if total > 0 {
             log_debug!(
                 None,
@@ -207,21 +266,23 @@ impl MemTier {
         total
     }
 
-    /// `cache_bytes + バラスト > capacity` の間、バラストを解放する。
+    /// `cache_bytes + バラスト > capacity` の間、バラストを解放する。`cache_bytes` は
+    /// エントリ + 保存中 ([`Self::held`]) を渡す。
     pub fn release_ballast(&self, cache_bytes: u64, capacity: u64) {
         self.ballast.release(cache_bytes, capacity);
     }
 
     /// 予算の未使用分をバラストで埋める。戻り値は追加したバイト数。
     ///
-    /// `max_owned` は「エントリ + バラストがこれを超えないところまで」の上限で、
+    /// `max_owned` は「エントリ + 保存中 + バラストがこれを超えないところまで」の上限で、
     /// 段階化 (`PROXY_CACHE_RESERVE` の既定) が実使用量から決める。`eager` は `u64::MAX`。
+    /// 足したあとも予算に [`BALLAST_FILL_SLACK`] を残す (T42.0)。
     pub fn fill_ballast(&self, max_owned: u64) -> u64 {
         if !self.reserve {
             return 0;
         }
         self.ballast
-            .fill(|| self.capacity().min(max_owned), || self.usage().0)
+            .fill(|| self.capacity().min(max_owned), || self.held())
     }
 
     /// 期限切れで再検証できない、または期限から `max_stale` 秒以上経ったエントリを削除する。
