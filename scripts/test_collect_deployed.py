@@ -305,23 +305,20 @@ class CollectBeforeZeroTest(unittest.TestCase):
         """要約の末尾の判定の節。"""
         return out[out.index("## 完了の定義に対する判定"):]
 
-    def test_the_default_criteria_is_T41_against_the_previous_snapshot(self):
+    def test_the_default_criteria_is_T43_against_the_previous_snapshot(self):
         d, out, _ = self.run_collect(criteria=None)
         tail = self.judged(out)
-        self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T41)", tail)
-        self.assertIn("1〜27 行の並びと材料は T40 と同じです。直したのは 3 行です (T41.0・T41.1 と、数え方の違いの判定できず)。", tail)
+        self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T43)", tail)
+        self.assertIn("1〜27 行の並びと材料は T41 と同じです。直したのは 5 行目の `conn` 役の CPU だけです (T43.2)。", tail)
         # T41.1: 接続のエラーの行は、前に一度でもつながった相手への失敗だけで読む
         self.assertIn("| 接続のエラー (**前に一度でもつながった相手**への 443・80 宛て、名前解決の失敗を除く) ÷ 試行 が前の版の "
                       "1.5 倍未満か、後が 0.001 未満 (T41.1。", tail)
         # T41.0: 暇なときの費用の行は、時間で決まる裏の役割だけで読む
         self.assertIn("| 暇なときの費用: **時間で決まる裏の役割** (`history`・`persist`・`cache-probe`・`other`) の CPU を"
                       "**機械の速さの物差しで割って**、前の版の 1.1 倍未満 (us/秒。T41.0。", tail)
-        # T39.9: `conn` 役の CPU の行は、名前解決に成功した要求と中継の時間で値付けし合って読む。
-        # T40.4: その比が 1.1 倍以上 1.3 倍以下なら、同じ版の日ごとのぶれの内で判定できず。
-        # T40.5: `/profile?res=60` の窓を同じスナップショットの `/history` が覆っていなければ判定できず
-        self.assertIn("`conn` 役の CPU を**名前解決に成功した要求と中継の時間で値付けし合って**、前の版の 1.1 倍未満 "
-                      "(前後の `/profile?res=60` の数え方 (`cpu_source`) が違えば判定できず。1.1 倍以上 1.3 倍以下は同じ版の日ごとのぶれの内で判定できず、1.3 倍を越えたら届かず。T40.4。"
-                      "前か後の `/profile?res=60` の窓を同じスナップショットの `/history` が覆っていなければ判定できず。T40.5。T39.9。", tail)
+        # T43.2: `conn` 役の CPU の行は、`conn_split` で直に出した値段で値付けし合って読む
+        self.assertIn("| `conn` 役の CPU を **`conn_split` で直に出した値段** (要求 1 本・中継 1 秒・空き 1 秒) で比べて、"
+                      "前の版の 1.1 倍未満 (T43.2。", tail)
         # T40.5: 裏の引き直しの行は、答えのある名前 1 つあたりではなく合計で前の期間と比べる
         self.assertIn("| 裏の引き直しの**合計** (回/時) が前の期間の 1.5 倍未満 (T40.5。", tail)
         self.assertNotIn("答えのある名前 1 つあたりで前の期間の 1.5 倍未満 (T.33.2。", tail)
@@ -423,9 +420,9 @@ class CollectBeforeZeroTest(unittest.TestCase):
         self.assertNotIn("前: `--profile`", tail)
 
     def test_zero_and_the_daily_snapshots_are_passed_under_phase20_too(self):
-        """phase20・phase21・phase24〜T41 と既定 (T41) でも `ZERO` は (g) の行に届き、日次のスナップショットの表が付く。"""
+        """phase20・phase21・phase24〜T43 と既定 (T43) でも `ZERO` は (g) の行に届き、日次のスナップショットの表が付く。"""
         for criteria in ("phase20", "phase21", "phase24", "phase25", "phase26", "phase27", "phase28", "phase29", "phase30",
-                         "T35", "T36", "T37", "T38", "T39", "T40", "T41", None):
+                         "T35", "T36", "T37", "T38", "T39", "T40", "T41", "T43", None):
             with self.subTest(criteria=criteria):
                 self.zero_and_daily(criteria)
 
@@ -438,7 +435,7 @@ class CollectBeforeZeroTest(unittest.TestCase):
                                             "2025-12-30T000000Z-snapshot.json": daily},
                                      criteria=criteria, ZERO="{dir}/2025-12-31T060000Z-snapshot.json")
         tail = self.judged(out)
-        self.assertIn("(snapshot-diff.py --criteria %s)" % (criteria or "T41"), tail)
+        self.assertIn("(snapshot-diff.py --criteria %s)" % (criteria or "T43"), tail)
         self.assertIn("`heap_used + mmap − cache_memory` の 0 時間の雪像からの増えが 5 MB 未満", tail)
         self.assertIn("**+1.5** MB (12.5 → 14.0 MB)", tail)
         self.assertIn("`cache_memory` 0.0 → 0.0", tail)

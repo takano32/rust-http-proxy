@@ -17,7 +17,8 @@
 #   `t39.py`         T39 の行 (T39.9)
 #   `t40.py`         T40 の行 (T40.4・T40.5・T40.7)
 #   `t41.py`         T41 の行 (T41.0・T41.1)
-#   `rules.py`       閾の辞書 (`PHASE14`〜`T41_TH`)・`CRITERIA`・`FROZEN`・`RULES` (Phase の順に組む)
+#   `t43.py`         T43 の行 (T43.2)
+#   `rules.py`       閾の辞書 (`PHASE14`〜`T43_TH`)・`CRITERIA`・`FROZEN`・`RULES` (Phase の順に組む)
 # ここに残っているのは、`RULES` の行を順に呼ぶ `judge()` と、判定表の印字 (`render_criteria()`) だけ。
 #
 # 小物までこちら側にあるのは、`snapshot-diff.py` は名前に `-` があって `import` できないため
@@ -105,9 +106,13 @@ from criteria.t41 import (  # noqa: E402,F401
     _t41_connect_errors, _t41_idle_cost, cpu_source, cpu_source_mismatch, idle_timed_sides, known_web_counts,
     role_evidence_text, role_split,
 )
+from criteria.t43 import (  # noqa: E402,F401
+    CONN_SPLIT_BAND_MAX, SPLIT_DAY_EVIDENCE, SPLIT_IDLE_EVIDENCE, SPLIT_SOURCE, _t43_conn_split, split_source_mismatch, split_index,
+    split_prices, split_rows, split_spread, split_work,
+)
 from criteria.rules import (  # noqa: E402,F401
     CRITERIA, FROZEN, PHASE14, PHASE15, PHASE17, PHASE18, PHASE20, PHASE21, PHASE22, PHASE23, PHASE24,
-    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, T41_TH, RULES,
+    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, T41_TH, T43_TH, RULES,
     CRITERIA_ALIASES, criteria_name,
 )
 
@@ -404,6 +409,22 @@ INTRO = {
             "スレッドは stat では 0 と数えられることが多く、数え方の違う 2 つは比べられません。次の締めからは同じ数え方どうしで比べます。"
             "プロセス全体の `cpu_us` で読む行は対象の外です。"
             "ほかの 24 行は T40 と同じです (5 行目は、数え方が同じなら名前の欄の断りのほかは T40 と同じ)。"),
+    # T43.2。T41 の 27 行のうち、`conn` 役の CPU の行を `conn_split` で値段を直に出して比べる行に差し替えた
+    "T43": ("1〜27 行の並びと材料は T41 と同じです。直したのは 5 行目の `conn` 役の CPU だけです (T43.2)。"
+            "T39 から T41 までのこの行は、1 時間ごとに `CPU = a × 名前解決に成功した要求 + b × 中継の秒` の回帰で前と後の値段を決めて"
+            "いました。0.42.0 の締めで前後とも schedstat の材料が初めてそろいましたが、1.167 倍の判定できずで、回帰の決定係数は後が 0.58 と"
+            "低く、要求 1 本の値段 (約 720 us) は `conn_split` の要求の分 ÷ 要求 (約 50 us) の 15 倍ありました (接続を持たないスレッドの"
+            "分が要求の数と一緒に動き、回帰がそれを要求の値段に吸い込む)。"
+            "T43 は `/profile?res=60` の `conn_split` (要求・中継・空きの us) で**値段を直に出します**: 要求 1 本 = 要求の分 ÷ 名前解決に"
+            "成功した要求、中継 1 秒 = 中継の分 ÷ connect の段の `relay` の時間の和、空き 1 秒 = 空きの分 ÷ 窓の秒。前と後の値段 (後は"
+            "機械の速さの物差しで前の機械の値段に直す) で前の仕事と後の仕事をそれぞれ値付けし、比の幾何平均を読みます。"
+            "空きは時間で払う分として秒で割ります。" + SPLIT_IDLE_EVIDENCE + "。"
+            f"閾は T40 と同じ 3 段で、1.1 倍未満なら満たした、1.1 倍以上 {CONN_SPLIT_BAND_MAX:g} 倍以下は同じ版の日ごとのぶれの内で"
+            f"「判定できず」、{CONN_SPLIT_BAND_MAX:g} 倍を越えたら届かずです (越えても、前か後の 1 枚を前半と後半・1 時間おきに割って"
+            "値付けし合った比のいちばん大きい外れの内なら判定できず)。" + SPLIT_DAY_EVIDENCE +
+            "前か後の `/profile?res=60` の `cpu_source` が schedstat でないか `conn_split` が無ければ「判定できず」にして、T41 の読み方の"
+            "数字を参考に出します。材料の窓が合っていないときの判定できず (T40.5) はそのままです。3 つの値段の前後と T41 の読み方は"
+            "表示だけです。ほかの 26 行は T41 と同じです。"),
 }
 
 

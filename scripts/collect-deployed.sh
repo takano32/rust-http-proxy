@@ -71,7 +71,7 @@
 #                         15 本送るので、何度も回すときは 0 にする)
 #   DASHBOARD (既定 1)  … 0 で `check-dashboard.js` を飛ばす (Node が無ければ自動で飛ばす)
 #   DIFF (既定 1)       … 0 で前回との差分を飛ばす
-#   CRITERIA (既定 T41) … 判定表に使う完了の定義 (`T40` `T39` `T38` `T37` `T36` `T35` `phase30` `phase29` `phase28` `phase27` `phase26` `phase25` `phase24` `phase23` `phase22` `phase21` `phase20` `phase18` `phase17`
+#   CRITERIA (既定 T43) … 判定表に使う完了の定義 (`T41` `T40` `T39` `T38` `T37` `T36` `T35` `phase30` `phase29` `phase28` `phase27` `phase26` `phase25` `phase24` `phase23` `phase22` `phase21` `phase20` `phase18` `phase17`
 #                         `phase15` `phase14` も残してある)。phase20 は phase18 の物差しを直したもの (T20.1)、
 #                         phase21 は phase20 のミス・conn 役・IPv6 の探りの 3 行の読み方を直したもの (T21.2)、
 #                         phase22 は phase21 の 10 行 + 22a の 4 行で、平常時を「300 本と期間の中央値の
@@ -118,7 +118,10 @@
 #                         前か後を割った時間が 3 時間に満たなければ判定できず。T40.7)、
 #                         T41 は T40 の 27 行のうち暇なときの費用の行を、時間で決まる裏の役割 (`history`・`persist`・
 #                         `cache-probe`・`other`) の CPU だけを物差しで割って前の版と比べ (量で動く分は表示だけ。T41.0)、
-#                         接続のエラーの行を、前に一度でもつながった相手への失敗だけで読むもの (T41.1)。
+#                         接続のエラーの行を、前に一度でもつながった相手への失敗だけで読むもの (T41.1)、
+#                         T43 は T41 の 27 行のうち `conn` 役の CPU の行を、`/profile?res=60` の `conn_split` で値段を
+#                         直に出して (要求 1 本・中継 1 秒・空き 1 秒。回帰は使わない) 値付けし合った比で読むもの
+#                         (前か後が schedstat の `conn_split` でなければ判定できず。T43.2)。
 #                         `off` で判定表を出さない
 #   BEFORE (無指定)     … **判定表の相手**にするスナップショット (再デプロイの直前に撮った「前」。T18.2)。
 #                         無ければ今までどおり直前の 1 枚 (再デプロイのあとは 0 時間のスナップショットになるので、
@@ -137,7 +140,7 @@
 #                         ファイルが無い・JSON として読めない・`/profile` の応答の形でない・標本が無いときは、要約の頭と
 #                         標準エラーで知らせて、渡されなかったときと同じに選ぶ (黙って無視しない)。
 #                         **渡した `/profile?res=60` の窓を、判定表の相手のスナップショット (`BEFORE`。`--closeout` では
-#                         前の版の停止の 1 枚) の `/history` が覆っていなければ、判定表 T40・T41 の `conn` 役の CPU を値付けし合う
+#                         前の版の停止の 1 枚) の `/history` が覆っていなければ、判定表 T40・T41・T43 の `conn` 役の CPU を値付けし合う
 #                         行は判定できずになる** (T40.5。相手より後に取ったものや別の日のものは覆われない。相手より前に
 #                         取ったものは、30 日ぶんある `/history?res=3600` が覆う)
 #                         BEFORE も ZERO も PROFILE_BEFORE も、相対パスはリポジトリの根から (`DIR` と同じ)
@@ -212,7 +215,7 @@ else
 fi
 DASHBOARD=${DASHBOARD:-1}
 DIFF=${DIFF:-1}
-CRITERIA=${CRITERIA:-T41}
+CRITERIA=${CRITERIA:-T43}
 # 判定表の相手 (「前」のスナップショット) と 0 時間のスナップショット (T18.2)。どちらも無指定なら今までどおり
 JUDGE_BEFORE=${BEFORE:-}
 ZERO=${ZERO:-}
@@ -737,7 +740,7 @@ section_diff() {
   [ "$CRITERIA" = off ] || CRIT="--criteria $CRITERIA"
   # phase18 の 2 行の材料 (T18.2): `ZERO` があれば `--zero` で、日次のスナップショットの表は保存先 (`--from-server`
   # が `<日付>T000000Z-snapshot.json` を置く所) を `--daily-snapshots` で渡す。**phase18 と、同じ材料を
-  # 使う phase20 (T20.1)・phase21 (T21.2)・phase22 (T22.1)・phase23 (T23.1)・phase24 (T24.2)・phase25 (T27.0)・phase26 (T29.10)・phase27 (T30.0)・phase28 (T31.0)・phase29 (T32.29)・phase30 (T33.1・T33.2)・T35 (T35.9・T35.11)・T36 (T36.1・T36.3)・T37 (T37.1)・T38 (T38.0・T38.1)・T39 (T39.9)・T40 (T40.4・T40.5)・T41 (T41.0・T41.1) のときだけ**
+  # 使う phase20 (T20.1)・phase21 (T21.2)・phase22 (T22.1)・phase23 (T23.1)・phase24 (T24.2)・phase25 (T27.0)・phase26 (T29.10)・phase27 (T30.0)・phase28 (T31.0)・phase29 (T32.29)・phase30 (T33.1・T33.2)・T35 (T35.9・T35.11)・T36 (T36.1・T36.3)・T37 (T37.1)・T38 (T38.0・T38.1)・T39 (T39.9)・T40 (T40.4・T40.5)・T41 (T41.0・T41.1)・T43 (T43.2) のときだけ**
   # (phase24 と phase25 は `memory.baseline` が無いスナップショットのときだけ 0 時間のスナップショットで読むので、渡しておく)
   # (古い定義の判定表は今までと同じ命令で出す)
   P18=()
@@ -747,7 +750,7 @@ section_diff() {
     [ "$CRITERIA" = phase28 ] || [ "$CRITERIA" = phase29 ] || [ "$CRITERIA" = phase30 ] ||
     [ "$CRITERIA" = T35 ] || [ "$CRITERIA" = T36 ] ||
     [ "$CRITERIA" = T37 ] || [ "$CRITERIA" = T38 ] || [ "$CRITERIA" = T39 ] ||
-    [ "$CRITERIA" = T40 ] || [ "$CRITERIA" = T41 ]; then
+    [ "$CRITERIA" = T40 ] || [ "$CRITERIA" = T41 ] || [ "$CRITERIA" = T43 ]; then
     [ -n "$ZERO" ] && P18+=(--zero "$ZERO")
     P18+=(--daily-snapshots "$DIR")
   fi

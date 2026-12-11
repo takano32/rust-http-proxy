@@ -1,6 +1,6 @@
 # 判定表 (`scripts/snapshot_criteria.py`) の**閾と並び** (T34.129 で割った)。
 #
-# Phase ごとの閾の辞書 (`PHASE14`〜`T41_TH`)・`--criteria` の名前から閾を引く `CRITERIA`・出力を
+# Phase ごとの閾の辞書 (`PHASE14`〜`T43_TH`)・`--criteria` の名前から閾を引く `CRITERIA`・出力を
 # 変えない定義 `FROZEN`・名前から判定の関数の並びを引く `RULES` を、Phase の順に組む。判定の関数は
 # `criteria/phase*.py` にある。`RULES` の並びは `test_snapshot_criteria.py` の `RulesOrder` が固定している
 # (判定表ごとの試験は `test_snapshot_criteria_*.py`。T38.6)。
@@ -37,6 +37,7 @@ from .t40 import (
     CONN_DAY_BAND_MAX, CONN_HISTORY_COVER_MIN, REFRESH_MIN_HOURS, _t40_conn_priced, _t40_refresh_total,
 )
 from .t41 import _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
+from .t43 import CONN_SPLIT_BAND_MAX, _t43_conn_split
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -357,6 +358,16 @@ T41_REPLACED = {5: _t41_conn_priced, 13: _t41_connect_errors, 25: _t41_idle_cost
 RULES["T41"] = replaced(RULES["T40"], T41_REPLACED)
 T41_TH = dict(T40_TH)
 CRITERIA["T41"] = T41_TH
+
+# T43 = T41 の 27 行のうち 5 番目 (`conn` 役の CPU) を、`/profile` の `conn_split` (要求・中継・空きの us) で値段を直に出し
+# (要求の分 ÷ 名前解決に成功した要求、中継の分 ÷ connect の段の `relay` の秒、空きの分 ÷ 窓の秒。回帰は使わない)、前と後の仕事を
+# 互いの値段で値付けし合った比を物差しで割って読む行に差し替えたもの (T43.2)。1.1 倍未満なら満たした、`conn_split_band_max` (1.3)
+# 倍以下なら判定できず (同じ版の日ごとのぶれの内)、越えても 1 枚の中のぶれの内なら判定できず、外なら届かず。前か後が schedstat の
+# `conn_split` で読めなければ判定できず (T41 の読み方を参考に出す)。並びは同じ。**T41 以前の並びと文面は 1 つも動かさない**
+T43_REPLACED = {5: _t43_conn_split}
+RULES["T43"] = replaced(RULES["T41"], T43_REPLACED)
+T43_TH = dict(T41_TH, conn_split_band_max=CONN_SPLIT_BAND_MAX)
+CRITERIA["T43"] = T43_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを
 # 同じ命令で出し直せるように名前を残し、タスクの番号の名前を**別名**として足す (中身と出力は同じもの)。

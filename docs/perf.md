@@ -172,7 +172,7 @@ CONNECT (`/clients` の起動からの通算と、`/recent` の窓の中の数)�
 要点の CPU の表の末尾には **`conn` 役の CPU の内訳** (`/profile` の `conn_split`: 要求・中継・空き。S22) の 1 行が付きます (T40.1):
 3 つの秒と割合、要求の分 ÷ その窓の要求の数 (us/要求)。材料は 24 時間ぶんの `/profile?res=60` (`snapshot-summary.py --profile`。
 `collect-deployed.sh` がスナップショットの隣に置いた `-profile_res_60.json` を渡します) があればそちら、無ければスナップショットの `/profile` の部
-(1 時間ぶん) で、どちらを使ったかと窓の長さを行に書きます。**表示だけで、判定には使いません** (判定表の `conn` 役の CPU の行は、T39 の値付けし合う読み方に T40 で同じ版の日ごとのぶれの帯を足したもの):
+(1 時間ぶん) で、どちらを使ったかと窓の長さを行に書きます。**この行は表示だけです** (判定表 `T43` の `conn` 役の CPU の行は、同じ `conn_split` から要求 1 本・中継 1 秒・空き 1 秒の値段を直に出して前の版と比べます。T43.2。`T41` までは、T39 の値付けし合う読み方に T40 で同じ版の日ごとのぶれの帯を足したもの):
 us/要求 は、同じ版 0.39.13 の 24 時間 2 つ (2026-11-24 と 2026-11-26) で 65.5 → 32.9 と 2 倍ぶれました。CPU の読みは 10 ms 刻みで、
 1 秒に 1 回見た接続の状態で振り分けるためです (3 つの合計は 16.55 → 15.64 秒の 0.95 倍で、安定しています)。`conn_split` の無い版 (0.39.11 より前) では行ごと出ません。
 T41.2 から役割ごとの CPU はスレッドごとの `schedstat` の ns で数え (S22)、`/profile` の頭の `cpu_source` があれば行に数え方
@@ -258,7 +258,7 @@ scripts/snapshot-diff.py a.json b.json --criteria phase22 --daily b-daily.json \
 # (死んだ名前の総当たりという使われ方の数字なので表示だけ)。heap の行は、`--zero` のスナップショットと起動が
 # 違うときに `/events` の `start` の時刻を添える (黙って「判定できず」にしない。2026-10-17 22:14:52Z の
 # 無言の再起動がこれで読める)。最後の行は無言の再起動 (`/events` の `start` の直前に `shutdown` が無い起動)
-# が 0 回 (T23.2)。**古い定義を出し直すときは `CRITERIA=phase23` を渡す** (collect-deployed.sh の既定は T41)
+# が 0 回 (T23.2)。**古い定義を出し直すときは `CRITERIA=phase23` を渡す** (collect-deployed.sh の既定は T43)
 scripts/snapshot-diff.py a.json b.json --criteria phase23 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
@@ -339,7 +339,7 @@ scripts/snapshot-diff.py a.json b.json --criteria T35 --daily b-daily.json \
 scripts/snapshot-diff.py a.json b.json --criteria T36 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
-# T41 (T41.0・T41.1。`collect-deployed.sh` の既定) は T40 の 27 行のうち 2 行を直したもの。T41.0 は暇なときの費用の行を、時間で決まる裏の役割
+# T41 (T41.0・T41.1) は T40 の 27 行のうち 2 行を直したもの。T41.0 は暇なときの費用の行を、時間で決まる裏の役割
 # (`history`・`persist`・`cache-probe`・`other`) の CPU だけを物差しで割って前の版の 1.1 倍未満かで読むもの。
 # 「全体 − `conn` − `accept`」(T36 の読み方) には、役割に振れない分 (終わったスレッドの CPU) と接続の数で動く `idle-watch` が
 # 混ざり、要求が 1.55 倍になった 0.40.0 の締めで 1.13 倍の届かずになった (時間で決まる役割だけなら 1.03 倍)。役割の分け方は、
@@ -352,6 +352,14 @@ scripts/snapshot-diff.py a.json b.json --criteria T36 --daily b-daily.json \
 # 役割ごとの CPU を比べる 2 行 (`conn` 役を値付けし合う行と暇なときの費用) は、前後の `/profile?res=60` の `cpu_source`
 # (T41.2 の schedstat か、stat の 10 ms 刻み。欄が無ければ stat) が違えば判定できず (数字は参考)
 scripts/snapshot-diff.py a.json b.json --criteria T41 --daily b-daily.json \
+                         --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
+                         --zero zero.json --daily-snapshots status
+# T43 (T43.2。`collect-deployed.sh` の既定) は T41 の 27 行のうち `conn` 役の CPU の行を、`/profile?res=60` の `conn_split` で
+# 値段を直に出して比べる行に差し替えたもの。要求 1 本 = 要求の分 ÷ 名前解決に成功した要求、中継 1 秒 = 中継の分 ÷ connect の段の
+# `relay` の秒、空き 1 秒 = 空きの分 ÷ 窓の秒 (回帰は使わない)。前と後の仕事を互いの値段で値付けした比の幾何平均を物差しで割り、
+# 1.1 倍未満なら満たした、1.3 倍以下は同じ版の日ごとのぶれの内で判定できず (同じ版 0.41.2 の別の日で 0.79 倍・1.26 倍)、
+# 越えても 1 枚の中のぶれの内なら判定できず。前か後が schedstat の `conn_split` でなければ判定できず (T41 の読み方を参考に出す)
+scripts/snapshot-diff.py a.json b.json --criteria T43 --daily b-daily.json \
                          --profile b-profile_res_60.json --profile-before a-profile_res_60.json \
                          --zero zero.json --daily-snapshots status
 # `/snapshot` より前の形 (`/status` と `/history` を 1 本ずつ取ったファイル群) からも組めます
@@ -450,6 +458,7 @@ T16.99 の数字 (`conn` 役 0.0013 コア、`dns_warm_max` 15、`warm_evicted` 
 `scripts/testdata/deployed-2026-11-26-profile_res_60.anon.json` (1.4 MiB。T40.1) は **0.39.13 の `/profile?res=60` の 24 時間ぶん** (2026-11-26、1,440 標本。`conn_split` のある版) だけの写しです (CPU の標本だけで、接続元も宛先も入っていません。スナップショットは入れていません)。要点の `conn` 役の内訳の行の試験 (要求 0.59 秒・中継 9.09 秒・空き 5.96 秒、要求 17,932 本) と、0.40.0 の締めの「前」の CPU の材料 (`PROFILE_BEFORE`) に使います。
 `scripts/testdata/deployed-2026-11-24-profile_res_60.anon.json` (1.4 MiB。T40.4) は、同じ版 0.39.13 の**もう 1 日** (2026-11-24、1,440 標本) の写しです。隣の `deployed-2026-11-24-history_dns.json` と `deployed-2026-11-26-history_dns.json` (3.4 KiB ずつ) は、その日のスナップショットの `/history` から、判定表の `conn` 役の CPU を値付けし合う行が読む数字 (名前解決の失敗の数 = `errors_by_cause` の `dns`。`res=60` の 1,440 標本と `res=3600` の最後の 72 標本) だけを抜いたものです (スナップショットそのものは入れていません)。この 4 つで、**同じ版の 2 日をどちらの向きで比べても、判定表 `T40` の値付けし合う行が届かずにならない**ことを見ています (2026-11-24 → 2026-11-26 は 0.799 倍で満たした、前と後を入れ替えると 1.251 倍で、同じ版の日ごとのぶれの帯 1.1〜1.3 倍の内の判定できず。`T39` の読み方では届かず。T40.4)。同じ 4 つで、**材料の窓の見方** (T40.5) も見ています: 2 日で `/profile` だけが入れ替わった組は、前の `/profile?res=60` の窓を前のスナップショットの `/history` が覆っていないので判定できず (`T39` の読み方では、名前解決の失敗を 0 本と数えた 1.299 倍の届かず)、停止の 9 分前に取った `/profile?res=60` の形 (`res=60` に無い頭の 9 分を `res=3600` が覆う) は判定されます。裏の引き直しを合計で読む行 (T40.5) の試験は、同じ版 0.39.13 の 6 枚と次の版の 1 枚から、行が読む数 (起動からの秒・`dns.refreshes`・答えのある名前の数・表の名前の数・`expired` のミスの数) だけを `scripts/test_snapshot_criteria_t40.py` の中に写したもので、材料のファイルは足していません。
 `scripts/testdata/deployed-2026-11-28-profile_hourly.json` (4.1 KiB。T41.0) は、0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を窓の頭から 1 時間ずつ 24 に束ね、役割ごとの `cpu_us` と標本の数・要求の数・全体の `cpu_us` だけを残したものです (スレッドの名前・状態の内訳・段の時間は入れていません)。判定表 `T41` の暇なときの費用の行は窓の全体の和しか読まないので、0.40.0 の締めの行 (時間で決まる役割で 1.03 倍、T36 の読み方なら 1.13 倍) と、役割の分け方の根拠の相関を、上の 2 日の写しと合わせて試験 (`scripts/test_snapshot_criteria_t41.py`) が出し直します。
+`scripts/testdata/deployed-2026-12-07-conn_split.json`・`deployed-2026-12-09-conn_split.json`・`deployed-2026-12-11-conn_split.json` (57〜113 KiB。T43.2) は、0.41.2 の 2 回の停止の隣の `/profile?res=60` (2026-12-07 の 12.1 時間と 2026-12-09 の 24 時間) と、0.42.0 の締めの `/profile?res=60` (2026-12-11 の 24 時間) から、判定表 `T43` の `conn` 役の CPU の行が読む数字 (標本ごとの時刻・要求の数・全体の `cpu_us`・connect の段の `relay` の数と和・`conn` 役と `history` 役の CPU と標本の数・`conn_split`) と、隣のスナップショットの `/history` の名前解決の失敗の数だけを抜いたものです (スレッドの名前・状態の内訳・ほかの段・接続元・宛先は入れていません)。0.42.0 の締め (1.020 倍で満たした。`T41` の読み方は 1.167 倍の判定できず) と、帯の根拠の同じ版の別の日 (0.79 倍・1.26 倍) と、空きを秒で割る根拠を、試験 (`scripts/test_snapshot_criteria_t43.py`) が出し直します。
 
 **いまの数字は 2026-12-11、tokyo (`tokyo.sorahost.net:60357`) に 0.42.0 をデプロイして 48 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
 `scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`VIA=$HTTPS_PROXY scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`
