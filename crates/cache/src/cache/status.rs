@@ -41,6 +41,8 @@ pub struct BudgetEviction {
     pub mem_active_file_bytes: Option<u64>,
     pub cgroup_usage_bytes: Option<u64>,
     pub cgroup_limit_bytes: Option<u64>,
+    /// 予算が使った cgroup の使用量 (取り返せるファイルの頁を除いた分。T43.0。**末尾に足した**)
+    pub cgroup_unreclaimable_bytes: Option<u64>,
 }
 
 impl BudgetEviction {
@@ -51,7 +53,8 @@ impl BudgetEviction {
                 "{{\"at\":{},\"entries\":{},\"bytes_before\":{},\"bytes_after\":{},",
                 "\"limit_bytes\":{},\"keep_free_bytes\":{},\"cgroup_keep_free_bytes\":{},",
                 "\"mem_available_bytes\":{},\"mem_active_file_bytes\":{},",
-                "\"cgroup_usage_bytes\":{},\"cgroup_limit_bytes\":{}}}"
+                "\"cgroup_usage_bytes\":{},\"cgroup_limit_bytes\":{},",
+                "\"cgroup_unreclaimable_bytes\":{}}}"
             ),
             self.at,
             self.entries,
@@ -64,6 +67,7 @@ impl BudgetEviction {
             opt(self.mem_active_file_bytes),
             opt(self.cgroup_usage_bytes),
             opt(self.cgroup_limit_bytes),
+            opt(self.cgroup_unreclaimable_bytes),
         )
     }
 }
@@ -113,7 +117,8 @@ impl Cache {
                 "\"mem_total_bytes\":{},\"mem_available_bytes\":{},\"mem_used_percent\":{},",
                 "\"mem_active_file_bytes\":{},",
                 "\"cgroup_limit_bytes\":{},\"cgroup_usage_bytes\":{},\"mem_pressure\":{},",
-                "\"disk_total_bytes\":{},\"disk_available_bytes\":{},\"disk_used_percent\":{}}},",
+                "\"disk_total_bytes\":{},\"disk_available_bytes\":{},\"disk_used_percent\":{},",
+                "\"cgroup_unreclaimable_bytes\":{}}},",
                 "\"budget_evictions\":{},\"last_budget_eviction\":{}}}"
             ),
             self.cfg.enabled,
@@ -180,6 +185,8 @@ impl Cache {
             opt(fs.map(|f| f.total)),
             opt(fs.map(|f| f.available)),
             opt(fs.map(|f| one_decimal(f.used_percent()))),
+            // 予算が使う cgroup の使用量 (取り返せるファイルの頁を除いた分。T43.0。**部の末尾に足した**)
+            opt(mem.and_then(|m| m.cgroup_unreclaimable())),
             // 予算で追い出した回数と最後の 1 回 (T32.7)。**末尾に足した**
             self.budget_evictions(),
             self.last_budget_eviction()

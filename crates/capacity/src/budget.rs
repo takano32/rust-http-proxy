@@ -9,6 +9,9 @@
 //! その階層ごとに同じ計算をして最小を取る。PSI でメモリ圧迫が観測されたら
 //! さらに全体の 5% を返して「固まらない」側に倒す。
 //!
+//! cgroup の「現在の使用量」は、カーネルが OOM の前に取り返せるファイルの頁を除いた
+//! [`CgroupMem::unreclaimable`] を使う (T43.0。ディスクのキャッシュのページキャッシュで予算が潰れないように)。
+//!
 //! 目標使用量は「全体 − 安全マージン (keep_free)」。マージンは [`super::margin`] が
 //! 観測から動的に決める。`percent` はその上に掛ける任意のキャップ (100 = 無し)。
 
@@ -82,9 +85,18 @@ impl MemSnapshot {
         self.cgroups.iter().map(|c| c.limit).min()
     }
 
-    /// 最も厳しい cgroup の使用量 (あれば)。
+    /// 最も厳しい cgroup の使用量 (あれば。Docker / Wings の表示と同じ「usage − inactive_file」)。
     pub fn cgroup_usage(&self) -> Option<u64> {
-        self.cgroups.iter().min_by_key(|c| c.limit).map(|c| c.usage)
+        self.strictest_cgroup().map(|c| c.usage)
+    }
+
+    /// 最も厳しい cgroup の、取り返せない使用量 (あれば。予算はこれで決める。T43.0)。
+    pub fn cgroup_unreclaimable(&self) -> Option<u64> {
+        self.strictest_cgroup().map(|c| c.unreclaimable)
+    }
+
+    fn strictest_cgroup(&self) -> Option<&CgroupMem> {
+        self.cgroups.iter().min_by_key(|c| c.limit)
     }
 }
 
@@ -125,10 +137,13 @@ pub fn take(p: &Probe<'_>) -> Snapshot {
             let mut cgroups = sysinfo::cgroup_mem_limits();
             if let Some(limit) = p.mem_alloc {
                 // cgroup が読めるならその使用量、読めなければ自プロセスの RSS を使う
-                let usage = cgroups.first().map(|c| c.usage).or(rss).unwrap_or(0);
+                let first = cgroups.first();
+                let usage = first.map(|c| c.usage).or(rss).unwrap_or(0);
+                let unreclaimable = first.map(|c| c.unreclaimable).or(rss).unwrap_or(0);
                 cgroups.push(CgroupMem {
                     limit,
                     usage,
+                    unreclaimable,
                     pressure: None,
                 });
             }
@@ -191,7 +206,8 @@ pub fn mem_budget(
 ) -> u64 {
     let mut headroom = target_bytes(m.total, percent, host_keep_free) as i128 - m.used() as i128;
     for cg in &m.cgroups {
-        let h = target_bytes(cg.limit, percent, cg_keep_free) as i128 - cg.usage as i128;
+        // 取り返せるファイルの頁は使用に数えない (T43.0)
+        let h = target_bytes(cg.limit, percent, cg_keep_free) as i128 - cg.unreclaimable as i128;
         headroom = headroom.min(h);
     }
     apply(owned, headroom)
@@ -255,6 +271,7 @@ mod tests {
         m.cgroups.push(CgroupMem {
             limit: 2 * GIB,
             usage: GIB,
+            unreclaimable: GIB,
             pressure: None,
         });
         // ホストは余裕でも cgroup 2 GiB の 90% − 1 GiB = 0.8 GiB しか伸びない
@@ -264,6 +281,28 @@ mod tests {
         let b = mem_budget(0, &m, 100, 0, 256 * (1 << 20));
         assert_eq!(b, 2 * GIB - 256 * (1 << 20) - GIB);
         assert_eq!(m.cgroup_limit(), Some(2 * GIB));
+    }
+
+    /// 取り返せるページキャッシュは予算を潰さない (T43.0)。0.42.0 の tokyo の形: 上限 256 MiB・
+    /// 床 25.6 MiB で、表示の使用量 (usage − inactive_file) 217 MiB のうち RSS 32 MiB のほかは活性な
+    /// ファイルの頁。以前の式では予算が 13.2 MiB まで潰れた。
+    #[test]
+    fn reclaimable_page_cache_does_not_crush_the_budget() {
+        const MIB: u64 = 1 << 20;
+        let mut m = snap(64 * GIB, 40 * GIB);
+        m.cgroups.push(CgroupMem {
+            limit: 256 * MIB,
+            usage: 217 * MIB,
+            unreclaimable: 32 * MIB,
+            pressure: None,
+        });
+        let keep = 25 * MIB;
+        assert_eq!(mem_budget(0, &m, 100, 0, keep), (256 - 25 - 32) * MIB);
+        assert_eq!(m.cgroup_usage(), Some(217 * MIB));
+        assert_eq!(m.cgroup_unreclaimable(), Some(32 * MIB));
+        // 取り返せない分が増えれば (メモリのキャッシュのエントリ・保存中の本文)、今まで通り縮む
+        m.cgroups[0].unreclaimable = 220 * MIB;
+        assert_eq!(mem_budget(0, &m, 100, 0, keep), 11 * MIB);
     }
 
     #[test]
@@ -282,6 +321,7 @@ mod tests {
         c.cgroups.push(CgroupMem {
             limit: GIB,
             usage: 0,
+            unreclaimable: 0,
             pressure: Some(MemPressure {
                 some_avg10: 0.0,
                 full_avg10: 9.0,
@@ -298,6 +338,7 @@ mod tests {
         h.cgroups.push(CgroupMem {
             limit: GIB,
             usage: 0,
+            unreclaimable: 0,
             pressure: Some(MemPressure {
                 some_avg10: 0.0,
                 full_avg10: 0.0,

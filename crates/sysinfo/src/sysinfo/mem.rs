@@ -21,10 +21,13 @@ pub struct MemInfo {
 ///
 /// `usage` は Docker / Pterodactyl (Wings) がパネルに表示するのと同じ
 /// 「usage − inactive_file」で、回収可能な非アクティブなページキャッシュを除いた値。
+/// `unreclaimable` はそこから活性なファイルの頁も除いた「usage − (active_file + inactive_file)」で、
+/// カーネルが OOM の前に取り返せない分 (T43.0。予算はこちらで決める)。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CgroupMem {
     pub limit: u64,
     pub usage: u64,
+    pub unreclaimable: u64,
     /// cgroup v2 の `memory.pressure` (あれば)。
     pub pressure: Option<MemPressure>,
 }
@@ -142,15 +145,25 @@ struct CgroupFiles {
     limit: &'static str,
     usage: &'static str,
     stat: &'static str,
-    inactive_key: &'static str,
+    /// `memory.stat` の鍵 (非活性・活性なファイルの頁)。
+    /// v1 は階層の合計の `total_*` を読む (`memory.usage_in_bytes` が子を含むので)
+    keys: StatKeys,
     pressure: Option<&'static str>,
+}
+
+struct StatKeys {
+    inactive_file: &'static str,
+    active_file: &'static str,
 }
 
 const V2: CgroupFiles = CgroupFiles {
     limit: "memory.max",
     usage: "memory.current",
     stat: "memory.stat",
-    inactive_key: "inactive_file",
+    keys: StatKeys {
+        inactive_file: "inactive_file",
+        active_file: "active_file",
+    },
     pressure: Some("memory.pressure"),
 };
 
@@ -158,9 +171,52 @@ const V1: CgroupFiles = CgroupFiles {
     limit: "memory.limit_in_bytes",
     usage: "memory.usage_in_bytes",
     stat: "memory.stat",
-    inactive_key: "total_inactive_file",
+    keys: StatKeys {
+        inactive_file: "total_inactive_file",
+        active_file: "total_active_file",
+    },
     pressure: None,
 };
+
+/// `memory.stat` から読んだファイルの頁 (バイト。T43.0)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct FilePages {
+    inactive: u64,
+    active: u64,
+}
+
+impl FilePages {
+    /// カーネルが OOM の前に取り返せる分: 活性・非活性のファイルの頁の和。
+    ///
+    /// 活性な頁も、cgroup が上限に当たればカーネルが非活性へ落としてから取り返す (回収は OOM の前に
+    /// 優先度を 0 まで下げて両方の並びをなめる)。汚れた頁と書き戻し中の頁も引かない: 書き終えれば取り返せ、
+    /// v1 の回収はその書き戻しを待ち、v2 は cgroup ごとに汚れた頁を絞る。引くと、ディスクのキャッシュに
+    /// 大きな本文を書くたびに取り返せない量が書いた分だけ跳ね、変動幅 (60 秒の窓の最大の差 × 2) が
+    /// メモリのキャッシュの予算を潰す (手元で 150 MiB の書き込みが 300 MiB の余白になった)。
+    /// 共有メモリ (`shmem`) は anon の並びに入るのでここには入らない。
+    fn reclaimable(&self) -> u64 {
+        self.active.saturating_add(self.inactive)
+    }
+}
+
+/// `memory.stat` を 1 回なめて、ファイルの頁の 2 つを取る (無い鍵は 0)。
+fn parse_file_pages(text: &str, keys: &StatKeys) -> FilePages {
+    let mut f = FilePages::default();
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(' ') else {
+            continue;
+        };
+        let slot = if k == keys.inactive_file {
+            &mut f.inactive
+        } else if k == keys.active_file {
+            &mut f.active
+        } else {
+            continue;
+        };
+        *slot = v.trim().parse().unwrap_or(0);
+    }
+    f
+}
 
 /// v1 は無制限だと巨大な値 (2^63 付近) を返すので、それ未満だけを制限とみなす。
 const UNLIMITED: u64 = 1 << 62;
@@ -187,14 +243,17 @@ fn walk_limits(root: &Path, cg_path: &str, files: &CgroupFiles, out: &mut Vec<Cg
     super::cgroup::walk_up(&dir, root, |dir| {
         if let Some(limit) = read_number(&dir.join(files.limit)).filter(|&l| l < UNLIMITED) {
             let usage = read_number(&dir.join(files.usage)).unwrap_or(0);
-            let inactive = read_stat(&dir.join(files.stat), files.inactive_key).unwrap_or(0);
+            let pages = read_small(&dir.join(files.stat))
+                .map(|t| parse_file_pages(&t, &files.keys))
+                .unwrap_or_default();
             let pressure = files
                 .pressure
                 .and_then(|f| read_small(&dir.join(f)))
                 .and_then(|t| parse_pressure(&t));
             out.push(CgroupMem {
                 limit,
-                usage: usage.saturating_sub(inactive),
+                usage: usage.saturating_sub(pages.inactive),
+                unreclaimable: usage.saturating_sub(pages.reclaimable()),
                 pressure,
             });
         }
@@ -204,10 +263,6 @@ fn walk_limits(root: &Path, cg_path: &str, files: &CgroupFiles, out: &mut Vec<Cg
 
 fn read_number(path: &Path) -> Option<u64> {
     read_small(path)?.trim().parse().ok()
-}
-
-fn read_stat(path: &Path, key: &str) -> Option<u64> {
-    super::cgroup::stat_field(&read_small(path)?, key)
 }
 
 #[cfg(test)]
@@ -258,7 +313,7 @@ mod tests {
         fs::write(parent.join("memory.current"), "536870912\n").unwrap();
         fs::write(
             parent.join("memory.stat"),
-            "anon 100\nfile 300000000\ninactive_file_x 5\ninactive_file 268435456\n",
+            "anon 100\nfile 300000000\ninactive_file_x 5\ninactive_file 268435456\nactive_file 134217728\nfile_dirty 1048576\nfile_writeback 4096\n",
         )
         .unwrap();
         fs::write(
@@ -271,6 +326,11 @@ mod tests {
         assert_eq!(limits.len(), 1);
         assert_eq!(limits[0].limit, 1 << 30);
         assert_eq!(limits[0].usage, 536_870_912 - 268_435_456);
+        // 取り返せない分は活性なファイルの頁も引く。汚れた頁 (`file_dirty`) は戻さない (T43.0)
+        assert_eq!(
+            limits[0].unreclaimable,
+            536_870_912 - (268_435_456 + 134_217_728)
+        );
         assert_eq!(limits[0].pressure.unwrap().some_avg10, 1.0);
 
         // v1 の無制限値は無視される
@@ -278,7 +338,39 @@ mod tests {
         fs::create_dir_all(&v1).unwrap();
         fs::write(v1.join("memory.limit_in_bytes"), "9223372036854771712\n").unwrap();
         assert!(cgroup_limits_from("3:cpu,memory:/app\n", &root).is_empty());
+        // v1 は階層の合計の `total_*` を読む (この機械の `memory.stat` の形。数値は架空。T43.0)
+        fs::write(v1.join("memory.limit_in_bytes"), "268435456\n").unwrap();
+        fs::write(v1.join("memory.usage_in_bytes"), "239075328\n").unwrap();
+        fs::write(
+            v1.join("memory.stat"),
+            "cache 0\ndirty 0\ninactive_file 0\nactive_file 0\ntotal_cache 205520896\n\
+             total_dirty 2097152\ntotal_writeback 0\ntotal_inactive_file 52428800\n\
+             total_active_file 153092096\n",
+        )
+        .unwrap();
+        let got = cgroup_limits_from("3:cpu,memory:/app\n", &root);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].usage, 239_075_328 - 52_428_800);
+        assert_eq!(
+            got[0].unreclaimable,
+            239_075_328 - (52_428_800 + 153_092_096)
+        );
+        assert!(got[0].pressure.is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 取り返せる分は活性と非活性の和で、似た名前の鍵 (`inactive_file_x`・v1 の自分の階層だけの
+    /// `active_file`) は拾わず、鍵が無ければ 0 (T43.0)。
+    #[test]
+    fn reclaimable_file_pages_are_both_lists() {
+        let v2 = parse_file_pages(
+            "active_file 10\ninactive_file_x 5\ninactive_file 20\nfile_dirty 30\n",
+            &V2.keys,
+        );
+        assert_eq!(v2.reclaimable(), 30);
+        let v1 = parse_file_pages("active_file 7\ntotal_active_file 10\n", &V1.keys);
+        assert_eq!(v1.reclaimable(), 10);
+        assert_eq!(parse_file_pages("", &V1.keys), FilePages::default());
     }
 
     #[cfg(target_os = "linux")]

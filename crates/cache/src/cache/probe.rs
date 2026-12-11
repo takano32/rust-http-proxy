@@ -105,7 +105,10 @@ fn mem_budget_for(m: &MemSnapshot, owned: u64, percent: u8, margins: &mut Margin
     let cg = m.cgroups.iter().min_by_key(|c| c.limit).copied();
     margins.host.observe(m.used().saturating_sub(owned));
     if let Some(cg) = cg {
-        margins.cgroup.observe(cg.usage.saturating_sub(owned));
+        // 取り返せるファイルの頁は使用に数えない (T43.0。予算の式と同じ量を見る)
+        margins
+            .cgroup
+            .observe(cg.unreclaimable.saturating_sub(owned));
     }
     // ホストの PSI はホスト側のマージンにだけ、cgroup の PSI は cgroup 側にだけ効かせる
     if m.host_pressure() {
@@ -133,7 +136,7 @@ fn mem_budget_for(m: &MemSnapshot, owned: u64, percent: u8, margins: &mut Margin
     let detail = match cg {
         Some(cg) => (
             "container memory",
-            cg.usage as f64 * 100.0 / cg.limit.max(1) as f64,
+            cg.unreclaimable as f64 * 100.0 / cg.limit.max(1) as f64,
         ),
         None => ("system memory", m.used_percent()),
     };
@@ -621,6 +624,7 @@ mod tests {
         sysinfo::CgroupMem {
             limit,
             usage,
+            unreclaimable: usage,
             pressure,
         }
     }
@@ -682,6 +686,28 @@ mod tests {
         assert_eq!(b.cap, budget::mem_budget(0, &m, 100, b.keep_free, cg_floor));
         assert_eq!(mg.host.backoff(), 0);
         assert_eq!(mg.cgroup.backoff(), 0);
+    }
+
+    /// cgroup の使用量は取り返せない分で見る: ページキャッシュがどれだけ溜まっても予算・使用率・
+    /// 変動幅はそれに引きずられない (T43.0)。
+    #[test]
+    fn a_cgroup_is_measured_without_its_reclaimable_page_cache() {
+        let limit = 256 * MIB;
+        let mut cached = mem(64 * GIB, 40 * GIB);
+        let mut cg = cgroup(limit, 217 * MIB, None);
+        cg.unreclaimable = 32 * MIB;
+        cached.cgroups.push(cg);
+        let mut lean = mem(64 * GIB, 40 * GIB);
+        lean.cgroups.push(cgroup(limit, 32 * MIB, None));
+        let (mut a, mut b) = (margins(), margins());
+        let with_cache = mem_budget_for(&cached, 0, 100, &mut a);
+        let without = mem_budget_for(&lean, 0, 100, &mut b);
+        assert_eq!(with_cache, without);
+        assert_eq!(
+            with_cache.cap,
+            limit - floor_for(limit, MEM_FLOOR) - 32 * MIB
+        );
+        assert_eq!(with_cache.detail, ("container memory", 12.5));
     }
 
     /// cgroup に PSI が無ければホストの PSI を見るが、あれば cgroup の PSI だけを見る (T34.81)。

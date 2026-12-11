@@ -82,6 +82,7 @@ impl Cache {
                 mem_active_file_bytes: m.map(|m| m.active_file),
                 cgroup_usage_bytes: m.and_then(|m| m.cgroup_usage()),
                 cgroup_limit_bytes: m.and_then(|m| m.cgroup_limit()),
+                cgroup_unreclaimable_bytes: m.and_then(|m| m.cgroup_unreclaimable()),
             };
             self.budget_evictions.fetch_add(1, Ordering::Relaxed);
             *self.last_budget_eviction.locked() = Some(rec);
@@ -90,7 +91,7 @@ impl Cache {
                 |v: Option<u64>| v.map_or_else(|| "?".to_string(), |x| format!("{:.1}", mib(x)));
             log_info!(
                 None,
-                "memory cache evicted {} entries for the budget: {:.1} -> {:.1} MiB (limit {:.1} MiB; keep free {:.1} / cgroup {:.1} MiB, available {} MiB, active file {} MiB, cgroup usage {} of {} MiB)",
+                "memory cache evicted {} entries for the budget: {:.1} -> {:.1} MiB (limit {:.1} MiB; keep free {:.1} / cgroup {:.1} MiB, available {} MiB, active file {} MiB, cgroup usage {} of {} MiB, unreclaimable {} MiB)",
                 mem,
                 mib(rec.bytes_before),
                 mib(rec.bytes_after),
@@ -101,6 +102,7 @@ impl Cache {
                 mib_opt(rec.mem_active_file_bytes),
                 mib_opt(rec.cgroup_usage_bytes),
                 mib_opt(rec.cgroup_limit_bytes),
+                mib_opt(rec.cgroup_unreclaimable_bytes),
             );
         }
         mem + disk

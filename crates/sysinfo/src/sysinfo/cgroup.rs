@@ -242,7 +242,7 @@ pub(crate) fn parse_cpu_max(text: &str) -> Option<f64> {
     (period > 0.0 && quota > 0.0).then(|| quota / period)
 }
 
-/// `"名前 値"` が 1 行ずつ並ぶ形式 (`cpu.stat` / `memory.stat`) から 1 つ取る (`mem` の `memory.stat` もこれで読む)。
+/// `"名前 値"` が 1 行ずつ並ぶ形式 (`cpu.stat` / `memory.stat`) から 1 つ取る (`mem` の `memory.stat` は 4 つを 1 回でなめるので別に読む。T43.0)。
 pub(super) fn stat_field(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
