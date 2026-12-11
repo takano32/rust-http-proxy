@@ -7,7 +7,7 @@
 //! - 書くのは **history スレッドだけ** ([`tick`] は 5 秒に 1 回、原子の読み 1 回で戻る)。
 //!   利用者の要求の経路には 1 命令も足していない (費用 0)。
 //! - **UTC の日付が変わった標本**で、**終わった日の名前** (`<YYYY-MM-DD>.json`) の
-//!   1 ファイルを書く (1 日 1 ファイル、上限は [`DAILY_MAX_FILE`] = 6 MiB)。
+//!   1 ファイルを書く (1 日 1 ファイル、上限は [`DAILY_MAX_FILE`] = 8 MiB。T43.1)。
 //! - 31 個目を書いたら最古を消す ([`DEFAULT_DAYS`] = 30、`PROXY_SNAPSHOT_DAYS`。**0 で止める**)。
 //! - 起動時に**いちばん新しいファイルの日付**を覚え ([`Writer::new`])、同じ日を 2 度書かない
 //!   (T14.20 の日次の要約と同じ作法)。
@@ -67,10 +67,10 @@ pub use store::{Saved, SavedMoment};
 pub use writer::Writer;
 
 /// `/snapshot` (要求で組む 1 枚) の上限 (`endpoints::recent::MAX_SNAPSHOT` と同じ値)。`/snapshots` の
-/// `max_bytes` に出す。**T39.8 からディスクに書く 1 枚 ([`DAILY_MAX_FILE`]) と同じ 6 MiB** (前は 4 MiB)。
+/// `max_bytes` に出す。**T39.8 からディスクに書く 1 枚 ([`DAILY_MAX_FILE`]) と同じ** (T39.8 で 4 → 6 MiB、T43.1 で 8 MiB)。
 pub const MAX_FILE: u64 = DAILY_MAX_FILE;
 
-/// **ディスクに書く 1 枚** (日次・起動・停止) の上限 (6 MiB。T29.16 で日次、T38.7 で起動と停止も)。
+/// **ディスクに書く 1 枚** (日次・起動・停止) の上限 (8 MiB。T29.16 で日次、T38.7 で起動と停止も 6 MiB、T43.1 で 8 MiB)。
 ///
 /// 名前は日次だけだった頃のまま (`/snapshots` の `daily_max_bytes` も)。0.36.34 の停止の 1 枚は 4 MiB の
 /// 94% で `dns`・`hosts`・`profile` の部が切れていた (部ごとの 256 KiB のため)。この 3 つも全部入れると
@@ -80,7 +80,14 @@ pub const MAX_FILE: u64 = DAILY_MAX_FILE;
 /// 増え、`recent` 896,914 B は T28.46 の 2,000 行)。4 MiB を越えると `recent` を 256 KiB (約 580 行) に戻し、
 /// T28.18 の問題 (締めの「前」の接続のエラーの行が「判定できず」) に黙って戻るので、日次だけ上限を上げて
 /// 余白を作る (3.7 MB は 6 MiB の 59%)。`/snapshot` (要求で組む 1 枚) も T39.8 でこの上限にそろえた ([`MAX_FILE`])
-pub const DAILY_MAX_FILE: u64 = 6 * 1024 * 1024;
+///
+/// **T43.1 で 6 → 8 MiB にした**: 0.42.0 のいつもの `/snapshot` (2026-12-11) は 6,024,162 B (6 MiB の 95.8%)、
+/// 0.41.2 の停止の 1 枚 (2026-12-09) は 5,953,672 B (94.6%)。部はどれも行の数に上限があり (`dns` は表の 4,096 名前で
+/// 1.5 MB、`history` は 3 つの環で 1.9 MB、`recent` 2,000 件、`hosts` 1,000 件、`profile` 720 標本)、tokyo の
+/// 11-19〜12-11 のスナップショットで部ごとの最大を足しても 6.07 MB で、それ以上は育たない。ただ 6.07 MB は 6 MiB の
+/// 96.6% で残りは 22 万 B ほどしかなく、欄を 1 つ足すか行の中身が長くなると `profile` から切れ始める。8 MiB なら 72%。
+/// 組む中身は上限で変わらないので、組む時間とメモリと、ディスクに置く実際の大きさは変わらない
+pub const DAILY_MAX_FILE: u64 = 8 * 1024 * 1024;
 
 /// **日次の 1 枚だけ**の `recent` の部の上限 (1 MiB。T28.46、利用者の決定 10)。
 ///
@@ -91,7 +98,7 @@ pub const DAILY_MAX_FILE: u64 = 6 * 1024 * 1024;
 pub const DAILY_RECENT_MAX: usize = 1024 * 1024;
 /// 残す日数の既定 (`PROXY_SNAPSHOT_DAYS`)。
 pub const DEFAULT_DAYS: usize = 30;
-/// 残す日数の上限 (書き間違いで `$HOME` を埋めないための歯止め。6 MiB × 365 = 2.1 GiB)。
+/// 残す日数の上限 (書き間違いで `$HOME` を埋めないための歯止め。8 MiB × 365 = 2.9 GiB)。
 pub const MAX_KEPT_DAYS: usize = 365;
 /// 置き場所 (`$HOME/.rust-http-proxy/snapshots/`)。状態ファイル (`$HOME/.rust-http-proxy.rrd`) と
 /// 違ってディレクトリなので、名前を分けてある。
@@ -198,7 +205,7 @@ pub fn tick(cache: &Cache, s: &Sample) {
     let t = s.t.saturating_add(SHIFT.load(Ordering::Relaxed));
     writer().locked().add(
         t,
-        // 日次だけ `recent` を 1 MiB まで持ち (T28.46)、全体は 6 MiB まで (T29.16)
+        // 日次だけ `recent` を 1 MiB まで持ち (T28.46)、全体は 8 MiB まで (T29.16・T43.1)
         || build(Some(DAILY_RECENT_MAX), DAILY_MAX_FILE),
         |dir| {
             // T12.5 のディスクのマージン (プローブが決めた「空けておく量」)。

@@ -980,6 +980,18 @@ class SnapshotSize(unittest.TestCase):
         self.assertFalse(warn, text)
         self.assertIn("上限 6,291,456 B の **67.", text)
 
+    def test_the_eight_mib_limit_of_t43_1_takes_the_tokyo_size_without_warning(self):
+        # T43.1 で上限が 8 MiB になった。0.42.0 の `/snapshot` (2026-12-11) の 6,024,162 B は 6 MiB では
+        # 95.8% で警告していたが、その 1 枚の `limit_bytes` で割るので 8 MiB の 1 枚は 71.8% で警告しない
+        # (作り物は試験の 1 枚の部が 2 万 B ほど足されて 72.1%)
+        with written(b=self.snap(6_024_162, limit=6 * 1024 * 1024)) as paths:
+            text, warn = ss.size_report(paths["b"], ss.load(paths["b"]))
+        self.assertTrue(warn, text)
+        with written(b=self.snap(6_024_162, limit=8 * 1024 * 1024)) as paths:
+            text, warn = ss.size_report(paths["b"], ss.load(paths["b"]))
+        self.assertFalse(warn, text)
+        self.assertIn("上限 8,388,608 B の **72.", text)
+
 
 class HitRatio(unittest.TestCase):
     """T29.19: キャッシュの命中率に母数 (n=) を添え、1 日あたり 100 本未満なら率は「—」。"""

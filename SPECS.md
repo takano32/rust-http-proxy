@@ -286,7 +286,7 @@ CPU と統計の鍵の時間を食う。そこで**大きい応答を組む口�
 
 | 口 | 重いと見なす条件 |
 |---|---|
-| `/snapshot` | いつも (17 部・最大 6 MiB を組む。T39.8) |
+| `/snapshot` | いつも (17 部・最大 8 MiB を組む。T39.8・T43.1) |
 | `/profile` | `?summary=1` **以外**はいつも (段階・スレッドの CPU と状態・ロックの取り合いの窓。要約は標本を 1 本も組まないので軽い口。T15.0) |
 | `/explain` | いつも (ほかの口を横断して 1 枚に組む。S19) |
 | `/hosts` | `limit` が **200 より大きい**とき (`/hosts?limit=1000` など) |
@@ -604,7 +604,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 - **組み立ては同じプロセス内の関数呼び出し** (自分へ HTTP で繋ぎ直さないので、接続を 17 本増やさず、
   上限に当たっている最中でも取れる)
 - **組み方と上限は、ディスクに書く起動と停止の 1 枚と同じ** (T39.8): `recent` (2,000 件)・`dns`・`hosts`・`profile` を
-  部ごとの 256 KiB で切らずに入れ、全体の上限は **6 MiB** (`limit_bytes`)。越えるときは下の「日次・起動・停止の
+  部ごとの 256 KiB で切らずに入れ、全体の上限は **8 MiB** (`limit_bytes`。T43.1)。越えるときは下の「日次・起動・停止の
   スナップショット」と同じく、全部入れた部を切った形へ戻してから `recent` → `log` → `history.5` の順に
   `null` へ落として `dropped` に名前を出す。保存して読むのは `scripts/collect-deployed.sh`
 - 重い口なので同時に 1 本だけ組む (S4 の「重い口」)
@@ -614,7 +614,8 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 - `/snapshots` は `$HOME/.rust-http-proxy/snapshots/` に残してある日付と大きさ (`files[]` の `date` / `bytes` /
   `t` (書いた時刻)、**古い順**) と、置き場所 (`dir`)・残す日数 (`days`)・上限
   (`max_bytes` は `/snapshot` の上限、**ディスクに書く 1 枚 (日次・起動・停止) の上限は末尾の `daily_max_bytes`**。
-  どちらも 6 MiB (T29.16 で日次、T38.7 で起動と停止、T39.8 で `/snapshot` も。鍵の名前は日次だけだった頃のまま))
+  どちらも 8 MiB (T29.16 で日次、T38.7 で起動と停止、T39.8 で `/snapshot` も 6 MiB にそろえ、T43.1 で 3 つとも 8 MiB。
+  鍵の名前は日次だけだった頃のまま))
   を返す (T14.34。既定 30 日ぶん)。`/snapshots/<YYYY-MM-DD>` はその日のファイルを
   **そのまま** (`/snapshot` の応答そのもの) 返すので、`scripts/snapshot-diff.py` や
   `scripts/status-diff.py`、1 週間ぶんを 1 枚にする `scripts/weekly-report.py` に
@@ -626,11 +627,14 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
   `/events` に 1 件 (`state_file`) 残す
 - **ディスクに書く 1 枚 (日次・起動・停止) は、部を部ごとの 256 KiB で切らずに入れる** (T38.7)。
   `dns`・`hosts`・`profile` は全体の上限まで全部入れ、`recent` は日次の 1 枚が 1 MiB まで (T28.46。環の 2,000 件が入る)、
-  起動と停止の 1 枚は 2,000 件全部 (T28.20・T38.7)。全体の上限は 3 つとも 6 MiB (T29.16・T38.7。スナップショットの
+  起動と停止の 1 枚は 2,000 件全部 (T28.20・T38.7)。全体の上限は 3 つとも 8 MiB (T29.16・T38.7・T43.1。スナップショットの
   `limit_bytes` に効いた上限が出る)。いつもの `/snapshot` も起動と停止の 1 枚と同じ組み方 (T39.8)。`/dns`・`/hosts`・`/profile`・`/recent` の口は部ごとの 256 KiB で切る
 - **ディスクに書く 1 枚が全体の上限を越えるときは、全部入れた部を `profile` → `hosts` → `dns` → `recent` の順に 1 つずつ
   いつもの 256 KiB で切った形に戻し**、収まったらそこで止める。4 つとも戻しても越えるときに、いつもの順
   (`recent` → `log` → `history.5`) に `null` へ落とす (全部入れたせいで部ごと `null` にはしない。T38.7)
+- 部はどれも行の数に上限がある (`dns` は名前解決の表の 4,096 名前、`history` は 3 つの環、`recent` 2,000 件、`hosts` 1,000 件、
+  `profile` 720 標本) ので、1 枚の大きさにも天井がある。上限 8 MiB は、tokyo でこの天井 (部ごとの最大を足して 6.07 MB) に
+  28% の余白を置いた値 (T43.1)。欄を足して天井が上がるときは、この余白を見る
 - `collect-deployed.sh --from-server` は取り寄せた 1 枚ごとに大きさ・上限に対する割合・部の `truncated` を並べ、
   **90% 以上なら警告**する (`scripts/snapshot-summary.py --size-check FILE…` と同じ 1 行。要約の頭にも同じ行が出る)
 - **起動と停止の 1 枚** (T28.20) は同じ置き場所の `<YYYY-MM-DDTHHMMSSZ>-shutdown.json` (**停止シグナルで状態ファイルを書く前**) と
@@ -646,7 +650,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
   `PROXY_SNAPSHOT_DAYS` 枚まで (再起動を繰り返しても置き場所を埋めない)
 - **停止の 1 枚の隣の `/profile?res=60`** (T40.0): 停止の後始末で、状態ファイルを書いた後に `/profile?res=60` の
   全部の標本を、停止の 1 枚と同じ時刻の `<YYYY-MM-DDTHHMMSSZ>-shutdown-profile.json` に書く。中身は `/profile?res=60` の
-  応答の形のままで (S22)、部の 256 KiB ではなく全体の上限 6 MiB で切るので、1,440 標本が入れば `offset=` で繋いだ 1 枚と
+  応答の形のままで (S22)、部の 256 KiB ではなく全体の上限 8 MiB で切るので、1,440 標本が入れば `offset=` で繋いだ 1 枚と
   同じ標本が並び、`count` = `shown`・`truncated` は偽・`n` は 1,440・`next_offset` は `null`。入らなければ新しい方を残して
   `truncated` が立つ。`/snapshots` の `moments[]` に種類 `shutdown-profile` で並び、`/snapshots/<name>` で**そのまま**返る。
   残す決まりは起動と停止の 1 枚と同じ (種類ごとに `PROXY_SNAPSHOT_DAYS` 日・枚)。ディスクの予算・書かない設定も同じで、

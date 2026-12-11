@@ -112,7 +112,7 @@ pub(super) fn profile_within(
     (200, "application/json", out)
 }
 
-/// 停止の 1 枚の隣に書く `/profile?res=60` の全部 (T40.0)。`limit` は全体の上限 (6 MiB)。
+/// 停止の 1 枚の隣に書く `/profile?res=60` の全部 (T40.0)。`limit` は全体の上限 (8 MiB。T43.1)。
 ///
 /// 中身は `/profile?res=60` の応答の形そのもので、`n` はその解像度の全部 (1,440)・`offset` は 0。
 /// 上限に入れば `offset=` で繋いだ 1,440 標本と同じ標本が並び (`truncated` は偽、`next_offset` は `null`)、

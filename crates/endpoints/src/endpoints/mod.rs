@@ -92,7 +92,7 @@ pub struct SnapshotSource {
 /// と同じ判断で、**向きは上から預ける**)。
 pub fn register_snapshot(src: SnapshotSource) {
     let src = std::sync::Arc::new(src);
-    // 引数は「`recent` の部の上限」(起動と停止の 1 枚は 6 MiB = 全部 (T28.20・T38.7)、
+    // 引数は「`recent` の部の上限」(起動と停止の 1 枚は 8 MiB = 全部 (T28.20・T38.7・T43.1)、
     // 日次は 1 MiB (T28.46)) と全体の上限。`dns`・`hosts`・`profile` も部の上限で切らない (T38.7)
     let snap = std::sync::Arc::clone(&src);
     crate::snapshots::set_builder(Box::new(move |recent_max, limit| {

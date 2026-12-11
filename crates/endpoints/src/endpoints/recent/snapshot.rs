@@ -84,7 +84,7 @@ pub(in crate::endpoints) fn snapshot_file(date: &str) -> (u16, &'static str, Str
     }
 }
 
-/// `/snapshot` の上限 (6 MiB = ディスクに書く 1 枚と同じ `snapshots::DAILY_MAX_FILE`。T39.8)。
+/// `/snapshot` の上限 (8 MiB = ディスクに書く 1 枚と同じ `snapshots::DAILY_MAX_FILE`。T39.8・T43.1)。
 /// 個票 1 本 1 本の上限 ([`MAX_BODY`]) とは別枠。
 ///
 /// デプロイ先から 1 日 1 回取って保存する大きさなので、回線を占めない・エディタで
@@ -153,7 +153,7 @@ pub(in crate::endpoints) fn disk_snapshot(
 /// `snapshots::DAILY_RECENT_MAX` = 1 MiB。T28.46)。`whole` なら `dns`・`hosts`・`profile` も部の上限を外す
 /// (T38.7)。`false` は試験だけが使う (T39.8 より前のいつもの `/snapshot` の形)。
 ///
-/// `limit` は全体の上限 (どれも `snapshots::DAILY_MAX_FILE` = 6 MiB。T29.16・T38.7・T39.8)。`limit_bytes` に出る。
+/// `limit` は全体の上限 (どれも `snapshots::DAILY_MAX_FILE` = 8 MiB。T29.16・T38.7・T39.8・T43.1)。`limit_bytes` に出る。
 /// 合計が上限を越えるときは**切った形に戻してから**いつもの順に落とす (全部入れたせいで部ごと `null` にはしない)。
 fn build_snapshot(
     ep: &Endpoint<'_>,
@@ -535,13 +535,13 @@ mod tests {
         assert_eq!(part[1], ("recent", "cut".to_string()));
     }
 
-    /// **T29.16**: 日次の 1 枚だけ上限は 6 MiB。0.28.48 の日次 `2026-10-26` の大きさ (全体 3,692,328 B、
+    /// **T29.16**: 日次の 1 枚だけ上限は 6 MiB (T43.1 から 8 MiB)。0.28.48 の日次 `2026-10-26` の大きさ (全体 3,692,328 B、
     /// `history` 1,550,971 B・`recent` 896,914 B) に `history` が 60 万 B 増えて 4 MiB を越えても、日次なら
     /// `recent` の 2,000 行を切らずに持つ (4 MiB の上限では 256 KiB の `recent` に黙って戻っていた)。
     #[test]
     fn the_daily_snapshot_has_room_above_four_mib() {
         let daily = crate::snapshots::DAILY_MAX_FILE as usize;
-        assert_eq!(daily, 6 * 1024 * 1024);
+        assert!(daily >= 6 * 1024 * 1024, "{} B", daily);
         let parts = || {
             vec![
                 ("history.60", "h".repeat(1_550_971 + 600_000)),
@@ -641,29 +641,29 @@ mod tests {
     ];
 
     /// **T38.7 の受け入れ基準**: 止めるときの 1 枚 (ディスクに書く 1 枚) は `recent`・`dns`・`hosts`・`profile` の
-    /// 4 つの部を `truncated` にせず全部入れ、全体の上限は 6 MiB。**T39.8 からいつもの `/snapshot` も同じ**
+    /// 4 つの部を `truncated` にせず全部入れ、全体の上限は 6 MiB (T43.1 から 8 MiB)。**T39.8 からいつもの `/snapshot` も同じ**
     /// (前は 4 つとも 256 KiB で切っていた)。
     #[test]
     fn the_shutdown_snapshot_keeps_the_four_parts_whole() {
         let daily = crate::snapshots::DAILY_MAX_FILE as usize;
         let m = Metrics::new();
         fill_four_parts(&m);
-        let (usual, disk, cut) = with_ep(&m, |ep| {
-            (
-                snapshot(ep).2,
-                disk_snapshot(ep, Some(daily), daily).2,
-                cut_snapshot(ep),
-            )
+        // 組む時間 (止めるときの後始末の上限は 3 秒。T43.1 で上限を 8 MiB にしても組む中身は同じ)
+        let (usual, (disk, took), cut) = with_ep(&m, |ep| {
+            let t = Instant::now();
+            let disk = disk_snapshot(ep, Some(daily), daily).2;
+            (snapshot(ep).2, (disk, t.elapsed()), cut_snapshot(ep))
         });
         let sizes: Vec<String> = FOUR
             .iter()
             .map(|(name, next)| format!("{} {} B", name, section(&disk, name, next).len()))
             .collect();
         println!(
-            "T38.7 4 つの部を埋めた 1 枚: いつもの /snapshot {} B / 止めるときの 1 枚 {} B ({})",
+            "T38.7 4 つの部を埋めた 1 枚: いつもの /snapshot {} B / 止めるときの 1 枚 {} B ({}、組むのに {:?})",
             usual.len(),
             disk.len(),
-            sizes.join("、")
+            sizes.join("、"),
+            took
         );
         assert!(disk.contains(&format!("\"limit_bytes\":{}", daily)));
         assert!(disk.contains("\"dropped\":[]"), "{}", &disk[..300]);
@@ -722,10 +722,11 @@ mod tests {
             );
         }
 
-        // 作り物の部 (6 MiB を越える): 戻す順と、戻したぶんで収まれば何も落とさないこと
+        // 作り物の部 (8 MiB を越える。T43.1 の前は 6 MiB で `history.60` が 2,700,000 B): 戻す順と、
+        // 戻したぶんで収まれば何も落とさないこと
         let parts = || {
             vec![
-                ("history.60", "h".repeat(2_700_000)),
+                ("history.60", "h".repeat(4_700_000)),
                 ("dns", "d".repeat(1_500_000)),
                 ("recent", "r".repeat(1_000_000)),
                 ("hosts", "o".repeat(1_000_000)),
@@ -759,6 +760,45 @@ mod tests {
             ["recent"]
         );
         assert_eq!(part[4].1.len(), 1_000_000);
+    }
+
+    /// **T43.1 の受け入れ基準**: tokyo のスナップショット (2026-11-19〜12-11 の日次・起動・停止・いつもの
+    /// `/snapshot`、45 枚) の部ごとの最大を足した 1 枚 (6.07 MB) は、6 MiB では 96.6% で警告の線を越えるが、
+    /// 8 MiB なら 75% 以下で何も切らずに収まる。部はどれも行の数に上限がある (`dns` は表の 4,096 名前、
+    /// `history` は 3 つの環、`recent` 2,000 件、`hosts` 1,000 件、`profile` 720 標本) ので、これより育たない。
+    #[test]
+    fn the_snapshot_has_room_above_the_tokyo_parts() {
+        let daily = crate::snapshots::DAILY_MAX_FILE as usize;
+        assert_eq!(daily, 8 * 1024 * 1024);
+        // 部ごとの最大 (B)。`rest` は `status` の 3 通り・`errors`・`events`・`hosts_series` などの残り
+        let parts = || {
+            vec![
+                ("history.5", "a".repeat(522_194)),
+                ("history.60", "b".repeat(1_108_861)),
+                ("history.3600", "c".repeat(306_547)),
+                ("dns", "d".repeat(1_512_269)),
+                ("rest", "e".repeat(330_000)),
+                ("recent", "r".repeat(906_596)),
+                ("hosts", "o".repeat(455_362)),
+                ("profile", "p".repeat(748_605)),
+                ("log", "l".repeat(184_704)),
+            ]
+        };
+        let opened = ["recent", "dns", "hosts", "profile"];
+        let cut = |name: &str| format!("cut-{}", name);
+        let total = |part: &[(&'static str, String)]| {
+            overhead_of(part) + part.iter().map(|(_, v)| v.len()).sum::<usize>()
+        };
+        let mut eight = parts();
+        assert!(fit_whole_parts(&mut eight, daily, &opened, cut).is_empty());
+        assert!(drop_to_fit(&mut eight, daily).is_empty());
+        let size = total(&eight);
+        assert!(size * 100 <= daily * 75, "{} B", size);
+        // T43.1 の前の 6 MiB では、収まりはするが警告の線 (90%。`snapshot-summary.py --size-check`) を越え、
+        // 残りは 22 万 B ほど (欄を 1 つ足すか行の中身が長くなれば `profile` から切れ始める)
+        let six = 6 * 1024 * 1024;
+        assert!(size * 100 > six * 90, "{} B", size);
+        assert!(six - size < 250_000, "{} B", size);
     }
 
     /// 4 MiB を越えたら `/recent` → `/log` → `/history?res=5` の順に落とすこと (T14.4)。

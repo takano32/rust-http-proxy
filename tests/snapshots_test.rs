@@ -20,8 +20,8 @@ use common::{
 };
 use rust_http_proxy::snapshots;
 
-/// `/snapshot` の上限 (`endpoints::recent::MAX_SNAPSHOT`。T39.8 からディスクに書く 1 枚と同じ 6 MiB)。
-const MAX_SNAPSHOT: usize = 6 * 1024 * 1024;
+/// `/snapshot` の上限 (`endpoints::recent::MAX_SNAPSHOT`。T39.8 からディスクに書く 1 枚と同じ。T43.1 で 6 → 8 MiB)。
+const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
 
 fn home(tag: &str) -> PathBuf {
     scratch_dir(&format!("rhp-t1434-{}", tag))
@@ -212,10 +212,10 @@ fn test_integration_snapshots_lists_and_serves_saved_days() {
     assert!(list.contains("\"truncated\":false"), "{}", list);
     // `PROXY_SNAPSHOT_DAYS` がそのまま出る (設定の配線)
     assert!(list.contains("\"days\":7"), "{}", list);
-    // `/snapshot` の上限は T39.8 からディスクに書く 1 枚と同じ 6 MiB
-    assert!(list.contains("\"max_bytes\":6291456"), "{}", list);
-    // ディスクに書く 1 枚の上限 (T29.16・T38.7)
-    assert!(list.contains("\"daily_max_bytes\":6291456}"), "{}", list);
+    // `/snapshot` の上限は T39.8 からディスクに書く 1 枚と同じ 8 MiB (T43.1)
+    assert!(list.contains("\"max_bytes\":8388608"), "{}", list);
+    // ディスクに書く 1 枚の上限 (T29.16・T38.7・T43.1)
+    assert!(list.contains("\"daily_max_bytes\":8388608}"), "{}", list);
     assert!(list.contains(&snaps.display().to_string()), "{}", list);
     // 並びは**古い順**
     let first = list.find(days[0]).expect("最初の日が無い");

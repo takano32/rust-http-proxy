@@ -353,16 +353,16 @@ fn the_global_writer_records_and_reads_back() {
     assert!(
         fs::read_to_string(&start)
             .unwrap()
-            .contains("\"recent_max\":6291456")
+            .contains("\"recent_max\":8388608")
     );
-    // 停止の 1 枚も `recent` を全部 (6 MiB まで) 入れる方で組む
+    // 停止の 1 枚も `recent` を全部 (8 MiB まで。T43.1) 入れる方で組む
     let stop = take_shutdown(&cache).expect("停止の 1 枚");
     assert!(
         fs::read_to_string(&stop)
             .unwrap()
-            .contains("\"recent_max\":6291456")
+            .contains("\"recent_max\":8388608")
     );
-    // 停止の 1 枚の隣に `/profile?res=60` の全部 (T40.0): 名前の時刻は停止の 1 枚と同じで、上限は 6 MiB
+    // 停止の 1 枚の隣に `/profile?res=60` の全部 (T40.0): 名前の時刻は停止の 1 枚と同じで、上限は 8 MiB (T43.1)
     set_profile_builder(Box::new(|limit| {
         Some(format!("{{\"interval_secs\":60,\"limit\":{}}}", limit))
     }));
@@ -376,7 +376,7 @@ fn the_global_writer_records_and_reads_back() {
     assert!(
         fs::read_to_string(&prof)
             .unwrap()
-            .contains("\"limit\":6291456")
+            .contains("\"limit\":8388608")
     );
     // `/profile` の無い設定 (`--lite`) では組まないので書かない
     set_profile_builder(Box::new(|_| None));

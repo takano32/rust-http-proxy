@@ -128,7 +128,7 @@ impl Writer {
             return None;
         };
         let path = dir.join(format!("{}{}", moment_name(t, m), EXT));
-        // 上限は日次と同じ 6 MiB (T38.7)
+        // 上限は日次と同じ 8 MiB (T38.7・T43.1)
         if !self.put(&dir, &path, &body, DAILY_MAX_FILE, space) {
             return None;
         }
