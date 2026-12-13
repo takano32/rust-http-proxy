@@ -45,8 +45,19 @@ pub(crate) fn spawn_load<F>(
 where
     F: Fn(Instant, &Budget) -> (u64, u64) + Send + Sync + 'static,
 {
+    spawn_load_dyn(name, Arc::new(work), dur, cap)
+}
+
+type WorkFn = dyn Fn(Instant, &Budget) -> (u64, u64) + Send + Sync;
+
+/// [`spawn_load`] の非ジェネリック本体 (スレッド起動と回収の単相化を 1 本にまとめる)。
+fn spawn_load_dyn(
+    name: &'static str,
+    work: Arc<WorkFn>,
+    dur: Duration,
+    cap: u64,
+) -> (u64, u64, bool) {
     let deadline = Instant::now() + dur;
-    let work = Arc::new(work);
     let budget = Arc::new(Budget {
         used: AtomicU64::new(0),
         cap,

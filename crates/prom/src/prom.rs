@@ -84,7 +84,13 @@ fn escape(v: &str) -> String {
         .replace('\n', "\\n")
 }
 
+#[inline]
 fn line(out: &mut String, name: &str, labels: &str, value: impl std::fmt::Display) {
+    line_dyn(out, name, labels, &value);
+}
+
+/// 型の数だけ `writeln!` を単相化しないための本体 (`/metrics` は冷たい経路)。
+fn line_dyn(out: &mut String, name: &str, labels: &str, value: &dyn std::fmt::Display) {
     if labels.is_empty() {
         let _ = writeln!(out, "sorahost_{} {}", name, value);
     } else {

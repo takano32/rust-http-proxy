@@ -66,6 +66,19 @@ impl Writer {
         build: impl FnOnce() -> Option<String>,
         space: impl FnOnce(&Path) -> (Option<u64>, u64),
     ) -> Option<PathBuf> {
+        let mut build = Some(build);
+        let mut space = Some(space);
+        self.add_inner(t, &mut || build.take().and_then(|f| f()), &mut |dir| {
+            space.take().expect("space called once")(dir)
+        })
+    }
+
+    fn add_inner(
+        &mut self,
+        t: u64,
+        build: &mut dyn FnMut() -> Option<String>,
+        space: &mut dyn FnMut(&Path) -> (Option<u64>, u64),
+    ) -> Option<PathBuf> {
         let dir = self.dir.clone()?;
         // 起動して最初の標本はその日を覚えるだけ (この日が終わるまでは何も書かない)
         let finished = self.rollover.cross(t)?;
@@ -122,6 +135,20 @@ impl Writer {
         build: impl FnOnce() -> Option<String>,
         space: impl FnOnce(&Path) -> (Option<u64>, u64),
     ) -> Option<PathBuf> {
+        let mut build = Some(build);
+        let mut space = Some(space);
+        self.write_moment_inner(t, m, &mut || build.take().and_then(|f| f()), &mut |dir| {
+            space.take().expect("space called once")(dir)
+        })
+    }
+
+    fn write_moment_inner(
+        &mut self,
+        t: u64,
+        m: Moment,
+        build: &mut dyn FnMut() -> Option<String>,
+        space: &mut dyn FnMut(&Path) -> (Option<u64>, u64),
+    ) -> Option<PathBuf> {
         let dir = self.dir.clone()?;
         let Some(body) = build() else {
             log_debug!(None, "{} snapshot: no snapshot builder", m.name());
@@ -157,7 +184,7 @@ impl Writer {
         path: &Path,
         body: &str,
         limit: u64,
-        space: impl FnOnce(&Path) -> (Option<u64>, u64),
+        space: &mut dyn FnMut(&Path) -> (Option<u64>, u64),
     ) -> bool {
         let need = body.len() as u64;
         if need > limit {

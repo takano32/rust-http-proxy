@@ -107,7 +107,6 @@ dependencies = [
  "proxy-endpoints-core",
  "proxy-endpoints-explain",
  "proxy-http",
- "proxy-metrics",
  "proxy-net",
  "proxy-prom",
  "proxy-reload",
@@ -131,7 +130,6 @@ dependencies = [
  "proxy-cache",
  "proxy-endpoints-core",
  "proxy-http",
- "proxy-metrics",
  "proxy-net",
 ]
 

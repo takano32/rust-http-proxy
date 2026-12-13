@@ -35,6 +35,7 @@ impl Peer<'_> {
         reason: &str,
         warn: impl FnOnce(crate::log::Skipped),
     ) -> io::Result<Step> {
+        let mut warn = Some(warn);
         refuse(
             self.client,
             self.metrics,
@@ -42,7 +43,11 @@ impl Peer<'_> {
             why,
             status,
             reason,
-            warn,
+            &mut |more| {
+                if let Some(f) = warn.take() {
+                    f(more);
+                }
+            },
         )
     }
 }
@@ -219,7 +224,7 @@ fn end_of_first_line(
             metrics::BadRequestReason::RequestLine,
             414,
             "URI Too Long",
-            |more| {
+            &mut |more| {
                 log_warn!(
                     Some(conn_id),
                     "414 URI Too Long (request line over {} bytes){}",

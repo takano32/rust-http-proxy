@@ -144,6 +144,23 @@ pub fn serve(
     upstream: Arc<Upstream>,
     park: Option<Arc<idle::IdleWatch>>,
 ) {
+    // 本体は単相化せず 1 本にまとめる (起動時に 1 回しか呼ばれない冷たい経路)
+    serve_inner(
+        listener, &config_of, limiter, workers, metrics, cache, upstream, park,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_inner(
+    listener: TcpListener,
+    config_of: &dyn Fn() -> Arc<Config>,
+    limiter: Arc<Limiter>,
+    workers: Arc<workers::Workers>,
+    metrics: Arc<Metrics>,
+    cache: Arc<Cache>,
+    upstream: Arc<Upstream>,
+    park: Option<Arc<idle::IdleWatch>>,
+) {
     // 待ち受けポートは接続ごとに引かない (accept したソケットのローカルポートは待ち受けと同じ)
     let local_port = listener
         .local_addr()

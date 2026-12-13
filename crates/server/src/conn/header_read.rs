@@ -395,6 +395,7 @@ pub(super) fn reject(client: &TcpStream, status: u16, reason: &str) -> io::Resul
 ///
 /// **断る経路だけ**を通るので、通した要求には 1 命令も足さない。
 #[cold]
+#[inline(never)]
 pub(super) fn refuse(
     client: &TcpStream,
     metrics: &Metrics,
@@ -402,7 +403,7 @@ pub(super) fn refuse(
     why: metrics::BadRequestReason,
     status: u16,
     reason: &str,
-    warn: impl FnOnce(crate::log::Skipped),
+    warn: &mut dyn FnMut(crate::log::Skipped),
 ) -> io::Result<Step> {
     if let Some(more) = metrics.record_bad_request(why, peer_ip, status) {
         warn(more);

@@ -11,5 +11,4 @@ proxy-base = { path = "../base" }
 proxy-net = { path = "../net" }
 proxy-cache = { path = "../cache" }
 proxy-http = { path = "../http" }
-proxy-metrics = { path = "../metrics" }
 proxy-endpoints-core = { path = "../endpoints-core" }
