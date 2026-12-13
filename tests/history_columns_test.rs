@@ -118,11 +118,7 @@ fn test_integration_history_keys_carry_the_new_columns_and_their_kinds() {
         "T41.1 も末尾に足す"
     );
     // T44.8 で足した 1 列 (443・80 宛ての 100 ms 以上の遅い DNS ミス数。`dns_slow` が読む)
-    assert_eq!(
-        &keys[58..],
-        &["web_dns_slow_misses"],
-        "T44.8 も末尾に足す"
-    );
+    assert_eq!(&keys[58..], &["web_dns_slow_misses"], "T44.8 も末尾に足す");
     // 既存の綴りが 1 つも変わっていないこと (読む側は名前で引く)
     assert_eq!(keys[0], "t");
     assert_eq!(keys[1], "requests");
