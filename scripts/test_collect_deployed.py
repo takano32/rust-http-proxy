@@ -420,11 +420,20 @@ class CollectBeforeZeroTest(unittest.TestCase):
         self.assertNotIn("前: `--profile`", tail)
 
     def test_zero_and_the_daily_snapshots_are_passed_under_phase20_too(self):
-        """phase20・phase21・phase24〜T43 と既定 (T43) でも `ZERO` は (g) の行に届き、日次のスナップショットの表が付く。"""
-        for criteria in ("phase20", "phase21", "phase24", "phase25", "phase26", "phase27", "phase28", "phase29", "phase30",
-                         "T35", "T36", "T37", "T38", "T39", "T40", "T41", "T43", None):
+        """phase20・phase21・phase24〜T43 と既定 (T43) でも `ZERO` と日次のスナップショットが渡る (T44.10)。"""
+        # 18 本を直列に子プロセスで回すと 10 秒超かかるので、代表 3 本 (最古の phase20・T 系の先頭 T35・既定 T43) を
+        # `collect-deployed.sh` 越しに確かめ、残りの分岐と `snapshot-diff.py` の受理は同じプロセス内で確かめる
+        all_criteria = ("phase20", "phase21", "phase24", "phase25", "phase26", "phase27", "phase28", "phase29", "phase30",
+                        "T35", "T36", "T37", "T38", "T39", "T40", "T41", "T43")
+        for criteria in ("phase20", "T35", None):
             with self.subTest(criteria=criteria):
                 self.zero_and_daily(criteria)
+        with open(SCRIPT, encoding="utf-8") as f:
+            body = f.read()
+        block = body[body.index("P18=()"):body.index("P18+=(--daily-snapshots")]
+        for criteria in all_criteria:
+            with self.subTest(dispatch=criteria):
+                self.assertIn('[ "$CRITERIA" = %s ]' % criteria, block)
 
     def zero_and_daily(self, criteria):
         zero = self.zero()
@@ -1474,7 +1483,7 @@ def load_tests(loader, tests, pattern):
 
     walk(tests)
     try:
-        jobs = int(os.environ.get("COLLECT_TEST_JOBS") or os.cpu_count() or 1)
+        jobs = int(os.environ.get("COLLECT_TEST_JOBS") or min((os.cpu_count() or 1) * 2, 8))
     except ValueError:
         jobs = 1
     if jobs <= 1 or len(flat) <= 1 or any(_own_fixture(type(t)) for t in flat) \

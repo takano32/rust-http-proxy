@@ -403,3 +403,174 @@ fn test_integration_https_origin_is_fetched_and_cached() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+/// `/status` の `cache.system.cgroup_unreclaimable_bytes` の形と値域 (T43.0・T44.10)。
+#[test]
+fn test_integration_status_reports_cgroup_unreclaimable_bytes() {
+    let proxy_port = start_test_proxy_with_cache(proxy_config(), cache_cfg("shp-it-cgroup-unrec"));
+    let status = status_json(proxy_port);
+    let cache = common::json::object(&status, "cache");
+    let sys = common::json::object(&cache, "system");
+    // 末尾に `cgroup_unreclaimable_bytes` があり、整数または `null` であること
+    assert!(
+        sys.contains("\"cgroup_unreclaimable_bytes\":"),
+        "cgroup_unreclaimable_bytes が無い: {}",
+        sys
+    );
+    let usage = common::json::uint_opt(&sys, "cgroup_usage_bytes");
+    let unrec = common::json::uint_opt(&sys, "cgroup_unreclaimable_bytes");
+    match (usage, unrec) {
+        (Some(u), Some(r)) => assert!(
+            r <= u,
+            "cgroup_unreclaimable_bytes ({}) > cgroup_usage_bytes ({}): {}",
+            r,
+            u,
+            sys
+        ),
+        (None, Some(r)) => panic!(
+            "cgroup_usage_bytes が null なのに cgroup_unreclaimable_bytes が {}: {}",
+            r, sys
+        ),
+        _ => {}
+    }
+}
+
+/// 保存中 (in-flight) の大きく遅い応答が、完了前からキャッシュのメモリ予算を守ること (T42.0・T44.10)。
+#[test]
+fn test_integration_inflight_slow_response_respects_cache_budget() {
+    use rust_http_proxy::cache::Limit;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+
+    let body_size = 160 * 1024usize; // 160 KiB (予算 256 KiB の半分超: 2 本は同時に乗らない)
+    let budget = 256 * 1024u64;
+    let first_body: Vec<u8> = vec![b'A'; body_size];
+    let slow_body: Vec<u8> = vec![b'B'; body_size];
+
+    let counter = Arc::new(AtomicUsize::new(0));
+    let first_for_origin = first_body.clone();
+    let (fast_origin_port, _fast_origin) = start_origin(
+        Arc::clone(&counter),
+        Arc::new(move |_req, _n| {
+            let mut resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n",
+                first_for_origin.len()
+            )
+            .into_bytes();
+            resp.extend_from_slice(&first_for_origin);
+            resp
+        }),
+    );
+
+    // 遅いオリジン: ヘッダーと先頭 16 KiB を送った所で止め、合図を受けてから残りを送る
+    let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let slow_port = slow_listener.local_addr().unwrap().port();
+    let (tx_release, rx_release) = mpsc::channel::<()>();
+    let slow_for_origin = slow_body.clone();
+    let slow_handle = thread::spawn(move || {
+        let (mut s, _) = slow_listener.accept().unwrap();
+        let mut req_buf = [0u8; 4096];
+        let _ = s.read(&mut req_buf);
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nCache-Control: max-age=60\r\nConnection: close\r\n\r\n",
+            slow_for_origin.len()
+        );
+        s.write_all(head.as_bytes()).unwrap();
+        s.write_all(&slow_for_origin[..16 * 1024]).unwrap();
+        s.flush().unwrap();
+        // 試験側が保存中の予算押し出しを確かめるまで待つ
+        let _ = rx_release.recv();
+        s.write_all(&slow_for_origin[16 * 1024..]).unwrap();
+        s.flush().unwrap();
+    });
+
+    let mut cfg = cache_cfg("shp-it-inflight-budget");
+    cfg.mem_limit = Limit::Fixed(budget);
+    cfg.mem_max_object_size = budget;
+    cfg.disk_limit = Limit::Fixed(0);
+    let proxy_port = start_test_proxy_with_cache(proxy_config(), cfg);
+
+    // 1 本目をキャッシュに載せる (160 KiB)
+    let fast_host = format!("127.0.0.1:{}", fast_origin_port);
+    let fast_url = format!("http://{}/first.bin", fast_host);
+    let mut s1 = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    s1.write_all(
+        format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            fast_url, fast_host
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut r1 = Vec::new();
+    s1.read_to_end(&mut r1).unwrap();
+    assert!(r1.ends_with(&first_body[..1024]));
+
+    let st1 = common::json::object(&status_json(proxy_port), "cache");
+    let mem1 = common::json::object(&st1, "memory");
+    assert_eq!(common::json::uint(&mem1, "entries"), 1, "{}", mem1);
+    assert!(
+        common::json::uint(&mem1, "used_bytes") >= body_size as u64,
+        "{}",
+        mem1
+    );
+
+    // 2 本目 (遅い 160 KiB) を裏で取り始める
+    let slow_host = format!("127.0.0.1:{}", slow_port);
+    let slow_url = format!("http://{}/slow.bin", slow_host);
+    let client_handle = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        s.write_all(
+            format!(
+                "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+                slow_url, slow_host
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).unwrap();
+        resp
+    });
+
+    // 保存中 (応答の完了前) に 160 KiB の予算予約で 1 本目が追い出されること
+    wait_until(
+        || {
+            let st = common::json::object(&status_json(proxy_port), "cache");
+            let mem = common::json::object(&st, "memory");
+            common::json::uint(&st, "evictions") >= 1 && common::json::uint(&mem, "entries") == 0
+        },
+        "保存中の予算予約で既存エントリが追い出される",
+    );
+
+    // 残りを送らせて完了させる
+    let _ = tx_release.send(());
+    let resp2 = client_handle.join().unwrap();
+    slow_handle.join().unwrap();
+    let split = resp2.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let head2 = String::from_utf8_lossy(&resp2[..split]);
+    assert!(head2.starts_with("HTTP/1.1 200 OK"), "{}", head2);
+    assert_eq!(resp2[split..].len(), body_size);
+    assert_eq!(&resp2[split..], slow_body.as_slice());
+
+    // 完了後: 2 本目がメモリに載り、使用量は予算以内
+    let st2 = common::json::object(&status_json(proxy_port), "cache");
+    let mem2 = common::json::object(&st2, "memory");
+    assert_eq!(common::json::uint(&mem2, "entries"), 1, "{}", mem2);
+    assert!(
+        common::json::uint(&mem2, "used_bytes") <= budget,
+        "used_bytes が予算を超えた: {}",
+        mem2
+    );
+    let hit = get_via_proxy(
+        proxy_port,
+        &format!("http://127.0.0.1:{}/slow.bin", slow_port),
+        &format!("127.0.0.1:{}", slow_port),
+    );
+    assert!(
+        hit.contains("X-Cache: HIT from rust-http-proxy (memory)"),
+        "{}",
+        &hit[..hit.len().min(300)]
+    );
+}

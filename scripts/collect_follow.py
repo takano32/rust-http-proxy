@@ -247,7 +247,8 @@ def follow_plan(argv):
            "dns": "/dns?sort=age&limit=4096&offset=", "profile": "/profile?res=5&offset="}
     # 部の中で行の並ぶ鍵 (`/dns` は `entries`、`/profile` は `samples`)
     ITEMS = {"recent": "recent", "hosts": "hosts", "dns": "entries", "profile": "samples"}
-    d = json.load(open(argv[1]))
+    with open(argv[1], encoding="utf-8") as f:
+        d = json.load(f)
     for name, tmpl in URL.items():
         p = d.get(name)
         if not isinstance(p, dict) or not p.get("truncated"):
@@ -260,7 +261,8 @@ def follow_plan(argv):
 
 def next_offset(argv):
     """JSON の `next_offset` を出す (無ければ `null`)。続きの頁を引く 4 か所が使う。"""
-    v = json.load(open(argv[1])).get("next_offset")
+    with open(argv[1], encoding="utf-8") as f:
+        v = json.load(f).get("next_offset")
     print("null" if v is None else v)
 
 
@@ -277,7 +279,8 @@ def follow_join(argv):
         else:
             cur[2].append(a)
     served_bytes = os.path.getsize(out)
-    d = json.load(open(out))
+    with open(out, encoding="utf-8") as f:
+        d = json.load(f)
     KEY = {"recent": "id", "hosts": "host", "dns": "host", "profile": 0}
     ITEMS = {"recent": "recent", "hosts": "hosts", "dns": "entries", "profile": "samples"}
 
@@ -300,7 +303,8 @@ def follow_join(argv):
         dup = 0
         pages = []
         for f in files:
-            page = json.load(open(f))
+            with open(f, encoding="utf-8") as fp:
+                page = json.load(fp)
             got = []
             for r in page.get(ITEMS[name]) or []:
                 k = key(name, r)
@@ -352,7 +356,10 @@ def follow_join(argv):
 def profile_join(argv):
     """`/profile?res=60` の頁を 1 つに繋いで置き直し、要約の 1 行を出す (T17.0b)。"""
     out, paths = argv[1], argv[2:]
-    docs = [json.load(open(p)) for p in paths]
+    docs = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            docs.append(json.load(f))
     # 1 枚目 (いちばん新しい頁) の形 (`keys` / `roles` ほか) を土台に、`samples` だけ差し替える
     base = docs[0]
     seen = set()
@@ -388,7 +395,8 @@ def full_plan(argv):
         "profile": "/profile?res=5&offset=",
     }
     try:
-        d = json.load(open(argv[1]))
+        with open(argv[1], encoding="utf-8") as f:
+            d = json.load(f)
     except ValueError:
         sys.exit(0)
     for name, tmpl in URL.items():
@@ -547,9 +555,12 @@ def given_profile_cmd(argv):
 
 def dashboard_inputs(argv):
     """スナップショットから `check-dashboard.js` に渡す `/history?res=5` と `/status` を書き出す。"""
-    d = json.load(open(argv[1]))
-    json.dump(d.get("history", {}).get("5") or {}, open(argv[2], "w"))
-    json.dump(d.get("status") or {}, open(argv[3], "w"))
+    with open(argv[1], encoding="utf-8") as f:
+        d = json.load(f)
+    with open(argv[2], "w", encoding="utf-8") as f:
+        json.dump(d.get("history", {}).get("5") or {}, f)
+    with open(argv[3], "w", encoding="utf-8") as f:
+        json.dump(d.get("status") or {}, f)
 
 
 COMMANDS = {

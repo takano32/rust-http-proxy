@@ -149,7 +149,8 @@ def main(argv):
     ng, used = 0, set()
     for path in files:
         try:
-            text = open(os.path.join(root, path), encoding="utf-8").read()
+            with open(os.path.join(root, path), encoding="utf-8") as f:
+                text = f.read()
         except (OSError, UnicodeDecodeError):
             continue
         for line_no, kind, hit, line in findings(path, text, used):

@@ -247,8 +247,8 @@ def start(binary, envs):
         "PROXY_CACHE_DIR": os.path.join(home, "cache"), "PROXY_ALLOW_LOCAL": "on",
     })
     env.update(envs)
-    log = open(os.path.join(home, "proxy.log"), "wb")
-    p = subprocess.Popen([binary], env=env, cwd=home, stdout=log, stderr=log)
+    with open(os.path.join(home, "proxy.log"), "wb") as log:
+        p = subprocess.Popen([binary], env=env, cwd=home, stdout=log, stderr=log)
     for _ in range(200):
         try:
             if b" 200 " in get(port, "/healthz")[:16]:

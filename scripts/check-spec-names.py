@@ -38,7 +38,12 @@ SKIP = []
 def spec_text(root):
     """仕様の全文 (`SPECS.md` と `specs/*.md`)。"""
     paths = [os.path.join(root, "SPECS.md")] + sorted(glob.glob(os.path.join(root, "specs", "*.md")))
-    return "\n".join(open(p, encoding="utf-8").read() for p in paths if os.path.exists(p))
+    parts = []
+    for p in paths:
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                parts.append(f.read())
+    return "\n".join(parts)
 
 
 def env_found(name, text):
@@ -67,7 +72,8 @@ def check(envs, endpoints, text, skip=None):
 
 
 def read_list(path):
-    return [line.strip() for line in open(path, encoding="utf-8") if line.strip()]
+    with open(path, encoding="utf-8") as f:
+        return [line.strip() for line in f if line.strip()]
 
 
 def main(argv):

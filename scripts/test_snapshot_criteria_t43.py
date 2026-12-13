@@ -7,14 +7,16 @@
 作り物は `scripts/_criteria_testing.py` にある (T38.6)。判定表 T43 が T41 から直したのは 5 行目 (`conn` 役の CPU) だけ (T43.2):
 
     Criteria43ConnSplit       作り物で、直に出した値段 (要求 1 本・中継 1 秒・空き 1 秒) と 3 段の判定、判定できずの形
-    ConnSplitOfTheDeployed    0.41.2 と 0.42.0 の実物の材料 (下の 3 つ) で、行が出す数字と、行と前置きに書いた根拠
+    ConnSplitOfTheDeployed    0.41.2・0.42.0・0.43.1 の実物の材料 (下の 5 つ) で、行が出す数字と、行と前置きに書いた根拠
     DeployedConnSplit         手元に実物があるときだけ回る: 最小の形と実物で、行が 1 文字も違わない
 
-**実物の材料** (いつも回る) は `scripts/testdata/deployed-<日付>-conn_split.json` の 3 つ:
+**実物の材料** (いつも回る) は `scripts/testdata/deployed-<日付>-conn_split.json` の 5 つ:
 
     2026-12-07   0.41.2 の停止 (2026-12-07 06:29Z) の隣の `/profile?res=60` (起動からの 12.1 時間、725 標本)
     2026-12-09   0.41.2 の停止 (2026-12-09 10:24Z) の隣の `/profile?res=60` (24 時間、1,440 標本)。0.42.0 の締めの「前」
     2026-12-11   0.42.0 の 2026-12-11 10:30Z の `/profile?res=60` (24 時間、1,440 標本)。0.42.0 の締めの「後」
+    2026-12-12   0.43.1 の 2026-12-12 19:05Z の `/profile?res=60` (24 時間、1,440 標本)。0.43.1 の 1 日目 (T44.10)
+    2026-12-13   0.43.1 の 2026-12-13 19:06Z の `/profile?res=60` (24 時間、1,440 標本)。0.43.1 の 2 日目 (T44.10)
 
 行が読むのは、`/profile?res=60` の標本ごとの時刻・要求の数・全体の `cpu_us`・connect の段の `relay` の `[数, 和 ms]`・`conn` 役と
 `history` 役の `[cpu_us, 標本の数]`・`conn_split` と、頭の `interval_secs`・`cpu_source` と、スナップショットの `/history` の
@@ -49,8 +51,10 @@ import criteria.rules as rules  # noqa: E402
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata")
 # 実物の材料の日付と、元のスナップショットの時刻 (手元の `status/tokyo/` の名前の頭)
 DAYS = {"2026-12-07": "2026-12-07T062919Z-shutdown", "2026-12-09": "2026-12-09T102425Z-shutdown",
-        "2026-12-11": "2026-12-11T103049Z"}
-VERSIONS = {"2026-12-07": "0.41.2+8b187920", "2026-12-09": "0.41.2+8b187920", "2026-12-11": "0.42.0+25036b22"}
+        "2026-12-11": "2026-12-11T103049Z", "2026-12-12": "2026-12-12T190546Z",
+        "2026-12-13": "2026-12-13T190618Z"}
+VERSIONS = {"2026-12-07": "0.41.2+8b187920", "2026-12-09": "0.41.2+8b187920", "2026-12-11": "0.42.0+25036b22",
+            "2026-12-12": "0.43.1+ca688cb8", "2026-12-13": "0.43.1+ca688cb8"}
 MATERIAL_WHAT = ("`/profile?res=60` の `conn_split` の行 (T43.2) が読む数字だけを、`/profile?res=60` とその隣のスナップショットの "
                  "`/history` から抜いたもの。中身と使い方は `scripts/test_snapshot_criteria_t43.py` の頭に書いてある")
 
@@ -249,7 +253,7 @@ class Criteria43ConnSplit(unittest.TestCase):
 
 
 class ConnSplitOfTheDeployed(unittest.TestCase):
-    """0.41.2 の 2 日と 0.42.0 の 1 日の実物の材料 (`deployed-<日付>-conn_split.json`) で、行が出す数字と根拠 (T43.2)。"""
+    """0.41.2 の 2 日・0.42.0 の 1 日・0.43.1 の 2 日の実物の材料 (`deployed-<日付>-conn_split.json`) で、行が出す数字と根拠 (T43.2・T44.10)。"""
 
     @classmethod
     def setUpClass(cls):
@@ -305,6 +309,14 @@ class ConnSplitOfTheDeployed(unittest.TestCase):
         # 帯の上の端 1.3 倍は、同じ版の別の日の外れ 1.26 倍の外
         self.assertGreater(sc.T43_TH["conn_split_band_max"], 1.262)
 
+    def test_the_two_days_of_0_43_1_are_met_in_both_directions(self):
+        # T44.10: 同じ版 0.43.1 の連続する 2 日 (12-12 と 12-13 の各 24 時間): Day1→Day2 は 0.961 倍、
+        # Day2→Day1 は 1.041 倍で、どちら向きも 1.1 倍未満の「満たした」
+        rows = {(b, a): t43(self.c(b, a)) for b, a in (("2026-12-12", "2026-12-13"), ("2026-12-13", "2026-12-12"))}
+        got = {k: (float(r[2][2:7]), r[3]) for k, r in rows.items()}
+        self.assertEqual(got, {("2026-12-12", "2026-12-13"): (0.961, sd.MET),
+                               ("2026-12-13", "2026-12-12"): (1.041, sd.MET)})
+
     def test_the_idle_share_is_steady_per_second_and_not_per_request(self):
         per_sec, per_req = {}, {}
         for day, s in self.snaps.items():
@@ -312,8 +324,10 @@ class ConnSplitOfTheDeployed(unittest.TestCase):
             w = sc.split_work(sc.split_rows(p)[0], s, 60)
             per_sec[day] = w["us"][2] / w["work"][2]
             per_req[day] = w["us"][2] / w["work"][0]
-        self.assertEqual({d: round(v) for d, v in per_sec.items()}, {"2026-12-07": 254, "2026-12-09": 242, "2026-12-11": 251})
-        self.assertEqual({d: round(v) for d, v in per_req.items()}, {"2026-12-07": 880, "2026-12-09": 458, "2026-12-11": 532})
+        self.assertEqual({d: round(v) for d, v in per_sec.items()},
+                         {"2026-12-07": 254, "2026-12-09": 242, "2026-12-11": 251, "2026-12-12": 231, "2026-12-13": 204})
+        self.assertEqual({d: round(v) for d, v in per_req.items()},
+                         {"2026-12-07": 880, "2026-12-09": 458, "2026-12-11": 532, "2026-12-12": 507, "2026-12-13": 587})
         self.assertIn("1 秒あたり 236〜254 us とそろい", sc.SPLIT_IDLE_EVIDENCE)
         self.assertIn("名前解決に成功した要求 1 本あたりでは 452〜880 us", sc.SPLIT_IDLE_EVIDENCE)
 
@@ -321,7 +335,8 @@ class ConnSplitOfTheDeployed(unittest.TestCase):
         # 1 枚を前半と後半・1 時間おきに割った比。1 枚の中のぶれの内の判定できずは、このいちばん大きい外れで決まる
         got = {day: [round(x, 3) for x in sc.split_spread(sc.split_rows(s["profile_res_60"])[0], s, 60)]
                for day, s in self.snaps.items()}
-        self.assertEqual(got, {"2026-12-07": [0.784, 1.029], "2026-12-09": [0.874, 0.811], "2026-12-11": [1.095, 1.117]})
+        self.assertEqual(got, {"2026-12-07": [0.784, 1.029], "2026-12-09": [0.874, 0.811], "2026-12-11": [1.095, 1.117],
+                               "2026-12-12": [1.051, 1.073], "2026-12-13": [1.172, 1.115]})
 
 
 REAL = {day: (os.path.join(DEPLOYED, "tokyo", stamp + "-snapshot.json"),
@@ -339,7 +354,8 @@ class DeployedConnSplit(unittest.TestCase):
         cls.small = {day: small_snapshot(day) for day in DAYS}
 
     def test_the_rows_from_the_small_material_are_the_rows_from_the_real_snapshots(self):
-        for b, a in (("2026-12-09", "2026-12-11"), ("2026-12-07", "2026-12-09"), ("2026-12-09", "2026-12-07")):
+        for b, a in (("2026-12-09", "2026-12-11"), ("2026-12-07", "2026-12-09"), ("2026-12-09", "2026-12-07"),
+                     ("2026-12-12", "2026-12-13"), ("2026-12-13", "2026-12-12")):
             with self.subTest(before=b, after=a):
                 real = {"a": self.real[b], "b": self.real[a]}
                 small = {"a": self.small[b], "b": self.small[a]}

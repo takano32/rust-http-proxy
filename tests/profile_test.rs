@@ -383,3 +383,82 @@ fn test_integration_profile_summary_folds_three_spans() {
 fn tail(json: &str) -> &str {
     &json[json.len().saturating_sub(240)..]
 }
+
+/// 生の `profile-sample` スレッドを動かしたとき、`sampler != "off"`・`cpu_source` (`schedstat` または `stat`)・
+/// `conn_split` が実トラフィックの下で出ること (T41.2・T44.10)。
+#[test]
+fn test_integration_profile_live_sampler_reports_source_and_conn_split() {
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+    use std::thread;
+
+    profile::set_enabled(true);
+    let (origin_port, _origin) = start_mock_origin();
+    let echo_port = start_echo_server();
+    let (port, metrics) = start_test_proxy_with_metrics(proxy_config());
+    // 50 ms 間隔で標本を取り、5 秒の窓を 1 つ閉じる
+    let _sampler = profile::spawn(Arc::clone(&metrics), 50);
+
+    // 転送と CONNECT の実トラフィックを流す
+    let url = format!("http://127.0.0.1:{}/live", origin_port);
+    let host = format!("127.0.0.1:{}", origin_port);
+    for _ in 0..5 {
+        let body = get_via_proxy(port, &url, &host);
+        assert!(body.contains("HTTP/1.1 200"), "{}", body);
+    }
+
+    let target = format!("127.0.0.1:{}", echo_port);
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let head = format!("CONNECT {} HTTP/1.1\r\nHost: {}\r\n\r\n", target, target);
+    s.write_all(head.as_bytes()).unwrap();
+    assert!(read_connect_response(&mut s).starts_with("HTTP/1.1 200"));
+    for _ in 0..4 {
+        s.write_all(b"ping").unwrap();
+        let mut buf = [0u8; 4];
+        s.read_exact(&mut buf).unwrap();
+        thread::sleep(Duration::from_millis(60));
+    }
+    drop(s);
+
+    // `profile-sample` が最初の 5 秒の窓を閉じるまで待つ (最大 10 秒)
+    wait_until(
+        || common::json::uint(&endpoint_json(port, "/profile"), "count") >= 1,
+        "profile-sample が最初の窓を閉じる",
+    );
+
+    let json = endpoint_json(port, "/profile");
+    let sampler = common::json::string(&json, "sampler");
+    assert_ne!(sampler, "off", "sampler が off のまま: {}", json);
+    let cpu_source = common::json::string(&json, "cpu_source");
+    assert!(
+        matches!(cpu_source.as_str(), "schedstat" | "stat"),
+        "想定外の cpu_source ({}): {}",
+        cpu_source,
+        json
+    );
+
+    // 標本の `conn_split` 列 (request / relay / idle の 3 整数) が埋まった形で出ること
+    let keys = common::json::string_array(&json, "keys");
+    let split_idx = keys
+        .iter()
+        .position(|k| k == "conn_split")
+        .expect("keys に conn_split が無い");
+    let rows = common::json::sample_rows(&json);
+    assert!(!rows.is_empty(), "標本が空: {}", json);
+    let split_col = &rows[0][split_idx];
+    assert!(
+        split_col.starts_with('[') && split_col.ends_with(']'),
+        "conn_split が配列でない: {}",
+        split_col
+    );
+    let nums: Vec<u64> = split_col[1..split_col.len() - 1]
+        .split(',')
+        .map(|s| {
+            s.trim()
+                .parse::<u64>()
+                .unwrap_or_else(|e| panic!("conn_split が非負整数でない ({}): {}", e, split_col))
+        })
+        .collect();
+    assert_eq!(nums.len(), 3, "conn_split は 3 要素のはず: {}", split_col);
+}

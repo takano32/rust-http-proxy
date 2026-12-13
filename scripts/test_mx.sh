@@ -176,18 +176,26 @@ fi
 if want 3; then
   echo "3. 占有の待ち (MX_SLOTS=1)"
   : >"$W/log3"
-  MX_SLOTS=1 "$MX" bash -c 'echo A-start >>"$1"; sleep 2; echo A-end >>"$1"' _ "$W/log3" &
+  # 固定の sleep ではなく合図ファイルで解放する (T44.10)
+  MX_SLOTS=1 "$MX" bash -c 'echo A-start >>"$1"; for ((i = 0; i < 200; i++)); do [ -e "$2" ] && break; sleep 0.05; done; echo A-end >>"$1"' _ "$W/log3" "$W/release3" &
   a=$!
   PIDS+=("$a")
   for ((i = 0; i < 100; i++)); do
     grep -q A-start "$W/log3" && break
-    sleep 0.1
+    sleep 0.05
   done
   MX_SLOTS=1 "$MX" bash -c 'echo B1 >>"$1"' _ "$W/log3" 2>"$W/err3b1" &
   b1=$!
   MX_SLOTS=2 "$MX" bash -c 'echo B2 >>"$1"' _ "$W/log3" 2>"$W/err3b2" &
   b2=$!
   PIDS+=("$b1" "$b2")
+  for ((i = 0; i < 100; i++)); do
+    grep -q '機械の占有を待っています' "$W/err3b1" 2>/dev/null &&
+      grep -q '空いている口を待っています' "$W/err3b2" 2>/dev/null && break
+    sleep 0.05
+  done
+  sleep 0.15
+  touch "$W/release3"
   wait "$a" "$b1" "$b2"
   # A-start と A-end が続けて並び、B1 / B2 はそのあと (B1 と B2 の順は問わない)
   order=$(tr '\n' ' ' <"$W/log3")
@@ -213,7 +221,7 @@ fi
 if want 4; then
   echo "4. 2 口の並列 (MX_SLOTS=2)"
   # 2 本は相手が起動したのを見てから、release ができるまで口を持ち続ける
-  hold='touch "$1"; for ((i = 0; i < 100; i++)); do [ -e "$2" ] && [ -e "$3" ] && exit 0; sleep 0.1; done; exit 1'
+  hold='touch "$1"; for ((i = 0; i < 200; i++)); do [ -e "$2" ] && [ -e "$3" ] && exit 0; sleep 0.05; done; exit 1'
   MX_SLOTS=2 "$MX" bash -c "$hold" _ "$W/p4a" "$W/p4b" "$W/release4" &
   p4a=$!
   MX_SLOTS=2 "$MX" bash -c "$hold" _ "$W/p4b" "$W/p4a" "$W/release4" &
@@ -228,9 +236,9 @@ if want 4; then
     # (前は決め打ちで 1.5 秒寝ていた。T28.29)
     for ((i = 0; i < 100; i++)); do
       grep -q '空いている口を待っています' "$W/err4c" 2>/dev/null && break
-      sleep 0.1
+      sleep 0.05
     done
-    sleep 0.5
+    sleep 0.2
     if ! grep -q '空いている口を待っています' "$W/err4c" 2>/dev/null; then
       ng "3 本目が「空いている口を待っています」と言わない: $(cat "$W/err4c")"
     fi
@@ -265,18 +273,31 @@ if want 5; then
   echo "5. 他人のベンチ待ち"
   # 命令の先頭 (argv[0]) だけを target/release/rust-http-proxy にした sleep を偽物にする
   # (sleep へのシンボリックリンクは、uutils の coreutils が argv[0] の名前で断るので使わない)
-  (exec -a "$FAKE" sleep 3) &
+  # 固定の sleep 3 ではなく、待ちに入ったことを確認してから偽物を止める (T44.10)
+  (exec -a "$FAKE" sleep 10) &
   f=$!
   PIDS+=("$f")
   if wait_fake_visible 5; then
     t0=$(date +%s%N)
-    MX_WAIT=30 "$MX" bash -c 'echo ran >"$1"' _ "$W/ran5" 2>"$W/err5"
+    MX_WAIT=30 "$MX" bash -c 'echo ran >"$1"' _ "$W/ran5" 2>"$W/err5" &
+    m5=$!
+    PIDS+=("$m5")
+    for ((i = 0; i < 100; i++)); do
+      grep -q '他人のベンチ' "$W/err5" 2>/dev/null && break
+      sleep 0.05
+    done
+    sleep 0.2
+    early=0
+    [ -e "$W/ran5" ] && early=1
+    kill -KILL "$f" 2>/dev/null
+    wait "$f" 2>/dev/null
+    wait "$m5"
     rc=$?
     ms=$((($(date +%s%N) - t0) / 1000000))
-    if [ "$rc" = 0 ] && [ -e "$W/ran5" ] && gone "$f" 0 && [ "$ms" -ge 1000 ]; then
+    if [ "$rc" = 0 ] && [ "$early" = 0 ] && [ -e "$W/ran5" ] && gone "$f" 0 && [ "$ms" -ge 150 ]; then
       ok "偽物のベンチが終わるのを待ってから走る (${ms} ms 待った)"
     else
-      ng "他人のベンチを待たなかった (rc=$rc、${ms} ms)"
+      ng "他人のベンチを待たなかった (rc=$rc、early=$early、${ms} ms)"
     fi
     if grep -q '他人のベンチ' "$W/err5"; then
       ok "「他人のベンチ … を待っています」と言う"
@@ -297,9 +318,8 @@ if want 6; then
   f=$!
   PIDS+=("$f")
   if wait_fake_visible 5; then
-    # 見直しの間隔は既定 (2 秒) のまま。`MX_WAIT` は `$SECONDS` (整数秒) で数えるので、0.1 秒ごとに
-    # 見ると 1 秒に満たないうちに抜けることがある
-    MX_POLL='' MX_WAIT=1 "$MX" touch "$W/ran6" 2>"$W/err6"
+    # MX_POLL=0.1 のまま MX_WAIT=1 で 75 になるのを待つ (既定 2 秒の見直し待ちを省く。T44.10)
+    MX_WAIT=1 "$MX" touch "$W/ran6" 2>"$W/err6"
     rc=$?
     # 偽物はすぐ止める (同じ機械の他人の mx も待たせているので)
     kill -KILL "$f" 2>/dev/null
@@ -356,7 +376,7 @@ if want 7; then
   # 0.5 秒寝てから本物に渡す偽物の `setsid` を PATH の先頭に置いて作る (mx は PID に送って止める)
   real_setsid=$(command -v setsid)
   mkdir -p "$W/bin"
-  printf '%s\n' '#!/bin/bash' 'sleep 0.5' "exec $real_setsid \"\$@\"" >"$W/bin/setsid"
+  printf '%s\n' '#!/bin/bash' 'sleep 0.3' "exec $real_setsid \"\$@\"" >"$W/bin/setsid"
   chmod +x "$W/bin/setsid"
   mark="$W/term7b"
   PATH="$W/bin:$PATH" BASH_ENV="$W/hook7" MX_TEST_HOOK="$mark.fired" "$MX" bash -c "$cmd7" _ "$mark" &
@@ -364,8 +384,8 @@ if want 7; then
   PIDS+=("$m")
   wait "$m" 2>/dev/null
   rc=$?
-  # 残っていれば偽物の `setsid` が 0.5 秒後に命令を起動するので、それより長く置いてから見る
-  sleep 1
+  # 残っていれば偽物の `setsid` が 0.3 秒後に命令を起動するので、それより長く置いてから見る
+  sleep 0.4
   left=$(none_with "$mark" 0)
   if [ ! -e "$mark.fired" ]; then
     ng "目印 (mx の \`CHILD=\$!\` の行) に当たらなかった (rc=$rc)。mx の文面が変わった?"
@@ -427,7 +447,7 @@ if want 8; then
     ng "型に当たらないプロキシを待った (rc=$rc、${ms} ms): $(cat "$W/err8a")"
   fi
   # (b) 無指定の型 (target/release/rust-http-proxy) には当たる。待ちきれず 75
-  MX_OTHERS='' MX_POLL='' MX_WAIT=1 "$MX" touch "$W/ran8b" 2>"$W/err8b"
+  MX_OTHERS='' MX_WAIT=1 "$MX" touch "$W/ran8b" 2>"$W/err8b"
   rc=$?
   if [ "$rc" = 75 ] && [ ! -e "$W/ran8b" ]; then
     ok "無指定の型は target/release/rust-http-proxy を待つ (MX_WAIT=1 で 75)"
