@@ -47,6 +47,15 @@ pub(crate) fn interleave_from(addrs: Vec<SocketAddr>, v6_first: bool) -> Vec<Soc
     out
 }
 
+/// IPv4 候補が 1 件でもあれば IPv4 だけを残し (元の順を保つ)、
+/// IPv6 のみの列はそのまま返す (T44.5)。
+pub(crate) fn ipv4_only_if_available(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    if addrs.iter().any(SocketAddr::is_ipv4) {
+        addrs.retain(SocketAddr::is_ipv4);
+    }
+    addrs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +93,21 @@ mod tests {
         assert_eq!(interleave(vec![v6a, v6b]), vec![v6a, v6b]);
         assert_eq!(interleave_from(vec![v6a, v6b], false), vec![v6a, v6b]);
         assert_eq!(interleave(Vec::new()), Vec::<SocketAddr>::new());
+    }
+
+    /// IPv4 が 1 件でもあれば IPv4 だけを元の順で残し、IPv6 のみと空はそのまま返す (T44.5)。
+    #[test]
+    fn ipv4_only_if_available_drops_v6_only_when_v4_exists() {
+        let v4a: SocketAddr = "192.0.2.1:80".parse().unwrap();
+        let v4b: SocketAddr = "192.0.2.2:80".parse().unwrap();
+        let v6a: SocketAddr = "[2001:db8::1]:80".parse().unwrap();
+        let v6b: SocketAddr = "[2001:db8::2]:80".parse().unwrap();
+        assert_eq!(
+            ipv4_only_if_available(vec![v6a, v4a, v6b, v4b]),
+            vec![v4a, v4b]
+        );
+        assert_eq!(ipv4_only_if_available(vec![v6a, v6b]), vec![v6a, v6b]);
+        assert_eq!(ipv4_only_if_available(vec![v4a, v4b]), vec![v4a, v4b]);
+        assert_eq!(ipv4_only_if_available(Vec::new()), Vec::<SocketAddr>::new());
     }
 }

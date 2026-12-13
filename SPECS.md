@@ -150,7 +150,10 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
   IPv4 から試す (RFC 8305 §8)。IPv6 が生き返ったかは **canary の IPv6 側の 1 本** (1 分に 1 回、利用者を待たせない) が見ていて、
   繋がれば自動で戻る (S17)。canary が IPv6 を見ていないとき (`PROXY_CANARY=off`、`PROXY_CANARY_IPV6=off`、`--lite` と `PROXY_STATS_PERSIST=off`、
   canary の宛先に AAAA が無い) は、600 秒に 1 回だけ利用者の要求で IPv6 を先頭に戻して試す (T17.7)。
-  試行そのものはやめないので、IPv4 が死んでいるホストは IPv6 で拾える。**確実に IPv6 を避けたいなら `off`**
+  IPv4 優先かつ canary が監視中 (`probe_by` が `"canary"`) の間は、IPv4 候補が 1 件でもあるホストでは
+  Happy Eyeballs の候補から IPv6 を除き (IPv4 の 1 本目が遅くても黒穴の IPv6 を起動せず、次の IPv4 も遅らせない。T44.5)、
+  IPv6 のみのホストはそのまま試す。canary が監視していない間は交互配置を残すので IPv4 が死んでいるホストも IPv6 で拾え、
+  canary が繋がって `v4_first` が解けたら即座に通常の交互配置へ戻る。**確実に IPv6 を避けたいなら `off`**
 - 勝敗は `/status` の `ipv6` と `/metrics` の `sorahost_ipv6_*` に出る。`/status` の `ipv6.probe_by` は
   いま IPv6 を探っているのが誰か (`"canary"` = canary が直近 600 秒に IPv6 を 1 本試した、`"request"` = 利用者の要求で探る)。
   `probe_by` は「いま」だけなので、**利用者の要求で実際に探った回数は `ipv6.request_probes`** (IPv4 優先の間に IPv6 を先頭に戻した回数。通算)、
@@ -701,7 +704,8 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
   1 分の粒度で (利用者を待たせずに) 読める。**元に戻すかどうかもこの 1 本が決める** (T17.7):
   この 1 本が試している間 (直近 600 秒に 1 本、`ipv6.probe_by` が `"canary"`) は利用者の要求で
   600 秒に 1 回 IPv6 を先頭に戻す探りをやめ (探りの 1 本は利用者を Happy Eyeballs の間隔ぶん待たせるため)、
-  **繋がったら `v4_first` を解く**。Happy Eyeballs も勝敗の記録 (`ipv6.attempts` / `wins` / `losses`) も
+  `v4_first` の間は IPv4 候補があるホストの Happy Eyeballs から IPv6 候補も外して黒穴への無駄な試行を防ぐ (T44.5。IPv6 のみのホストはそのまま)。
+  **繋がったら `v4_first` を解き**、即座に通常の交互配置へ戻す。Happy Eyeballs も勝敗の記録 (`ipv6.attempts` / `wins` / `losses`) も
   ホストごとの族の記憶も動かさない
 - 失敗は `/errors` にも残さない (黒穴のままだと 1 分に 1 件ずつ個票が埋まってしまうため。
   生死は `ipv6_connect_ms` が `null` かどうかで読む)

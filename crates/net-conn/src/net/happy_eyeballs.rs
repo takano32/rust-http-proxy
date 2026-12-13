@@ -9,8 +9,10 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::addrs::interleave_from;
-use super::ipv6::{ipv6_first_for_new_host, note_ipv6_attempt, note_ipv6_loss, note_ipv6_win};
+use super::addrs::{interleave_from, ipv4_only_if_available};
+use super::ipv6::{
+    CandidatePlan, candidate_plan, note_ipv6_attempt, note_ipv6_loss, note_ipv6_win,
+};
 
 /// Happy Eyeballs で次の接続試行を始めるまでの間隔の既定 (RFC 8305 の Connection Attempt Delay)。
 pub const DEFAULT_STAGGER: Duration = Duration::from_millis(250);
@@ -117,7 +119,15 @@ pub(super) fn connect_candidates(
         return connect_single(&addrs[0], timeout);
     }
 
-    let mut addrs = interleave_from(addrs, preferred.unwrap_or_else(ipv6_first_for_new_host));
+    let mut addrs = match candidate_plan(preferred) {
+        CandidatePlan::InterleaveV6First => interleave_from(addrs, true),
+        CandidatePlan::InterleaveV4First => interleave_from(addrs, false),
+        CandidatePlan::V4OnlyIfAvailable => ipv4_only_if_available(addrs),
+    };
+    if addrs.len() == 1 {
+        // IPv6 候補を除いた結果 IPv4 が 1 件だけなら、スレッドもチャネルも起こさず直接繋ぐ (T44.5)
+        return connect_single(&addrs[0], timeout);
+    }
     // 候補は先頭の [`MAX_CANDIDATES`] 件で切る (T32.14)。交互に並べたあとで切るので両方の族が残る
     addrs.truncate(MAX_CANDIDATES);
     let mut race = Race::new(&addrs, timeout, stagger(), connect_one);

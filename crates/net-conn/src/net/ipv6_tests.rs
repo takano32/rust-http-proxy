@@ -386,6 +386,140 @@ fn ipv6_still_wins_when_it_works() {
     assert_eq!(ipv6_counters(), [2, 2, 0]);
 }
 
+/// T44.5: `v4_first` かつ canary 監視中 (`probe_by == "canary"`) にデュアルスタックの候補を
+/// 渡したときは、IPv4 が失敗・遅延しても IPv6 候補を起動しない。
+#[cfg(target_os = "linux")]
+#[test]
+fn v4_first_with_canary_skips_ipv6_candidates_for_dual_stack() {
+    let _guard = IPV6_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_ipv6_state();
+    let Ok(live_v6) = TcpListener::bind("[::1]:0") else {
+        eprintln!("no IPv6 loopback; skipping");
+        return;
+    };
+    let live_v6_addr = live_v6.local_addr().unwrap();
+    let live_v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_v4_addr = live_v4.local_addr().unwrap();
+    let dead_v4 = super::tests::RefusedPort::reserve();
+    let dead_v4_addr = dead_v4.addr();
+
+    force_v4_first();
+    note_canary_ipv6(false);
+    assert!(
+        ipv6_status_json().contains(",\"v4_first\":true,\"probe_by\":\"canary\","),
+        "{}",
+        ipv6_status_json()
+    );
+
+    // 1 本目の IPv4 が即失敗しても、生きている IPv6 ではなく 2 本目の IPv4 に繋ぐ
+    let stream = connect_resolved(
+        "t445-dual-two-v4.invalid",
+        vec![dead_v4_addr, live_v6_addr, live_v4_addr],
+        Duration::from_secs(5),
+    )
+    .expect("2nd IPv4 should win without launching IPv6");
+    assert_eq!(stream.peer_addr().unwrap(), live_v4_addr);
+    assert_eq!(
+        ipv6_counters(),
+        [0, 0, 0],
+        "IPv6 候補を起動していないはず: {}",
+        ipv6_status_json()
+    );
+
+    // IPv4 が 1 件しか無く失敗しても、canary 監視中は IPv6 候補を起動しない
+    let err = connect_resolved(
+        "t445-dual-one-dead-v4.invalid",
+        vec![dead_v4_addr, live_v6_addr],
+        Duration::from_secs(5),
+    )
+    .expect_err("IPv6 candidate must not be launched");
+    assert_eq!(err.kind(), std::io::ErrorKind::ConnectionRefused);
+    assert_eq!(
+        ipv6_counters(),
+        [0, 0, 0],
+        "IPv6 候補を起動していないはず: {}",
+        ipv6_status_json()
+    );
+}
+
+/// T44.5: `v4_first` かつ canary 監視中でも、IPv6 のみのホストはそのまま IPv6 を試す。
+#[cfg(target_os = "linux")]
+#[test]
+fn v4_first_with_canary_still_connects_ipv6_only_hosts() {
+    let _guard = IPV6_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_ipv6_state();
+    let Ok(live_v6) = TcpListener::bind("[::1]:0") else {
+        eprintln!("no IPv6 loopback; skipping");
+        return;
+    };
+    let live_v6_addr = live_v6.local_addr().unwrap();
+    let closed_v6 = TcpListener::bind("[::1]:0").unwrap();
+    let closed_v6_addr = closed_v6.local_addr().unwrap();
+    drop(closed_v6);
+
+    force_v4_first();
+    note_canary_ipv6(false);
+
+    // 複数 IPv6 候補 (IPv4 なし): 除外せず Happy Eyeballs で 2 本目の IPv6 に繋ぐ
+    let stream = connect_resolved(
+        "t445-v6-only.invalid",
+        vec![closed_v6_addr, live_v6_addr],
+        Duration::from_secs(5),
+    )
+    .expect("IPv6-only host should still connect");
+    assert_eq!(stream.peer_addr().unwrap(), live_v6_addr);
+    assert!(stream.peer_addr().unwrap().is_ipv6());
+}
+
+/// T44.5: canary 監視が外れているとき、または `note_canary_ipv6(true)` で `v4_first` が解けたときは
+/// 通常の交互配置に戻る。
+#[cfg(target_os = "linux")]
+#[test]
+fn normal_interleaving_resumes_when_v4_first_lifted_or_canary_inactive() {
+    let _guard = IPV6_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset_ipv6_state();
+    let Ok(live_v6) = TcpListener::bind("[::1]:0") else {
+        eprintln!("no IPv6 loopback; skipping");
+        return;
+    };
+    let live_v6_addr = live_v6.local_addr().unwrap();
+    let live_v4 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_v4_addr = live_v4.local_addr().unwrap();
+    let dead_v4 = super::tests::RefusedPort::reserve();
+    let dead_v4_addr = dead_v4.addr();
+
+    // (1) `v4_first` でも canary が動いていない (`probe_by == "request"`):
+    //     探りの時刻前でなくても交互配置が残るので、IPv4 失敗後に IPv6 で拾える
+    force_v4_first();
+    let now = crate::clock::now_epoch();
+    POLICY.probe_at.store(now + PROBE_SECS, Ordering::Relaxed);
+    assert!(ipv6_status_json().contains(",\"probe_by\":\"request\","));
+    let stream = connect_resolved(
+        "t445-no-canary.invalid",
+        vec![dead_v4_addr, live_v6_addr],
+        Duration::from_secs(5),
+    )
+    .expect("without canary, interleaving falls back to IPv6");
+    assert_eq!(stream.peer_addr().unwrap(), live_v6_addr);
+    assert!(!ipv6_v4_first(), "IPv6 が勝ったので v4_first は解ける");
+
+    // (2) `v4_first` + canary 監視中から `note_canary_ipv6(true)` で解けた直後:
+    //     即座に IPv6 先頭の交互配置に戻る
+    reset_ipv6_state();
+    force_v4_first();
+    note_canary_ipv6(false);
+    note_canary_ipv6(true);
+    assert!(!ipv6_v4_first());
+    let stream = connect_resolved(
+        "t445-lifted.invalid",
+        vec![live_v4_addr, live_v6_addr],
+        Duration::from_secs(5),
+    )
+    .expect("IPv6 should win once v4_first is lifted");
+    assert_eq!(stream.peer_addr().unwrap(), live_v6_addr);
+    assert_eq!(ipv6_counters(), [1, 1, 0], "{}", ipv6_status_json());
+}
+
 /// T12.2 の計測: 負けた Happy Eyeballs の試行がスレッドと fd を何本残すか。
 ///
 /// 黒穴 `[::1]` (backlog 0 を 1 本で埋めたもの) + 生きた `127.0.0.1` の 2 候補へ

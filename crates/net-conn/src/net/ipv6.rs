@@ -24,6 +24,17 @@ pub fn ipv6_enabled() -> bool {
     IPV6_ENABLED.load(Ordering::Relaxed)
 }
 
+/// 候補列の並べ方 ([`Ipv6Policy::candidate_plan`] の答え。T44.5)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CandidatePlan {
+    /// IPv6 を先頭にして交互に並べる (RFC 8305 §4)。
+    InterleaveV6First,
+    /// IPv4 を先頭にして交互に並べる (RFC 8305 §8)。
+    InterleaveV4First,
+    /// `v4_first` かつ canary 監視中: IPv4 候補があれば IPv6 を除いて IPv4 だけで競う (IPv6 のみはそのまま)。
+    V4OnlyIfAvailable,
+}
+
 /// IPv6 の試行がこれだけ**続けて**負けたら、初めて見るホストも IPv4 を先頭にする (T12.1)。
 pub(super) const LOSS_LIMIT: u64 = 3;
 /// IPv4 を先頭にしている間、この秒数に 1 回だけ IPv6 を先頭に戻して試す (生き返れば自然に戻る)。
@@ -151,20 +162,8 @@ impl Ipv6Policy {
         at != 0 && now.saturating_sub(at) < PROBE_SECS
     }
 
-    /// 記憶の無いホストで IPv6 を先頭に置くか。IPv4 を先頭にしている間も
-    /// [`PROBE_SECS`] に 1 回だけ `true` を返して IPv6 を試す (勝てば解除される)。
-    ///
-    /// **canary が IPv6 を探っている間は利用者の経路で探らない** (T17.7。探りの 1 本は
-    /// `stagger()` ぶん利用者を待たせるため)。解除は canary の 1 本が繋がったとき
-    /// ([`Ipv6Policy::note_canary`])。`now` は `v4_first` のときだけ読む (時計は閉包で受ける)。
-    pub(super) fn first_for_new_host(&self, now: impl FnOnce() -> u64) -> bool {
-        if !self.v4_first() {
-            return true;
-        }
-        let now = now();
-        if self.probe_by_canary(now) {
-            return false;
-        }
+    /// `v4_first` かつ canary が見ていないときに、[`PROBE_SECS`] に 1 回の探り枠を取る (T12.1 / T18.1)。
+    fn try_request_probe(&self, now: u64) -> bool {
         let at = self.probe_at.load(Ordering::Relaxed);
         let probe = now >= at
             && self
@@ -179,6 +178,60 @@ impl Ipv6Policy {
             self.request_probe_at.store(now, Ordering::Relaxed);
         }
         probe
+    }
+
+    /// 候補列をどう並べるかを決める (T44.5)。
+    ///
+    /// - `preferred == Some(true)` なら IPv6 先頭で交互配置 (時計も全体の状態も読まない)
+    /// - `v4_first` でなければ `preferred` に従って通常の交互配置 (時計を読まない)
+    /// - `v4_first` かつ canary 監視中 (`probe_by_canary`) なら IPv4 候補がある限り IPv6 を除く
+    ///   (IPv4 の 1 本目が `stagger()` 以上かかっても黒穴の IPv6 候補を起動せず、次の IPv4 を遅らせない)
+    /// - `v4_first` で canary が見ていないときは `preferred == Some(false)` なら IPv4 先頭の交互配置、
+    ///   `None` なら [`PROBE_SECS`] に 1 回だけ IPv6 先頭で探る (T12.1 / T17.7)
+    pub(super) fn candidate_plan(
+        &self,
+        preferred: Option<bool>,
+        now: impl FnOnce() -> u64,
+    ) -> CandidatePlan {
+        if preferred == Some(true) {
+            return CandidatePlan::InterleaveV6First;
+        }
+        if !self.v4_first() {
+            return match preferred {
+                Some(false) => CandidatePlan::InterleaveV4First,
+                _ => CandidatePlan::InterleaveV6First,
+            };
+        }
+        let now = now();
+        if self.probe_by_canary(now) {
+            return CandidatePlan::V4OnlyIfAvailable;
+        }
+        if preferred == Some(false) {
+            return CandidatePlan::InterleaveV4First;
+        }
+        if self.try_request_probe(now) {
+            CandidatePlan::InterleaveV6First
+        } else {
+            CandidatePlan::InterleaveV4First
+        }
+    }
+
+    /// 記憶の無いホストで IPv6 を先頭に置くか。IPv4 を先頭にしている間も
+    /// [`PROBE_SECS`] に 1 回だけ `true` を返して IPv6 を試す (勝てば解除される)。
+    ///
+    /// **canary が IPv6 を探っている間は利用者の経路で探らない** (T17.7。探りの 1 本は
+    /// `stagger()` ぶん利用者を待たせるため)。解除は canary の 1 本が繋がったとき
+    /// ([`Ipv6Policy::note_canary`])。`now` は `v4_first` のときだけ読む (時計は閉包で受ける)。
+    #[cfg(test)]
+    pub(super) fn first_for_new_host(&self, now: impl FnOnce() -> u64) -> bool {
+        if !self.v4_first() {
+            return true;
+        }
+        let now = now();
+        if self.probe_by_canary(now) {
+            return false;
+        }
+        self.try_request_probe(now)
     }
 
     /// `/status` の `"ipv6"` 要素 (組み立ては `/status` のときだけ)。
@@ -268,7 +321,13 @@ pub fn note_canary_ipv6(connected: bool) {
     }
 }
 
+/// 今の状態とホストごとの記憶から候補列の並べ方を決める ([`Ipv6Policy::candidate_plan`])。
+pub(super) fn candidate_plan(preferred: Option<bool>) -> CandidatePlan {
+    POLICY.candidate_plan(preferred, crate::clock::now_epoch)
+}
+
 /// 記憶の無いホストで IPv6 を先頭に置くか ([`Ipv6Policy::first_for_new_host`] を今の時刻で)。
+#[cfg(test)]
 pub(super) fn ipv6_first_for_new_host() -> bool {
     POLICY.first_for_new_host(crate::clock::now_epoch)
 }
@@ -373,6 +432,74 @@ mod tests {
         assert_eq!(
             p.status_json(T0),
             "{\"attempts\":1,\"wins\":1,\"losses\":0,\"v4_first\":false,\"probe_by\":\"request\",\"request_probes\":0,\"request_probe_at\":0}"
+        );
+    }
+
+    /// `v4_first` かつ canary 監視中だけ `V4OnlyIfAvailable` を選び、解除や canary 失効で交互配置に戻る (T44.5)。
+    #[test]
+    fn candidate_plan_excludes_v6_only_when_v4_first_and_canary_active() {
+        let p = Ipv6Policy::new();
+        // 起動直後 (`v4_first` でない): 時計を読まずに通常の交互配置
+        assert_eq!(
+            p.candidate_plan(None, || panic!("v4_first でなければ時計は読まない")),
+            CandidatePlan::InterleaveV6First
+        );
+        assert_eq!(
+            p.candidate_plan(Some(false), || panic!("v4_first でなければ時計は読まない")),
+            CandidatePlan::InterleaveV4First
+        );
+        assert_eq!(
+            p.candidate_plan(Some(true), || panic!(
+                "preferred=Some(true) は時計を読まない"
+            )),
+            CandidatePlan::InterleaveV6First
+        );
+
+        // 3 連敗で `v4_first`、canary 監視中 (`probe_by_canary == true`)
+        for _ in 0..LOSS_LIMIT {
+            p.note_loss(|| T0);
+        }
+        assert!(!p.note_canary(T0 + 100, false));
+        assert_eq!(
+            p.candidate_plan(None, || T0 + 100),
+            CandidatePlan::V4OnlyIfAvailable
+        );
+        assert_eq!(
+            p.candidate_plan(Some(false), || T0 + 100),
+            CandidatePlan::V4OnlyIfAvailable
+        );
+        assert_eq!(
+            p.candidate_plan(Some(true), || panic!(
+                "preferred=Some(true) は時計を読まない"
+            )),
+            CandidatePlan::InterleaveV6First
+        );
+
+        // canary が 600 秒たって古くなれば通常の交互配置に戻る (`Some(false)` は探り枠を消費しない)
+        assert_eq!(
+            p.candidate_plan(Some(false), || T0 + 100 + PROBE_SECS),
+            CandidatePlan::InterleaveV4First
+        );
+        assert_eq!(p.request_probes.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            p.candidate_plan(None, || T0 + 100 + PROBE_SECS),
+            CandidatePlan::InterleaveV6First
+        );
+        assert_eq!(p.request_probes.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            p.candidate_plan(None, || T0 + 100 + PROBE_SECS),
+            CandidatePlan::InterleaveV4First
+        );
+
+        // canary が繋がって `v4_first` が解けたら即座に通常の交互配置へ戻る
+        assert!(p.note_canary(T0 + 100 + PROBE_SECS + 10, true));
+        assert_eq!(
+            p.candidate_plan(None, || panic!("解除後は時計を読まない")),
+            CandidatePlan::InterleaveV6First
+        );
+        assert_eq!(
+            p.candidate_plan(Some(false), || panic!("解除後は時計を読まない")),
+            CandidatePlan::InterleaveV4First
         );
     }
 }
