@@ -62,7 +62,7 @@ impl Pool {
 
     /// 捨てるアイドル接続を見せる先を挿す (**作った直後に 1 回だけ**。T14.5)。
     ///
-    /// 呼ばれるのは「期限切れ」と「相手が閉じていた」を捨てるときだけで、
+    /// 呼ばれるのは「期限切れ」「相手が閉じていた」「上限による押し出し」を捨てるときだけで、
     /// 使い回せた接続 (熱い経路) では 1 度も通らない。
     pub fn on_discard(&mut self, f: OnDiscard) {
         self.discard = Some(f);
@@ -133,34 +133,46 @@ impl Pool {
         if !self.enabled() || !stream.buffer().is_empty() {
             return;
         }
-        // 全体の上限に達していたら、この接続はプールに入れずに閉じる
+        // 全体の上限に達していたら、この接続はプールに入れずに閉じる (ロック前の速い弾き)
         if self.total.load(Ordering::Relaxed) >= self.max_total {
             return;
         }
         let now = Instant::now();
-        let mut idle = self.idle.locked();
-        // ロックを持つ時間を短くする: 既にある行はキーを作り直さず、期限切れの掃除は
-        // sweep() に任せて上限だけ見る (このロックは全接続スレッドが 1 要求に 2 回取る)
-        let queue = match idle.get_mut(host) {
-            Some(q) => q,
-            None => idle.entry(host.to_string()).or_default(),
-        };
-        let mut dropped = 0usize;
-        while queue.len() >= self.max_per_host {
-            if queue.pop_front().is_some() {
-                dropped += 1;
+        let mut evicted = Vec::new();
+        {
+            let mut idle = self.idle.locked();
+            // ロック前に確認した直後に他スレッドが上限まで埋めた場合もここで弾く
+            let current = self.total.load(Ordering::Relaxed);
+            if current >= self.max_total {
+                drop(idle);
+                drop(stream);
+                return;
             }
+            // ロックを持つ時間を短くする: 既にある行はキーを作り直さず、期限切れの掃除は
+            // sweep() に任せて上限だけ見る (このロックは全接続スレッドが 1 要求に 2 回取る)
+            let queue = match idle.get_mut(host) {
+                Some(q) => q,
+                None => idle.entry(host.to_string()).or_default(),
+            };
+            while queue.len() >= self.max_per_host {
+                if let Some(old) = queue.pop_front() {
+                    evicted.push(old);
+                }
+            }
+            queue.push_back(Idle {
+                stream,
+                since: now,
+                timeout,
+            });
+            // ロックの中で total を更新する (`get` / `sweep` と競合してアンダーフローさせない。T44.1)
+            self.total
+                .store(current - evicted.len() + 1, Ordering::Relaxed);
         }
-        queue.push_back(Idle {
-            stream,
-            since: now,
-            timeout,
-        });
-        drop(idle);
-        self.total.fetch_add(1, Ordering::Relaxed);
-        if dropped > 0 {
-            self.total.fetch_sub(dropped, Ordering::Relaxed);
+        // 押し出した接続の RTT 回収と close(2) はロックの外で行う (T44.1)
+        for old in &evicted {
+            self.note_discard(host, old);
         }
+        drop(evicted);
     }
 
     /// 期限切れを捨てる (`env-reload` スレッドが 30 秒ごとに呼ぶ)。戻り値は捨てた本数。
@@ -169,25 +181,33 @@ impl Pool {
     /// (鍵の `String` を作り直さないため)、掃除しないとホストが増え続けたときに溜まる。
     pub fn sweep(&self) -> usize {
         let now = Instant::now();
-        let mut idle = self.idle.locked();
-        let before: usize = idle.values().map(|q| q.len()).sum();
-        idle.retain(|host, q| {
-            q.retain(|i| {
-                let keep = now.duration_since(i.since) < self.idle_timeout;
-                if !keep {
-                    // 捨てる前にカーネルの RTT を見せる (T14.5)
-                    self.note_discard(host, i);
+        let mut expired = Vec::new();
+        {
+            let mut idle = self.idle.locked();
+            idle.retain(|host, q| {
+                let mut i = 0;
+                while i < q.len() {
+                    if now.duration_since(q[i].since) >= self.idle_timeout {
+                        if let Some(item) = q.remove(i) {
+                            expired.push((host.clone(), item));
+                        }
+                    } else {
+                        i += 1;
+                    }
                 }
-                keep
+                !q.is_empty()
             });
-            !q.is_empty()
-        });
-        let after: usize = idle.values().map(|q| q.len()).sum();
-        drop(idle);
-        let removed = before.saturating_sub(after);
-        if removed > 0 {
-            self.total.fetch_sub(removed, Ordering::Relaxed);
+            // ロックの中で total を更新する (`put` / `get` と競合してアンダーフローさせない。T44.1)
+            if !expired.is_empty() {
+                self.total.fetch_sub(expired.len(), Ordering::Relaxed);
+            }
         }
+        // 期限切れの RTT 回収と close(2) はロックの外で行う (T44.1)
+        let removed = expired.len();
+        for (host, item) in &expired {
+            self.note_discard(host, item);
+        }
+        drop(expired);
         removed
     }
 
@@ -199,6 +219,12 @@ impl Pool {
     #[cfg(test)]
     fn host_rows(&self) -> usize {
         self.idle.locked().len()
+    }
+
+    /// ロック内の実際のアイドル接続本数。`idle_count()` と一致するかを見るテスト用。
+    #[cfg(test)]
+    fn actual_idle_count(&self) -> usize {
+        self.idle.locked().values().map(|q| q.len()).sum()
     }
 }
 
@@ -235,6 +261,7 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+    use std::sync::{Arc, OnceLock, Weak};
 
     fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -427,5 +454,152 @@ mod tests {
             Duration::from_secs(1),
         );
         assert!(!disabled.enabled() && disabled.get("h", Duration::from_secs(1)).is_none());
+    }
+
+    /// `on_discard` が `self.idle` ロックの外で呼ばれることを確かめる (T44.1)。
+    ///
+    /// ロックを持ったまま呼ぶと、コールバック内からの `pool.get()` で即デッドロックする。
+    /// `put` の押し出し・`sweep` の期限切れ・`get` の死んだ接続の 3 経路すべてを検証する。
+    #[test]
+    fn on_discard_runs_outside_lock_without_deadlock() {
+        let pool_ref: Arc<OnceLock<Weak<Pool>>> = Arc::new(OnceLock::new());
+        let discarded = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let mut raw = Pool::with_total(1, 4, Duration::from_millis(30));
+        let ref_cb = Arc::clone(&pool_ref);
+        let disc_cb = Arc::clone(&discarded);
+        raw.on_discard(Box::new(move |host, _tcp| {
+            // ロックの外で呼ばれていれば `get()` (`self.idle.locked()`) はデッドロックしない
+            if let Some(p) = ref_cb.get().and_then(Weak::upgrade) {
+                let _ = p.idle_count();
+                let _ = p.get("nonexistent", Duration::from_secs(1));
+            }
+            disc_cb.locked().push(host.to_string());
+        }));
+        let pool = Arc::new(raw);
+        let _ = pool_ref.set(Arc::downgrade(&pool));
+
+        // 1. put() のホスト上限による押し出し
+        let (c1, _s1) = pair();
+        let (c2, _s2) = pair();
+        pool.put(
+            "evict",
+            BufReader::new(OriginStream::Plain(c1)),
+            Duration::from_secs(5),
+        );
+        pool.put(
+            "evict",
+            BufReader::new(OriginStream::Plain(c2)),
+            Duration::from_secs(5),
+        );
+        assert_eq!(pool.idle_count(), 1);
+        assert_eq!(pool.actual_idle_count(), 1);
+        assert_eq!(discarded.locked().as_slice(), ["evict"]);
+
+        // 2. sweep() の期限切れ
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(pool.sweep(), 1);
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(pool.actual_idle_count(), 0);
+        assert_eq!(discarded.locked().as_slice(), ["evict", "evict"]);
+
+        // 3. get() で相手が閉じた接続を拾ったとき
+        let (c3, s3) = pair();
+        pool.put(
+            "dead",
+            BufReader::new(OriginStream::Plain(c3)),
+            Duration::from_secs(5),
+        );
+        drop(s3);
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(pool.get("dead", Duration::from_secs(5)).is_none());
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(pool.actual_idle_count(), 0);
+        assert_eq!(discarded.locked().as_slice(), ["evict", "evict", "dead"]);
+    }
+
+    /// 複数スレッドから `put` / `get` / `sweep` を同時に叩いても `total` が
+    /// アンダーフローせず、実エントリ数と一致し続けることを確かめる (T44.1)。
+    #[test]
+    fn concurrent_put_get_sweep_never_underflows_total() {
+        const MAX_PER_HOST: usize = 2;
+        const MAX_TOTAL: usize = 6;
+        let pool = Arc::new(Pool::with_total(
+            MAX_PER_HOST,
+            MAX_TOTAL,
+            Duration::from_millis(3),
+        ));
+        let hosts = ["h0", "h1", "h2", "h3"];
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        // 掃除スレッドを 2 本走らせ、put / get と同時に total を減らす競合を作る
+        let mut sweepers = Vec::new();
+        for _ in 0..2 {
+            let p = Arc::clone(&pool);
+            let d = Arc::clone(&done);
+            sweepers.push(std::thread::spawn(move || {
+                while !d.load(Ordering::Relaxed) {
+                    let _ = p.sweep();
+                    let n = p.idle_count();
+                    assert!(
+                        n <= MAX_TOTAL,
+                        "total underflowed or exceeded cap during sweep: {n}"
+                    );
+                    std::thread::yield_now();
+                }
+            }));
+        }
+
+        // ワーカー 4 本が put / get を繰り返す
+        let mut workers = Vec::new();
+        for tid in 0..4 {
+            let p = Arc::clone(&pool);
+            workers.push(std::thread::spawn(move || {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let mut peers = Vec::new();
+                for iter in 0..80 {
+                    let host = hosts[(tid + iter) % hosts.len()];
+                    let stream = match p.get(host, Duration::from_secs(5)) {
+                        Some(s) => s,
+                        None => {
+                            let client = TcpStream::connect(addr).unwrap();
+                            let (server, _) = listener.accept().unwrap();
+                            // ソケット数を抑えるため古い相手側を適宜捨てる
+                            if peers.len() >= 16 {
+                                peers.clear();
+                            }
+                            peers.push(server);
+                            BufReader::new(OriginStream::Plain(client))
+                        }
+                    };
+                    p.put(host, stream, Duration::from_secs(5));
+                    let n = p.idle_count();
+                    assert!(
+                        n <= MAX_TOTAL,
+                        "total underflowed or exceeded cap during put/get: {n}"
+                    );
+                }
+            }));
+        }
+
+        for w in workers {
+            w.join().unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        for s in sweepers {
+            s.join().unwrap();
+        }
+
+        assert_eq!(
+            pool.idle_count(),
+            pool.actual_idle_count(),
+            "idle_count must match actual entries after stress"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        let _ = pool.sweep();
+        assert_eq!(pool.idle_count(), 0);
+        assert_eq!(pool.actual_idle_count(), 0);
+        assert_eq!(pool.host_rows(), 0);
     }
 }
