@@ -26,23 +26,37 @@ const POOL_MAX: usize = 32;
 
 static POOL: Mutex<Vec<Pipe>> = Mutex::new(Vec::new());
 
-/// プールから借りたパイプ。Drop で返す。
-struct Borrowed(Option<Pipe>);
+/// プールから借りたパイプ。空のときだけ Drop で返す。
+///
+/// 未読バイトが残ったままプールへ戻すと、次の応答に前のクライアント向けの
+/// バイトが混ざる (T44.0)。`dirty` が立っている間は戻さず閉じる。
+struct Borrowed {
+    pipe: Option<Pipe>,
+    dirty: bool,
+}
 
 impl Borrowed {
     fn take() -> io::Result<Borrowed> {
         if let Some(p) = POOL.locked().pop() {
-            return Ok(Borrowed(Some(p)));
+            return Ok(Borrowed {
+                pipe: Some(p),
+                dirty: false,
+            });
         }
         let p = Pipe::new_blocking()?;
         p.set_capacity(PIPE_CAPACITY as i32);
-        Ok(Borrowed(Some(p)))
+        Ok(Borrowed {
+            pipe: Some(p),
+            dirty: false,
+        })
     }
 }
 
 impl Drop for Borrowed {
     fn drop(&mut self) {
-        if let Some(p) = self.0.take() {
+        if !self.dirty
+            && let Some(p) = self.pipe.take()
+        {
             let mut pool = POOL.locked();
             if pool.len() < POOL_MAX {
                 pool.push(p);
@@ -69,23 +83,27 @@ pub fn relay(
     guard: &mut proxy_base::minrate::RateGuard,
     timeout: std::time::Duration,
 ) -> io::Result<(u64, bool)> {
-    let borrowed = Borrowed::take()?;
-    let pipe = borrowed.0.as_ref().expect("just taken");
+    let mut borrowed = Borrowed::take()?;
+    let (read_fd, write_fd) = {
+        let pipe = borrowed.pipe.as_ref().expect("just taken");
+        (pipe.read_fd, pipe.write_fd)
+    };
     let mut left = remaining;
     let mut moved = 0u64;
     while left > 0 {
         let want = left.min(PIPE_CAPACITY as u64) as usize;
-        let n = sys::splice_block(from, pipe.write_fd, want)?;
+        let n = sys::splice_block(from, write_fd, want)?;
         if n == 0 {
             // オリジンが Content-Length より早く閉じた
             return Ok((moved, false));
         }
+        borrowed.dirty = true;
         let mut out = n;
         while out > 0 {
             let w = if guard.is_on() {
-                to_client(pipe.read_fd, to, out, guard, timeout)?
+                to_client(read_fd, to, out, guard, timeout)?
             } else {
-                sys::splice_block(pipe.read_fd, to, out)?
+                sys::splice_block(read_fd, to, out)?
             };
             if w == 0 {
                 return Ok((moved, false));
@@ -94,6 +112,7 @@ pub fn relay(
             moved += w as u64;
             left -= w as u64;
         }
+        borrowed.dirty = false;
     }
     Ok((moved, true))
 }
@@ -132,5 +151,102 @@ fn to_client(
         if ready == 0 {
             stuck += waited;
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let client = TcpStream::connect(addr).expect("connect loopback");
+        let (server, _) = listener.accept().expect("accept loopback");
+        (server, client)
+    }
+
+    #[test]
+    fn dirty_pipe_is_not_reused_after_mid_relay_disconnect() {
+        const SIZE: usize = 32 * 1024;
+
+        // 1 回目: オリジンからパイプへ 'A' を積んだ直後にクライアント側が切れて
+        // 未読バイトが残る状況を作る。
+        let (mut origin1_tx, origin1_rx) = tcp_pair();
+        let (mut client1_tx, client1_rx) = tcp_pair();
+
+        // 未読 1 バイトを届けた状態で client1_rx を閉じ、Linux に RST を送らせる。
+        client1_tx.write_all(b"x").expect("prime rst");
+        let mut rx_poll = [sys::PollFd::new(client1_rx.as_raw_fd(), sys::POLLIN)];
+        assert!(
+            sys::poll_fds(&mut rx_poll, 1_000).expect("poll client1_rx") > 0,
+            "client1_rx に未読バイトが届かなかった"
+        );
+        drop(client1_rx);
+        let mut tx_poll = [sys::PollFd::new(client1_tx.as_raw_fd(), sys::POLLIN)];
+        assert!(
+            sys::poll_fds(&mut tx_poll, 1_000).expect("poll client1_tx") > 0,
+            "client1_tx に RST が届かなかった"
+        );
+
+        let t1 = std::thread::spawn(move || {
+            let _ = origin1_tx.write_all(&vec![b'A'; SIZE]);
+        });
+        let mut guard1 =
+            proxy_base::minrate::MinRate::OFF.guard(proxy_base::minrate::Side::Response, 1);
+        let res1 = relay(
+            origin1_rx.as_raw_fd(),
+            client1_tx.as_raw_fd(),
+            SIZE as u64,
+            &mut guard1,
+            Duration::from_secs(5),
+        );
+        t1.join().expect("origin1 thread");
+        assert!(
+            res1.is_err(),
+            "切断済みクライアントへの relay は失敗するはず: {res1:?}"
+        );
+
+        // 2 回目: 別のオリジンから 'B' だけを送る。1 回目の未読 'A' が 1 バイトも
+        // 混ざらず、'B' だけを全量受け取れること。
+        let (mut origin2_tx, origin2_rx) = tcp_pair();
+        let (client2_tx, mut client2_rx) = tcp_pair();
+        let t2 = std::thread::spawn(move || {
+            origin2_tx
+                .write_all(&vec![b'B'; SIZE])
+                .expect("write origin2");
+        });
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::with_capacity(SIZE);
+            client2_rx.read_to_end(&mut got).expect("read client2");
+            got
+        });
+
+        let mut guard2 =
+            proxy_base::minrate::MinRate::OFF.guard(proxy_base::minrate::Side::Response, 2);
+        let (moved, complete) = relay(
+            origin2_rx.as_raw_fd(),
+            client2_tx.as_raw_fd(),
+            SIZE as u64,
+            &mut guard2,
+            Duration::from_secs(5),
+        )
+        .expect("second relay should succeed");
+        drop(client2_tx);
+        t2.join().expect("origin2 thread");
+        let got = reader.join().expect("client2 reader thread");
+
+        assert_eq!(moved, SIZE as u64);
+        assert!(complete);
+        assert_eq!(got.len(), SIZE);
+        assert!(
+            got.iter().all(|&b| b == b'B'),
+            "2 回目の応答に 1 回目の未読バイトが混ざった (先頭 16 B: {:?})",
+            &got[..got.len().min(16)]
+        );
     }
 }
