@@ -239,9 +239,9 @@ fn the_windows_are_five_minutes_and_one_hour() {
     // **T14.32 で 5 秒のリングが 1 時間 (720 本) から 6 時間 (4,320 本) になった**ので、
     // 基準値の窓はリングに切られず 721 本そろう (それ以前は 720 本で頭打ちだった)
     assert_eq!(w5.samples, WINDOW_SECS / 5 + 1);
-    assert_eq!(w5.connect.count, 2 * (WINDOW_SECS / 5 + 1));
+    assert_eq!(u64::from(w5.connect.count), 2 * (WINDOW_SECS / 5 + 1));
     assert_eq!(base.samples, BASE_SECS / 5 + 1, "リングが覆うのは 6 時間");
-    assert_eq!(base.connect.count, 2 * (BASE_SECS / 5 + 1));
+    assert_eq!(u64::from(base.connect.count), 2 * (BASE_SECS / 5 + 1));
     assert_eq!(base.interval_secs, 5);
 }
 

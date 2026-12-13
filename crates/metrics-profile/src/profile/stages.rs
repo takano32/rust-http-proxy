@@ -120,6 +120,6 @@ fn fold_zeros(w: &mut Window, zeros: u32) {
     if zeros == 0 {
         return;
     }
-    w.count += zeros as u64;
-    w.buckets[0] += zeros as u64;
+    w.count = w.count.saturating_add(zeros);
+    w.buckets[0] = w.buckets[0].saturating_add(zeros);
 }

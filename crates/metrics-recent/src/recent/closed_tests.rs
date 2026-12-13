@@ -151,3 +151,63 @@ fn bucket_of_puts_a_value_on_its_first_fitting_bound() {
     assert_eq!(bucket_of(&BYTE_BOUNDS, u64::MAX), BYTE_BUCKETS - 1);
     assert_eq!(bucket_of(&[], 7), 0, "境目が無ければ 1 段だけ");
 }
+
+/// `ClosedCounts` が `u32` 化で 232 B に縮んでいること (T44.4)。
+#[test]
+fn closed_counts_size_is_narrowed() {
+    assert_eq!(std::mem::size_of::<ClosedCounts>(), 232);
+}
+
+/// `ClosedCounts` の件数・区間・`parks` が `u32::MAX` で飽和すること (T44.4)。
+#[test]
+fn closed_counts_saturates_on_u32_overflow() {
+    let mut c = ClosedCounts {
+        closed: u32::MAX,
+        reasons: [u32::MAX; CLOSE_REASONS],
+        life: [u32::MAX; LIFE_BUCKETS],
+        up: [u32::MAX; BYTE_BUCKETS],
+        down: [u32::MAX; BYTE_BUCKETS],
+        life_secs_sum: u64::MAX - 5,
+        parked_secs_sum: u64::MAX - 1,
+        parks: u32::MAX - 1,
+        up_bytes: u64::MAX - 10,
+        down_bytes: u64::MAX - 10,
+    };
+    c.observe(&closed(CloseReason::ClientEof, 10, 20, 30));
+    assert_eq!(c.closed, u32::MAX);
+    assert_eq!(c.reasons[CloseReason::ClientEof.index()], u32::MAX);
+    assert_eq!(c.life[bucket_of(&LIFE_BOUNDS_SECS, 10)], u32::MAX);
+    assert_eq!(c.up[bucket_of(&BYTE_BOUNDS, 20)], u32::MAX);
+    assert_eq!(c.down[bucket_of(&BYTE_BOUNDS, 30)], u32::MAX);
+    assert_eq!(c.parks, u32::MAX);
+    assert_eq!(c.life_secs_sum, u64::MAX);
+    assert_eq!(c.parked_secs_sum, u64::MAX);
+    assert_eq!(c.up_bytes, u64::MAX);
+    assert_eq!(c.down_bytes, u64::MAX);
+
+    let mut a = ClosedCounts {
+        closed: u32::MAX - 1,
+        reasons: [u32::MAX - 1; CLOSE_REASONS],
+        life: [u32::MAX - 1; LIFE_BUCKETS],
+        up: [u32::MAX - 1; BYTE_BUCKETS],
+        down: [u32::MAX - 1; BYTE_BUCKETS],
+        parks: u32::MAX - 1,
+        ..ClosedCounts::default()
+    };
+    let b = ClosedCounts {
+        closed: 5,
+        reasons: [5; CLOSE_REASONS],
+        life: [5; LIFE_BUCKETS],
+        up: [5; BYTE_BUCKETS],
+        down: [5; BYTE_BUCKETS],
+        parks: 5,
+        ..ClosedCounts::default()
+    };
+    a.merge(&b);
+    assert_eq!(a.closed, u32::MAX);
+    assert!(a.reasons.iter().all(|&n| n == u32::MAX));
+    assert!(a.life.iter().all(|&n| n == u32::MAX));
+    assert!(a.up.iter().all(|&n| n == u32::MAX));
+    assert!(a.down.iter().all(|&n| n == u32::MAX));
+    assert_eq!(a.parks, u32::MAX);
+}

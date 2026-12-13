@@ -96,18 +96,19 @@ fn bucket_of(bounds: &[u64], v: u64) -> usize {
 }
 
 /// 「その窓に終わったトンネル」の速さと半閉じ。**累計ではない。**
+/// 件数と区間の欄は `u32` に縮めて常駐メモリを減らし、合計 (`*_sum`) は `u64` のまま残す (T44.4)。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransferCounts {
     /// 終わったトンネルの数 (速さを数えなかったものも含む)
-    pub tunnels: u64,
+    pub tunnels: u32,
     /// 速さを数えたトンネルの数 ([`MIN_BYTES`] 以上運んだもの)
-    pub speed_n: u64,
+    pub speed_n: u32,
     /// 速さの区間 ([`SPEED_BOUNDS_BPS`] + 上限なし)
-    pub speed: [u64; SPEED_BUCKETS],
+    pub speed: [u32; SPEED_BUCKETS],
     /// 半閉じで終わったトンネルの数
-    pub half_close_n: u64,
+    pub half_close_n: u32,
     /// 半閉じからの時間の区間 ([`HALF_CLOSE_BOUNDS_MS`] + 上限なし)
-    pub half_close: [u64; HALF_CLOSE_BUCKETS],
+    pub half_close: [u32; HALF_CLOSE_BUCKETS],
     /// 合計 (平均を出すため。速さを数えたトンネルのぶんだけ)
     pub bytes_sum: u64,
     pub relay_ms_sum: u64,
@@ -132,7 +133,7 @@ impl TransferCounts {
         half_close: Option<Duration>,
         stall_ms: [u32; SIDES],
     ) {
-        self.tunnels += 1;
+        self.tunnels = self.tunnels.saturating_add(1);
         // 詰まりの向き (T14.42)。1 本ごとの値は中継が既に数え終えているので、
         // ここは足し算 2 回だけ (速さと違って足切りも割り算も無い)
         self.stall_client_ms_sum = self
@@ -146,15 +147,17 @@ impl TransferCounts {
             // us で割る (0 us は 1 us 扱い。割り算 1 回で、時計はもう読まない)
             let us = relay.as_micros().max(1).min(u64::MAX as u128) as u64;
             let bps = bytes.saturating_mul(1_000_000) / us;
-            self.speed[bucket_of(&SPEED_BOUNDS_BPS, bps)] += 1;
-            self.speed_n += 1;
+            let sb = bucket_of(&SPEED_BOUNDS_BPS, bps);
+            self.speed[sb] = self.speed[sb].saturating_add(1);
+            self.speed_n = self.speed_n.saturating_add(1);
             self.bytes_sum = self.bytes_sum.saturating_add(bytes);
             self.relay_ms_sum = self.relay_ms_sum.saturating_add(ms(relay));
         }
         if let Some(d) = half_close {
             let took = ms(d);
-            self.half_close[bucket_of(&HALF_CLOSE_BOUNDS_MS, took)] += 1;
-            self.half_close_n += 1;
+            let hb = bucket_of(&HALF_CLOSE_BOUNDS_MS, took);
+            self.half_close[hb] = self.half_close[hb].saturating_add(1);
+            self.half_close_n = self.half_close_n.saturating_add(1);
             self.half_close_ms_sum = self.half_close_ms_sum.saturating_add(took);
         }
     }
@@ -165,7 +168,7 @@ fn ms(d: Duration) -> u64 {
     ((d.as_micros() + 500) / 1000).min(u64::MAX as u128) as u64
 }
 
-fn push_u64_array(out: &mut String, v: &[u64]) {
+fn push_u32_array(out: &mut String, v: &[u32]) {
     out.push('[');
     push_num_array(out, v);
     out.push(']');
@@ -199,14 +202,14 @@ impl Counts for TransferCounts {
 
     /// 粗い解像度へ畳むときは足し合わせる (区間の値なので平均でも最後の値でもない)。
     fn merge(&mut self, o: &TransferCounts) {
-        self.tunnels += o.tunnels;
-        self.speed_n += o.speed_n;
+        self.tunnels = self.tunnels.saturating_add(o.tunnels);
+        self.speed_n = self.speed_n.saturating_add(o.speed_n);
         for (a, b) in self.speed.iter_mut().zip(o.speed.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
-        self.half_close_n += o.half_close_n;
+        self.half_close_n = self.half_close_n.saturating_add(o.half_close_n);
         for (a, b) in self.half_close.iter_mut().zip(o.half_close.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         self.bytes_sum = self.bytes_sum.saturating_add(o.bytes_sum);
         self.relay_ms_sum = self.relay_ms_sum.saturating_add(o.relay_ms_sum);
@@ -226,9 +229,9 @@ impl Counts for TransferCounts {
     /// 1 窓を配列 1 行として書く ([`TRANSFER_KEYS`] の順。先頭は窓の始まりの時刻)。
     fn push_row(&self, out: &mut String, t: u64) {
         let _ = write!(out, "[{},{},{},", t, self.tunnels, self.speed_n);
-        push_u64_array(out, &self.speed);
+        push_u32_array(out, &self.speed);
         let _ = write!(out, ",{},", self.half_close_n);
-        push_u64_array(out, &self.half_close);
+        push_u32_array(out, &self.half_close);
         let _ = write!(
             out,
             ",{},{},{},{},{}]",
@@ -284,7 +287,7 @@ mod tests {
         c.observe(MIN_BYTES - 1, Duration::from_micros(10), None, NO_STALL);
         assert_eq!(c.tunnels, 1);
         assert_eq!(c.speed_n, 0);
-        assert_eq!(c.speed.iter().sum::<u64>(), 0);
+        assert_eq!(c.speed.iter().sum::<u32>(), 0);
         assert_eq!(c.bytes_sum, 0);
         // ちょうど 1 KiB は数える
         c.observe(MIN_BYTES, Duration::from_secs(1), None, NO_STALL);
@@ -345,7 +348,7 @@ mod tests {
         a.merge(&b);
         assert_eq!(a.tunnels, 2);
         assert_eq!(a.speed_n, 2);
-        assert_eq!(a.speed.iter().sum::<u64>(), 2);
+        assert_eq!(a.speed.iter().sum::<u32>(), 2);
         assert_eq!(a.half_close_n, 1);
         assert_eq!(a.bytes_sum, 2 << 20);
         assert_eq!(a.relay_ms_sum, 2000);
@@ -430,5 +433,67 @@ mod tests {
             windows,
             json.len() / windows
         );
+    }
+
+    /// `TransferCounts` が `u32` 化で 160 B に縮んでいること (T44.4)。
+    #[test]
+    fn transfer_counts_size_is_narrowed() {
+        assert_eq!(std::mem::size_of::<TransferCounts>(), 160);
+    }
+
+    /// `TransferCounts` の件数と区間が `u32::MAX` で飽和すること (T44.4)。
+    #[test]
+    fn transfer_counts_saturates_on_u32_overflow() {
+        let mut c = TransferCounts {
+            tunnels: u32::MAX,
+            speed_n: u32::MAX,
+            speed: [u32::MAX; SPEED_BUCKETS],
+            half_close_n: u32::MAX,
+            half_close: [u32::MAX; HALF_CLOSE_BUCKETS],
+            bytes_sum: u64::MAX - 10,
+            relay_ms_sum: u64::MAX - 10,
+            half_close_ms_sum: u64::MAX - 10,
+            stall_client_ms_sum: u64::MAX - 1,
+            stall_origin_ms_sum: u64::MAX - 1,
+        };
+        c.observe(
+            1 << 20,
+            Duration::from_secs(1),
+            Some(Duration::from_millis(50)),
+            [10, 20],
+        );
+        assert_eq!(c.tunnels, u32::MAX);
+        assert_eq!(c.speed_n, u32::MAX);
+        assert!(c.speed.iter().all(|&n| n == u32::MAX));
+        assert_eq!(c.half_close_n, u32::MAX);
+        assert!(c.half_close.iter().all(|&n| n == u32::MAX));
+        assert_eq!(c.bytes_sum, u64::MAX);
+        assert_eq!(c.relay_ms_sum, u64::MAX);
+        assert_eq!(c.half_close_ms_sum, u64::MAX);
+        assert_eq!(c.stall_client_ms_sum, u64::MAX);
+        assert_eq!(c.stall_origin_ms_sum, u64::MAX);
+
+        let mut a = TransferCounts {
+            tunnels: u32::MAX - 1,
+            speed_n: u32::MAX - 1,
+            speed: [u32::MAX - 1; SPEED_BUCKETS],
+            half_close_n: u32::MAX - 1,
+            half_close: [u32::MAX - 1; HALF_CLOSE_BUCKETS],
+            ..TransferCounts::default()
+        };
+        let b = TransferCounts {
+            tunnels: 5,
+            speed_n: 5,
+            speed: [5; SPEED_BUCKETS],
+            half_close_n: 5,
+            half_close: [5; HALF_CLOSE_BUCKETS],
+            ..TransferCounts::default()
+        };
+        a.merge(&b);
+        assert_eq!(a.tunnels, u32::MAX);
+        assert_eq!(a.speed_n, u32::MAX);
+        assert!(a.speed.iter().all(|&n| n == u32::MAX));
+        assert_eq!(a.half_close_n, u32::MAX);
+        assert!(a.half_close.iter().all(|&n| n == u32::MAX));
     }
 }

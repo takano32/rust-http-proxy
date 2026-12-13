@@ -127,7 +127,7 @@ fn a_failed_connect_stays_out_of_the_windows_and_the_recent_samples() {
     assert_eq!(iv.wait.count, 0, "累計の `wait`");
     let taken = m.take_interval();
     assert_eq!(taken.connect.count, 0, "区間");
-    assert_eq!(taken.connect.buckets.iter().sum::<u64>(), 0, "区間の区切り");
+    assert_eq!(taken.connect.buckets.iter().sum::<u32>(), 0, "区間の区切り");
     assert_eq!(taken.wait.count, 0, "区間の `wait`");
     assert_eq!(taken.errors, 1, "区間のエラーは増える");
     // 入らない方: 段階の窓 (`/profile`)
@@ -201,7 +201,7 @@ fn successes_are_counted_as_before_next_to_failures() {
     let iv = m.totals();
     assert_eq!((iv.connect.count, iv.connect.ms_sum), (1, 7));
     assert_eq!(iv.connect.ms_max, 7, "失敗の 1.3 秒が最大に出ていない");
-    assert_eq!(iv.connect.buckets.iter().sum::<u64>(), 1);
+    assert_eq!(iv.connect.buckets.iter().sum::<u32>(), 1);
     assert_eq!((iv.wait.count, iv.wait.ms_max), (1, 7));
     assert_eq!(iv.errors, 3);
     assert_eq!(iv.errors_by_cause[ErrCause::Unreachable as usize], 3);

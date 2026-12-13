@@ -61,21 +61,22 @@ pub(crate) const BYTE_BUCKETS: usize = BYTE_BOUNDS.len() + 1;
 ///
 /// 足すのは `proxy_metrics_core::metrics::Metrics::record_closed` = 接続の終了で 1 回だけで、
 /// **既に鍵の内側**なので原子操作もシステムコールも増えない。
+/// 件数と区間の欄は `u32` に縮めて常駐メモリを減らし、合計 (`*_sum` / `*_bytes`) は `u64` のまま残す (T44.4)。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClosedCounts {
     /// 閉じた接続の数
-    pub closed: u64,
+    pub closed: u32,
     /// 閉じた理由別 ([`CLOSE_REASON_NAMES`] の並び)
-    pub reasons: [u64; CLOSE_REASONS],
+    pub reasons: [u32; CLOSE_REASONS],
     /// 寿命の区間 ([`LIFE_BOUNDS_SECS`] + 上限なし)
-    pub life: [u64; LIFE_BUCKETS],
+    pub life: [u32; LIFE_BUCKETS],
     /// 上り / 下りバイトの区間 ([`BYTE_BOUNDS`] + 上限なし)
-    pub up: [u64; BYTE_BUCKETS],
-    pub down: [u64; BYTE_BUCKETS],
+    pub up: [u32; BYTE_BUCKETS],
+    pub down: [u32; BYTE_BUCKETS],
     /// 合計 (平均を出すため)
     pub life_secs_sum: u64,
     pub parked_secs_sum: u64,
-    pub parks: u64,
+    pub parks: u32,
     pub up_bytes: u64,
     pub down_bytes: u64,
 }
@@ -105,32 +106,36 @@ fn bucket_of(bounds: &[u64], v: u64) -> usize {
 impl ClosedCounts {
     /// 閉じた接続 1 本を足す (`/recent` に残す 1 件と同じもの)。
     pub fn observe(&mut self, e: &RecentEntry) {
-        self.closed += 1;
-        self.reasons[e.reason.index()] += 1;
-        self.life[bucket_of(&LIFE_BOUNDS_SECS, e.secs)] += 1;
-        self.up[bucket_of(&BYTE_BOUNDS, e.up)] += 1;
-        self.down[bucket_of(&BYTE_BOUNDS, e.down)] += 1;
+        self.closed = self.closed.saturating_add(1);
+        let reason = e.reason.index();
+        self.reasons[reason] = self.reasons[reason].saturating_add(1);
+        let life = bucket_of(&LIFE_BOUNDS_SECS, e.secs);
+        self.life[life] = self.life[life].saturating_add(1);
+        let up = bucket_of(&BYTE_BOUNDS, e.up);
+        self.up[up] = self.up[up].saturating_add(1);
+        let down = bucket_of(&BYTE_BOUNDS, e.down);
+        self.down[down] = self.down[down].saturating_add(1);
         self.life_secs_sum = self.life_secs_sum.saturating_add(e.secs);
         self.parked_secs_sum = self.parked_secs_sum.saturating_add(e.parked_secs);
-        self.parks = self.parks.saturating_add(e.parks as u64);
+        self.parks = self.parks.saturating_add(e.parks);
         self.up_bytes = self.up_bytes.saturating_add(e.up);
         self.down_bytes = self.down_bytes.saturating_add(e.down);
     }
 
     /// 粗い解像度へ畳むときは足し合わせる (区間の値なので平均でも最後の値でもない)。
     pub fn merge(&mut self, o: &ClosedCounts) {
-        self.closed += o.closed;
+        self.closed = self.closed.saturating_add(o.closed);
         for (a, b) in self.reasons.iter_mut().zip(o.reasons.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         for (a, b) in self.life.iter_mut().zip(o.life.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         for (a, b) in self.up.iter_mut().zip(o.up.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         for (a, b) in self.down.iter_mut().zip(o.down.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         self.life_secs_sum = self.life_secs_sum.saturating_add(o.life_secs_sum);
         self.parked_secs_sum = self.parked_secs_sum.saturating_add(o.parked_secs_sum);
@@ -147,13 +152,13 @@ impl ClosedCounts {
     pub fn push_row(&self, out: &mut String, t: u64) {
         use std::fmt::Write as _;
         let _ = write!(out, "[{},{},", t, self.closed);
-        push_u64_array(out, &self.reasons);
+        push_u32_array(out, &self.reasons);
         out.push(',');
-        push_u64_array(out, &self.life);
+        push_u32_array(out, &self.life);
         out.push(',');
-        push_u64_array(out, &self.up);
+        push_u32_array(out, &self.up);
         out.push(',');
-        push_u64_array(out, &self.down);
+        push_u32_array(out, &self.down);
         let _ = write!(
             out,
             ",{},{},{},{},{}]",
@@ -177,7 +182,7 @@ pub const CLOSED_KEYS: [&str; 11] = [
     "down_bytes",
 ];
 
-fn push_u64_array(out: &mut String, v: &[u64]) {
+fn push_u32_array(out: &mut String, v: &[u32]) {
     use std::fmt::Write as _;
     out.push('[');
     for (i, n) in v.iter().enumerate() {

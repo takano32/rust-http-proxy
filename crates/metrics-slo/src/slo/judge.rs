@@ -53,13 +53,13 @@ impl Verdict {
 
 /// 標本 1 本を 4 つの閾に当てる (**時計もリングも触らない**ので試験しやすい)。
 pub fn judge(th: &Thresholds, s: &Sample) -> Verdict {
-    let connects = s.connect.count;
+    let connects = u64::from(s.connect.count);
     // 名前解決に失敗した試み (T28.45 の E1)。メール宛の総当たりの NXDOMAIN は
     // 「客が無い名前を頼んだ」もので、プロキシの速さとも失敗とも関係が無い
     let dns_failed = s.errors_by_cause[crate::metrics::ErrCause::Dns as usize].min(s.errors);
     let resolved_errors = s.errors - dns_failed;
     // 試み = 確立 + 転送 + エラー − 名前解決の失敗 (T20.4・T28.45)
-    let attempts = (connects + s.forward.count + s.errors) - dns_failed;
+    let attempts = (connects + u64::from(s.forward.count) + s.errors) - dns_failed;
     // **443・80 宛てだけ** (T30.3。利用者の決定): 443・80 以外の試みとそのエラーを引く。
     // T30.3 より前の標本はどちらも 0 = 全部のポート (旧の数え方) のまま
     let web_errors = resolved_errors - s.other_port_errors.min(resolved_errors);

@@ -215,7 +215,7 @@ impl Summary {
 
     /// 確立した CONNECT の本数。
     pub fn connects(&self) -> u64 {
-        self.connect.count
+        u64::from(self.connect.count)
     }
 
     /// 名前解決のミス ÷ 確立した CONNECT (T14.0 の 0.55)。
@@ -322,7 +322,7 @@ pub fn of(h: &History, p: &Params) -> Summary {
         let mut counts: Vec<u64> = ring
             .iter()
             .filter(in_window)
-            .map(|s| s.connect.count)
+            .map(|s| u64::from(s.connect.count))
             .collect();
         normal_limit(burst_limit(interval), &mut counts)
     });
@@ -336,7 +336,7 @@ pub fn of(h: &History, p: &Params) -> Summary {
     };
     for s in ring.iter().filter(in_window) {
         // 平常時の標本だけ (T14.0 / T29.13)。外した数も返す
-        if limit.is_some_and(|l| s.connect.count >= l) {
+        if limit.is_some_and(|l| u64::from(s.connect.count) >= l) {
             out.burst_samples += 1;
             continue;
         }

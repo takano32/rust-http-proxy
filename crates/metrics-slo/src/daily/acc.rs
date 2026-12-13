@@ -119,7 +119,7 @@ impl Acc {
     /// (T29.33。その日のうちこのプロセスが動いていた時間だけ)。
     pub(super) fn line(&self, version: &str, rate_hours: [[u32; 2]; crate::slo::RATES]) -> String {
         let (y, mo, d, ..) = crate::log::civil_from_epoch(self.day.saturating_mul(SECS_PER_DAY));
-        let connects = self.connect.count;
+        let connects = u64::from(self.connect.count);
         let dns_per = if connects == 0 {
             0.0
         } else {

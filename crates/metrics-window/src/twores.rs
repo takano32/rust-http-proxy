@@ -146,7 +146,7 @@ pub(crate) fn push_str_array(out: &mut String, names: &[&str]) {
 }
 
 /// `1,2,…` (括弧は書かない)。
-pub(crate) fn push_num_array(out: &mut String, v: &[u64]) {
+pub(crate) fn push_num_array<T: std::fmt::Display>(out: &mut String, v: &[T]) {
     for (i, n) in v.iter().enumerate() {
         if i > 0 {
             out.push(',');

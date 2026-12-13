@@ -252,9 +252,9 @@ fn the_summary_response_fits_in_4_kib() {
         ..Sample::default()
     };
     for b in s.connect.buckets.iter_mut() {
-        *b = 999_999_999;
+        *b = 300_000_000;
     }
-    s.connect.count = 12_999_998_987;
+    s.connect.count = 3_900_000_000;
     s.connect.ms_sum = 3_333_333_333_333;
     s.connect.ms_max = 30_000;
     s.forward = s.connect;

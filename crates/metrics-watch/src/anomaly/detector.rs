@@ -285,7 +285,7 @@ impl Detector {
             && p95 >= CONNECT_MIN_MS
             && base.conn_excess.count > 0
             && connect_is_slow(p95, p95_ref)
-            && w5.conn_excess.count >= CONNECT_MIN_SAMPLES;
+            && u64::from(w5.conn_excess.count) >= CONNECT_MIN_SAMPLES;
         // (2) 名前解決に**成功した**ミスだけで読む (T32.16)。0.30.4 の 62 件は nxdomain の
         // 2 秒級の失敗 (`imap.froggy.com.au` の 2,151 ms など) で鳴っていた。失敗の遅さは
         // 客の頼んだ名前の都合で、利用者の待ちではない (`errors` と同じく `/slo` の数え方)。

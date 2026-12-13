@@ -47,34 +47,43 @@ pub const DEFAULT_N: usize = RESOLUTIONS[0].1;
 /// **その窓で観測した最大値で頭打ちにする** (件数が少ないとき区間の上端が出ないように)。
 pub const WINDOW_BOUNDS_MS: [u64; 12] = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000];
 
+/// `u64` を `u32` に飽和させる (T44.4)。
+#[inline]
+fn sat_u32(v: u64) -> u32 {
+    v.min(u32::MAX as u64) as u32
+}
+
 /// 「その区間の」応答時間 (件数・合計・最大・区間ごとの件数)。累計ではない。
+///
+/// 件数・最大 ms・区間ごとの件数は `u32` に縮めて常駐メモリを減らす (T44.4)。
+/// 合計 (`ms_sum`) は長い期間を畳んでも溢れないよう `u64` のまま。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Window {
-    pub count: u64,
+    pub count: u32,
     pub ms_sum: u64,
-    pub ms_max: u64,
-    pub buckets: [u64; WINDOW_BOUNDS_MS.len() + 1],
+    pub ms_max: u32,
+    pub buckets: [u32; WINDOW_BOUNDS_MS.len() + 1],
 }
 
 impl Window {
     pub fn observe(&mut self, ms: u64) {
-        self.count += 1;
-        self.ms_sum += ms;
-        self.ms_max = self.ms_max.max(ms);
+        self.count = self.count.saturating_add(1);
+        self.ms_sum = self.ms_sum.saturating_add(ms);
+        self.ms_max = self.ms_max.max(sat_u32(ms));
         let idx = WINDOW_BOUNDS_MS
             .iter()
             .position(|&b| ms <= b)
             .unwrap_or(WINDOW_BOUNDS_MS.len());
-        self.buckets[idx] += 1;
+        self.buckets[idx] = self.buckets[idx].saturating_add(1);
     }
 
     /// 粗い解像度へ畳むときは足し合わせる (区間の値なので平均でも最後の値でもない)。
     pub fn merge(&mut self, o: &Window) {
-        self.count += o.count;
-        self.ms_sum += o.ms_sum;
+        self.count = self.count.saturating_add(o.count);
+        self.ms_sum = self.ms_sum.saturating_add(o.ms_sum);
         self.ms_max = self.ms_max.max(o.ms_max);
         for (a, b) in self.buckets.iter_mut().zip(o.buckets.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
     }
 
@@ -97,6 +106,7 @@ impl Window {
             if n == 0 {
                 continue;
             }
+            let n = n as u64;
             if (seen + n) as f64 >= rank {
                 let lo = if i == 0 {
                     0.0
@@ -117,24 +127,27 @@ impl Window {
     }
 
     /// **呼ぶのは 1 つ上の層の `history::Sample` だけ** (T14.55 でクレートを割るまでは
-    /// 同じクレートの中の `fn` だった)。
+    /// 同じクレートの中の `fn` だった)。`.rrd` の互換のため 16 項目とも `u64` で書く (T44.4)。
     pub fn encode(&self, e: &mut Enc) {
-        e.u64(self.count).u64(self.ms_sum).u64(self.ms_max);
+        e.u64(self.count as u64)
+            .u64(self.ms_sum)
+            .u64(self.ms_max as u64);
         for b in self.buckets {
-            e.u64(b);
+            e.u64(b as u64);
         }
     }
 
-    /// **呼ぶのは 1 つ上の層の `history::Sample` だけ** (T14.55)。
+    /// **呼ぶのは 1 つ上の層の `history::Sample` だけ** (T14.55)。`.rrd` の 16 項目を `u64` で読み、
+    /// `u32` の欄は飽和させて収める (T44.4)。
     pub fn decode(d: &mut Dec<'_>) -> Window {
         let mut w = Window {
-            count: d.u64(),
+            count: sat_u32(d.u64()),
             ms_sum: d.u64(),
-            ms_max: d.u64(),
+            ms_max: sat_u32(d.u64()),
             ..Window::default()
         };
         for b in w.buckets.iter_mut() {
-            *b = d.u64();
+            *b = sat_u32(d.u64());
         }
         w
     }
@@ -149,5 +162,79 @@ impl Window {
             let _ = write!(out, "{}", b);
         }
         out.push(']');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Window` が 72 B 以下に収まっていること (T44.4)。
+    #[test]
+    fn window_size_stays_within_seventy_two_bytes() {
+        assert_eq!(std::mem::size_of::<Window>(), 72);
+        assert!(std::mem::size_of::<Window>() <= 72);
+    }
+
+    /// `u32` に縮めた件数・最大 ms・区間が溢れずに飽和すること (T44.4)。
+    #[test]
+    fn observe_and_merge_saturate_on_overflow() {
+        let mut w = Window {
+            count: u32::MAX,
+            ms_sum: u64::MAX - 5,
+            ms_max: u32::MAX - 1,
+            buckets: [u32::MAX; WINDOW_BOUNDS_MS.len() + 1],
+        };
+        w.observe(u64::from(u32::MAX) + 100);
+        assert_eq!(w.count, u32::MAX);
+        assert_eq!(w.ms_sum, u64::MAX);
+        assert_eq!(w.ms_max, u32::MAX);
+        assert_eq!(w.buckets[WINDOW_BOUNDS_MS.len()], u32::MAX);
+
+        let mut a = Window {
+            count: u32::MAX - 2,
+            ms_sum: u64::MAX - 10,
+            ms_max: 500,
+            buckets: [u32::MAX - 1; WINDOW_BOUNDS_MS.len() + 1],
+        };
+        let b = Window {
+            count: 10,
+            ms_sum: 20,
+            ms_max: 900,
+            buckets: [5; WINDOW_BOUNDS_MS.len() + 1],
+        };
+        a.merge(&b);
+        assert_eq!(a.count, u32::MAX);
+        assert_eq!(a.ms_sum, u64::MAX);
+        assert_eq!(a.ms_max, 900);
+        assert!(a.buckets.iter().all(|&n| n == u32::MAX));
+    }
+
+    /// `.rrd` は 16 項目 × 8 B = 128 B のまま往復でき、大きい `u64` は飽和して読めること (T44.4)。
+    #[test]
+    fn rrd_encode_decode_preserves_u64_wire_format() {
+        let mut w = Window::default();
+        w.observe(1);
+        w.observe(12);
+        w.observe(9_999);
+        let mut enc = Enc::new();
+        w.encode(&mut enc);
+        assert_eq!(enc.0.len(), (3 + WINDOW_BOUNDS_MS.len() + 1) * 8);
+        let mut dec = Dec(&enc.0);
+        assert_eq!(Window::decode(&mut dec), w);
+
+        // 旧 `.rrd` に `u32::MAX` 超の値が入っていても飽和して復号できる
+        let big = u64::from(u32::MAX) + 77;
+        let mut raw = Enc::new();
+        raw.u64(big).u64(big).u64(big);
+        for _ in 0..=WINDOW_BOUNDS_MS.len() {
+            raw.u64(big);
+        }
+        let mut d = Dec(&raw.0);
+        let got = Window::decode(&mut d);
+        assert_eq!(got.count, u32::MAX);
+        assert_eq!(got.ms_sum, big);
+        assert_eq!(got.ms_max, u32::MAX);
+        assert!(got.buckets.iter().all(|&n| n == u32::MAX));
     }
 }

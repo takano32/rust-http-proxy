@@ -55,8 +55,8 @@ fn stage_metrics(out: &mut String, m: &Metrics) {
 /// `labels` が空でなければ `le` の前に置く。
 fn window_histogram(out: &mut String, name: &str, labels: &str, w: &crate::history::Window) {
     let mut cum = 0u64;
-    for (i, n) in w.buckets.iter().enumerate() {
-        cum += n;
+    for (i, &n) in w.buckets.iter().enumerate() {
+        cum += u64::from(n);
         let le = match crate::history::WINDOW_BOUNDS_MS.get(i) {
             Some(b) => format!("le=\"{}\"", *b as f64 / 1000.0),
             None => "le=\"+Inf\"".to_string(),
