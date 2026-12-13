@@ -9,6 +9,13 @@ use super::forward::{ForwardParts, first_target, forward_request, shared_for};
 use super::header_read::{HeaderClock, overload, read_headers, refuse_headers};
 use super::request_line::check_request_line;
 
+/// 要求行の前に読み飛ばす連続空行の上限 (T44.2)。
+///
+/// RFC 9112 §2.2 は少なくとも 1 行の空行を読み飛ばすことを許しているが、無制限だと
+/// `\r\n` を送り続けるだけで `HeaderClock` が毎回作り直され、ワーカーや `OVERFLOW_SLOTS` を
+/// 無期限に握れる。上限を越えたら 400 Bad Request で閉じる。
+const MAX_EMPTY_LINES: u8 = 8;
+
 /// 要求を 1 つ処理する。次に何をするかを返す。
 pub(super) fn serve_one(conn: &mut Conn) -> io::Result<Step> {
     let (conn_id, local_port) = (conn.conn_id, conn.accepted.local_port);
@@ -29,6 +36,7 @@ pub(super) fn serve_one(conn: &mut Conn) -> io::Result<Step> {
         cache,
         upstream,
         served,
+        empty_lines,
         read_timeout,
         park,
         workers,
@@ -86,10 +94,27 @@ pub(super) fn serve_one(conn: &mut Conn) -> io::Result<Step> {
     // ここから `Host` を読み終えるまでが `client_read` の段階 (T14.3)。
     // **起点は要求行が届いたところ**で、接続を開けたまま黙っている時間は含めない
     let read_started = profile::mark();
-    // 要求の前の空行は読み飛ばす (RFC 9112 §2.2)
+    // 要求の前の空行は読み飛ばす (RFC 9112 §2.2)。連続し続ける相手は上限で 400 に落とす (T44.2)
     if scratch.request_line.trim().is_empty() {
+        *empty_lines = empty_lines.saturating_add(1);
+        if *empty_lines > MAX_EMPTY_LINES {
+            return peer.refuse(
+                metrics::BadRequestReason::RequestLine,
+                400,
+                "Bad Request",
+                |more| {
+                    log_warn!(
+                        Some(conn_id),
+                        "400 Bad Request: too many leading empty lines (over {}){}",
+                        MAX_EMPTY_LINES,
+                        more
+                    )
+                },
+            );
+        }
         return Ok(Step::Next);
     }
+    *empty_lines = 0;
     // 起動時の自己ベンチ (T14.43) が自分で打った要求は `/status` の合計に数えない
     // (20,000 要求が乗ると、0.015 req/s のデプロイ先では合計が自己ベンチだけになる)。
     // 費用は自己ベンチが回っていないときの原子の読み 1 回

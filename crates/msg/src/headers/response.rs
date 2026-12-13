@@ -174,10 +174,14 @@ fn write_response_lines(
             if let Some(pos) = fold_at {
                 let cont = line.trim_ascii();
                 if !cont.is_empty() {
-                    let mut piece = Vec::with_capacity(cont.len() + 1);
+                    let clean = clean_value(cont);
+                    let mut piece = Vec::with_capacity(clean.len() + 1);
                     piece.push(b' ');
-                    piece.extend_from_slice(cont.as_bytes());
+                    piece.extend_from_slice(clean.as_bytes());
+                    let added = piece.len();
                     out.splice(pos..pos, piece);
+                    // 複数行の継続が逆順にならないよう、次の挿入位置を末尾へ進める (T44.2)
+                    fold_at = Some(pos + added);
                 }
             }
             continue;
@@ -270,7 +274,7 @@ pub fn sanitize_response_head(head: &[u8]) -> ResponseHead {
                 let cont = line.trim_ascii();
                 if !cont.is_empty() {
                     out.lines[i].push(' ');
-                    out.lines[i].push_str(cont);
+                    out.lines[i].push_str(&clean_value(cont));
                 }
             }
             continue;

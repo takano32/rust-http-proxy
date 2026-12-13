@@ -127,6 +127,20 @@ fn write_response_head_unfolds_obs_fold_too() {
 }
 
 #[test]
+fn obs_fold_preserves_multiline_order_and_sanitizes_control_bytes() {
+    // 複数行の obs-fold が逆順にならず、継続行の裸 CR と NUL も SP へ洗浄される (T44.2)
+    let head = b"HTTP/1.1 200 OK\r\nX-A: 1\r\n 2\r\n\t3\r4\0end\r\n 5\r\n\r\n";
+    let mut out = Vec::new();
+    write_response_head::<&str>(&mut out, head, None, &[], &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out),
+        "HTTP/1.1 200 OK\r\nX-A: 1 2 3 4 end 5\r\n\r\n"
+    );
+    let h = sanitize_response_head(head);
+    assert_eq!(h.lines, vec!["X-A: 1 2 3 4 end 5".to_string()]);
+}
+
+#[test]
 fn obs_fold_in_a_response_is_unfolded_with_one_space() {
     // RFC 9112 §5.2: 中継する側は obs-fold を SP 1 個に置き換えてよい。
     // 値を捨てないこと (T19.7)

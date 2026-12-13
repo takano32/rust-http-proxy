@@ -168,4 +168,10 @@ impl Dir {
     pub(super) fn quiet(&self) -> bool {
         self.pending == 0 && !self.src_eof && !self.done
     }
+
+    /// この向きがすでに閉じ始めている (EOF を読んだか完了した) か (T44.2)。
+    #[inline]
+    pub(super) fn closing(&self) -> bool {
+        self.src_eof || self.done
+    }
 }

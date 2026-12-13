@@ -34,6 +34,8 @@ pub struct Conn {
     conn_id: usize,
     /// この接続で処理した要求の数
     served: usize,
+    /// 要求行の前に続いた空行の数 (T44.2)。上限を越えたら 400 で閉じる
+    empty_lines: u8,
     /// 今ソケットに設定してある読み取りタイムアウト (同じ値なら setsockopt を呼ばない)。
     /// `None` は「まだ何も設定していない」、`Some(Duration::ZERO)` は「無期限を設定済み」
     read_timeout: Option<std::time::Duration>,
@@ -301,6 +303,7 @@ impl Conn {
             upstream,
             conn_id,
             served: 0,
+            empty_lines: 0,
             // 継承していれば読み取りタイムアウトはもう載っている (1 要求目の setsockopt が省ける)
             read_timeout: inherited,
             scratch: None,
@@ -695,5 +698,99 @@ mod tests {
         assert_eq!(limiter.open(), 1, "仕事が持ち分を抱えている");
         drop(job);
         assert_eq!(limiter.open(), 0, "呼ばれずに落ちても戻る");
+    }
+
+    /// 要求行の前の空行は 8 行まで読み飛ばし、非空の要求行で数え直し、9 行目で 400 で閉じる (T44.2)。
+    #[test]
+    fn leading_empty_lines_are_capped_at_eight_and_reset_on_request() {
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+
+        fn make_conn() -> (TcpStream, Conn, u16) {
+            let limiter = Limiter::new();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let client = TcpStream::connect(addr).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let config = Arc::new(
+                config::Config::new(
+                    &addr.port().to_string(),
+                    None,
+                    None,
+                    std::time::Duration::from_secs(5),
+                )
+                .unwrap(),
+            );
+            let metrics = Arc::new(metrics::Metrics::new());
+            let cache = Arc::new(Cache::new(config.cache.clone()));
+            let upstream = Arc::new(Upstream {
+                pool: pool::Pool::new(8, std::time::Duration::from_secs(60)),
+                tls: None,
+            });
+            let (open, _) = OpenGuard::acquire(limiter);
+            let conn = Conn::new(
+                server,
+                Accepted {
+                    peer,
+                    local_port: addr.port(),
+                },
+                open,
+                None,
+                config,
+                metrics,
+                cache,
+                upstream,
+                None,
+                Arc::new(workers::Workers::new(0)),
+                None,
+                1,
+                None,
+                false,
+            )
+            .unwrap();
+            (client, conn, addr.port())
+        }
+
+        // 8 行の空行のあとに正当な要求: 8 回は Step::Next、9 回目で空行数が 0 に戻り 200 OK
+        let (mut client, mut conn, port) = make_conn();
+        let req = format!(
+            "{}GET /status HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            "\r\n".repeat(8),
+            port
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        for i in 1..=8 {
+            assert!(
+                matches!(serve_one(&mut conn).unwrap(), Step::Next),
+                "{i} 行目の空行は読み飛ばす"
+            );
+            assert_eq!(conn.empty_lines, i as u8);
+        }
+        assert!(matches!(serve_one(&mut conn).unwrap(), Step::Close(_)));
+        assert_eq!(conn.empty_lines, 0, "非空の要求行で空行数は 0 に戻る");
+        drop(conn);
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK\r\n"),
+            "8 行までは正当な要求を通す: {resp:?}"
+        );
+
+        // 9 行連続の空行: 9 行目で 400 Bad Request を返して閉じる
+        let (mut client, mut conn, _) = make_conn();
+        client.write_all("\r\n".repeat(9).as_bytes()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        for _ in 0..8 {
+            assert!(matches!(serve_one(&mut conn).unwrap(), Step::Next));
+        }
+        assert!(matches!(serve_one(&mut conn).unwrap(), Step::Close(_)));
+        drop(conn);
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "9 行目の空行は 400 で閉じる: {resp:?}"
+        );
     }
 }

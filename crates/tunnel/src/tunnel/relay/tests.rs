@@ -74,7 +74,14 @@ fn budget(
     left: [Option<Duration>; 2],
     events: [i16; 2],
 ) -> (i32, bool) {
-    wait_budget(grace_ms, parkable, timeout_ms, |side| left[side], events)
+    wait_budget(
+        grace_ms,
+        parkable,
+        false,
+        timeout_ms,
+        |side| left[side],
+        events,
+    )
 }
 
 #[test]
@@ -86,7 +93,7 @@ fn wait_budget_reads_the_window_only_for_the_sides_waiting_to_write() {
         Some(Duration::from_millis(20))
     };
     assert_eq!(
-        wait_budget(None, false, 300_000, left, [POLLIN, POLLOUT]),
+        wait_budget(None, false, false, 300_000, left, [POLLIN, POLLOUT]),
         (20, true)
     );
 }
@@ -149,5 +156,48 @@ fn wait_budget_caps_only_the_directions_waiting_to_write() {
             [POLLOUT, 0]
         ),
         (1, true)
+    );
+}
+
+#[test]
+fn dir_closing_and_half_closed_wait_budget_cap_idle_wait() {
+    use crate::sys::{POLLIN, POLLOUT};
+    use wait::HALF_CLOSE_IDLE_MS;
+
+    let mut d = Dir::new(0, 1);
+    assert!(!d.closing());
+    d.src_eof = true;
+    assert!(d.closing());
+    d.src_eof = false;
+    d.done = true;
+    assert!(d.closing());
+
+    let no_rate = |_: usize| None;
+    // 半閉じなら 300 秒のアイドル締め切りを 30 秒に抑え、capped=false (満了で IdleTimeout)
+    assert_eq!(
+        wait_budget(Some(100), false, true, 300_000, no_rate, [POLLIN, 0]),
+        (HALF_CLOSE_IDLE_MS, false)
+    );
+    // 無期限 (-1) でも 30 秒に抑える
+    assert_eq!(
+        wait_budget(None, false, true, -1, no_rate, [POLLIN, 0]),
+        (HALF_CLOSE_IDLE_MS, false)
+    );
+    // もともと 30 秒より短いアイドル設定はそのまま残す
+    assert_eq!(
+        wait_budget(None, false, true, 5_000, no_rate, [POLLIN, 0]),
+        (5_000, false)
+    );
+    // 書き詰まりの最小速度窓がさらに短ければ、そちらで縮めて capped=true にする
+    assert_eq!(
+        wait_budget(
+            None,
+            false,
+            true,
+            300_000,
+            |_| Some(Duration::from_millis(50)),
+            [0, POLLOUT]
+        ),
+        (50, true)
     );
 }

@@ -29,6 +29,8 @@ fn matches_the_previous_implementation_byte_for_byte() {
         b"HTTP/1.1 200 OK\r\nNoColon\r\nA: b\r\n\r\n",
         // CR 無し
         b"HTTP/1.1 204 No Content\nA: b\n\n",
+        // 複数行の obs-fold と継続行の裸 CR / NUL (T44.2)
+        b"HTTP/1.1 200 OK\r\nX-Fold: a\r\n b\r\n\tc\rd\0e\r\n f\r\n\r\n",
     ];
     let extras = [
         Vec::new(),

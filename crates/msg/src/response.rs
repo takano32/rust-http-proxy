@@ -39,6 +39,35 @@ pub fn is_head_too_large(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|i| i.is::<HeadTooLarge>())
 }
 
+/// 最終応答の前に受け付ける連続 1xx 中間応答の上限 (T44.2)。
+///
+/// 無制限だと 100 Continue や 103 Early Hints を送り続けるオリジンで永久に抜けられなくなる。
+/// 越えたら [`TooManyInterims`] の誤りを返し、呼ぶ側は 502 にする。
+pub const MAX_INTERIM_RESPONSES: usize = 16;
+
+/// 連続する 1xx 中間応答が [`MAX_INTERIM_RESPONSES`] を越えた印 (`io::Error` の中身。T44.2)。
+///
+/// 種類は `Other` にしてある (`InvalidData` だと「再利用した接続の読み残し」としてやり直しに回る)。
+#[derive(Debug)]
+pub struct TooManyInterims;
+
+impl std::fmt::Display for TooManyInterims {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "origin sent more than {} consecutive 1xx interim responses",
+            MAX_INTERIM_RESPONSES
+        )
+    }
+}
+
+impl std::error::Error for TooManyInterims {}
+
+/// `e` が [`TooManyInterims`] か。
+pub fn is_too_many_interims(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|i| i.is::<TooManyInterims>())
+}
+
 /// (生バイト列, ステータスコード, 小文字化したヘッダー名と値の組)
 pub type ResponseHead = (Vec<u8>, u16, Vec<(String, String)>);
 
@@ -62,7 +91,8 @@ pub fn read_head<R: BufRead>(reader: &mut R) -> io::Result<(Vec<u8>, u16)> {
 /// `100 Continue` も中継しない (`Expect: 100-continue` には中継の本体が本文を読む前に自分で
 /// 100 を返し、`Expect` の行はオリジンへ転送しない (T28.3)。オリジンが勝手に返した 100 を
 /// 出すと、クライアントには 100 が 2 回届く)。
-/// 1xx は何本でもよく、`on_interim` は届いた順に呼ばれ、その後で最終応答を返す。
+/// 1xx は [`MAX_INTERIM_RESPONSES`] 本まで受け付け、`on_interim` は届いた順に呼ばれ、
+/// その後で最終応答を返す。上限を越えたら [`TooManyInterims`] を返す (T44.2)。
 pub fn read_head_forwarding<R: BufRead, F>(
     reader: &mut R,
     mut on_interim: F,
@@ -70,9 +100,14 @@ pub fn read_head_forwarding<R: BufRead, F>(
 where
     F: FnMut(&[u8], u16) -> io::Result<()>,
 {
+    let mut interims = 0usize;
     loop {
         let (head, status) = read_one_response_head(reader)?;
         if (100..200).contains(&status) && status != 101 {
+            interims += 1;
+            if interims > MAX_INTERIM_RESPONSES {
+                return Err(io::Error::other(TooManyInterims));
+            }
             if status == 100 {
                 log_trace!(None, "skipping interim {} response from the origin", status);
             } else {
@@ -409,5 +444,53 @@ HTTP/1.1 200 OK\r\nX-A: 1\r\nX-Long: 0123456789012345678901234567890123456789\r\
         })
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// T44.2: 連続する 1xx は [`MAX_INTERIM_RESPONSES`] 本まで通し、越えたら [`TooManyInterims`] で止まる。
+    #[test]
+    fn interim_responses_are_capped_at_max_interim_responses() {
+        // ちょうど上限 (16 本。100 と 103 の混在) なら最終応答まで読める
+        let mut raw = Vec::new();
+        for i in 0..MAX_INTERIM_RESPONSES {
+            if i % 2 == 0 {
+                raw.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+            } else {
+                raw.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n");
+            }
+        }
+        raw.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let mut seen = 0usize;
+        let (_, status) = read_head_forwarding(&mut Cursor::new(raw), |_, _| {
+            seen += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(seen, MAX_INTERIM_RESPONSES / 2);
+
+        // 上限 + 1 本の 103 は TooManyInterims (ErrorKind::Other -> 502) で止まり、17 本目は渡さない
+        let mut raw = Vec::new();
+        for _ in 0..=MAX_INTERIM_RESPONSES {
+            raw.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+        }
+        raw.extend_from_slice(b"HTTP/1.1 200 OK\r\n\r\n");
+        let mut seen = 0usize;
+        let err = read_head_forwarding(&mut Cursor::new(raw), |_, _| {
+            seen += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(is_too_many_interims(&err), "{err:?}");
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(seen, MAX_INTERIM_RESPONSES);
+
+        // 読み飛ばす 100 Continue でも上限を越えたら同じ誤りで止まる
+        let mut raw = Vec::new();
+        for _ in 0..=MAX_INTERIM_RESPONSES {
+            raw.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        let err = read_head(&mut Cursor::new(raw)).unwrap_err();
+        assert!(is_too_many_interims(&err), "{err:?}");
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 }

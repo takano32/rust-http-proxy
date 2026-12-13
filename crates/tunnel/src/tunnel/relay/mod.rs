@@ -304,9 +304,11 @@ impl Idle {
                 s.set_relaying(flow.transferred, *spins, last_revents);
             }
             let parkable = grace_ms.is_some() && dirs.iter().all(Dir::quiet);
+            let half_closed = dirs.iter().any(Dir::closing);
             let (wait_ms, capped) = wait_budget(
                 grace_ms,
                 parkable,
+                half_closed,
                 timeout_ms,
                 |side| flow.rate[side].left(),
                 events,

@@ -70,10 +70,19 @@ pub(super) fn poll_set(socks: &[TcpStream; 2], events: [i16; 2]) -> [PollFd; 2] 
     ]
 }
 
+/// 半閉じ (片方向が `src_eof` または `done`) のトンネルをこのスレッドで待つ上限 (T44.2)。
+///
+/// 半閉じのトンネルは預かり所へ預けられない (`Dir::quiet` が偽) ため、通常の
+/// `PROXY_TUNNEL_IDLE_SECS` (既定 300 秒、0 なら無期限) のままだと片側だけ FIN を送って
+/// 黙る相手でワーカー 1 本を長く占有できる。半閉じ後の無通信は最大 30 秒で打ち切る。
+pub(super) const HALF_CLOSE_IDLE: Duration = Duration::from_secs(30);
+pub(super) const HALF_CLOSE_IDLE_MS: i32 = HALF_CLOSE_IDLE.as_millis() as i32;
+
 /// 待つ長さ (ms。負なら無期限) と、最小の速さの窓で縮めたか。
 ///
 /// 両方向とも暇 (`parkable`) なら、待つのは猶予 (`grace_ms`) のあいだだけで、空振りしたら
-/// 預ける。そうでなければ無通信の締め切り (`timeout_ms`)。
+/// 預ける。片方向がすでに閉じ始めている (`half_closed`) なら、無通信の締め切りを
+/// [`HALF_CLOSE_IDLE`] まで縮める (T44.2)。そうでなければ無通信の締め切り (`timeout_ms`)。
 ///
 /// 書けずに待つ向きは、最小の速さの窓の残り (`rate_left(向き)`) より長く眠らない (T29.34)。
 /// 窓の残りを読むのは `POLLOUT` が立っている向きだけ。
@@ -83,12 +92,14 @@ pub(super) fn poll_set(socks: &[TcpStream; 2], events: [i16; 2]) -> [PollFd; 2] 
 pub(super) fn wait_budget(
     grace_ms: Option<i32>,
     parkable: bool,
+    half_closed: bool,
     timeout_ms: i32,
     rate_left: impl Fn(usize) -> Option<Duration>,
     events: [i16; SIDES],
 ) -> (i32, bool) {
     let mut wait_ms = match grace_ms {
         Some(g) if parkable => g,
+        _ if half_closed && !(0..=HALF_CLOSE_IDLE_MS).contains(&timeout_ms) => HALF_CLOSE_IDLE_MS,
         _ => timeout_ms,
     };
     let mut capped = false;
