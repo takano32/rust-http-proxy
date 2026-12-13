@@ -125,11 +125,12 @@ fn test_integration_failures_to_known_peers_are_counted_apart() {
         prom
     );
 
-    // `/history` の列は末尾にあり、443・80 ではないので 0
+    // `/history` に `known_peer_web_errors` の列がある (T44.8 で末尾に `web_dns_slow_misses` が増えたため存在で確かめる)
     let h = endpoint_json(proxy_port, "/history?res=5");
     let keys = json::string_array(&h, "keys");
-    assert_eq!(
-        keys.last().map(String::as_str),
-        Some("known_peer_web_errors")
+    assert!(
+        keys.iter().any(|k| k == "known_peer_web_errors"),
+        "{:?}",
+        keys
     );
 }

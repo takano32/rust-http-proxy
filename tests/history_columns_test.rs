@@ -44,7 +44,7 @@ fn history_json(port: u16) -> String {
     endpoint_json(port, "/history?res=5")
 }
 
-/// `keys` は 58 個で T15.0 の 8 列・T16.0 の 3 列・T28.45 の 5 列・T29.12 の 4 列・T30.3 の 2 列・T32.16 の 1 列・T33.3 の 2 列・T41.1 の 1 列が末尾、`key_kinds` は同じ長さで 6 種類しか出ない。
+/// `keys` は 59 個で T15.0 の 8 列・T16.0 の 3 列・T28.45 の 5 列・T29.12 の 4 列・T30.3 の 2 列・T32.16 の 1 列・T33.3 の 2 列・T41.1 の 1 列・T44.8 の 1 列が末尾、`key_kinds` は同じ長さで 6 種類しか出ない。
 #[test]
 fn test_integration_history_keys_carry_the_new_columns_and_their_kinds() {
     let (port, _metrics) = start_test_proxy_with_history(proxy_config(), TICK);
@@ -52,7 +52,7 @@ fn test_integration_history_keys_carry_the_new_columns_and_their_kinds() {
     let keys = json::string_array(&json, "keys");
     let kinds = json::string_array(&json, "key_kinds");
 
-    assert_eq!(keys.len(), 58, "{:?}", keys);
+    assert_eq!(keys.len(), 59, "{:?}", keys);
     assert_eq!(kinds.len(), keys.len(), "keys {:?} kinds {:?}", keys, kinds);
     assert_eq!(
         &keys[32..40],
@@ -113,9 +113,15 @@ fn test_integration_history_keys_carry_the_new_columns_and_their_kinds() {
     );
     // T41.1 で足した 1 列 (前に一度でもつながった相手への 443・80 宛てのエラー。判定表 `T41` が読む)
     assert_eq!(
-        &keys[57..],
+        &keys[57..58],
         &["known_peer_web_errors"],
         "T41.1 も末尾に足す"
+    );
+    // T44.8 で足した 1 列 (443・80 宛ての 100 ms 以上の遅い DNS ミス数。`dns_slow` が読む)
+    assert_eq!(
+        &keys[58..],
+        &["web_dns_slow_misses"],
+        "T44.8 も末尾に足す"
     );
     // 既存の綴りが 1 つも変わっていないこと (読む側は名前で引く)
     assert_eq!(keys[0], "t");
