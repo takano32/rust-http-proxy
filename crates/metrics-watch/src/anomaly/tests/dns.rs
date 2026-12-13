@@ -267,6 +267,7 @@ fn dns_misses_by_port(other: u64, other_ms: u64, web: u64, web_ms: u64) -> Vec<F
             p.dns_ms_sum = web_ms;
             p.web_dns_misses = 1;
             p.web_dns_ms_sum = web_ms;
+            p.web_dns_slow_misses = u64::from(web_ms >= 100);
         }
         out.extend(feed(&h, &mut d, p));
         t += 5;
@@ -317,6 +318,7 @@ fn dns_slow_says_how_many_misses_to_other_ports_and_failures_it_left_out() {
         p.dns_ms_sum = 400 + 2 * 600 + 2_000;
         p.web_dns_misses = 1;
         p.web_dns_ms_sum = 400;
+        p.web_dns_slow_misses = 1;
         p.dns_fail_misses = 1;
         p.dns_fail_ms_sum = 2_000;
         p.errors = 1;
@@ -354,4 +356,42 @@ fn a_slow_canary_raises_the_dns_threshold() {
     // 速い canary (9 ms) では 100 ms の下限が残る (27 ms には下げない)
     assert_eq!(dns_miss_limit(Some(9)), DNS_MISS_MS);
     assert_eq!(dns_miss_limit(None), DNS_MISS_MS);
+}
+
+/// T44.8: 単発の遅い外れ値 (1 回 1,319 ms) + 速いミス 2 回 (35 ms・23 ms) では `dns_slow` を立てず、
+/// 100 ms 以上の遅いミスが 3 回以上あるときだけ立てる。
+#[test]
+fn a_single_slow_dns_outlier_with_fast_misses_does_not_fire() {
+    let run = |misses: &[(u64, bool)]| -> Vec<Fired> {
+        let h = History::default();
+        let mut d = Detector::new();
+        let (mut t, _) = calm(&h, &mut d, 0, BASE_SECS);
+        let mut out = Vec::new();
+        for &(ms, slow) in misses {
+            let mut p = connects(t, 2, 10);
+            p.dns_misses = 1;
+            p.dns_ms_sum = ms;
+            p.web_dns_misses = 1;
+            p.web_dns_ms_sum = ms;
+            p.web_dns_slow_misses = u64::from(slow);
+            out.extend(feed(&h, &mut d, p));
+            t += 5;
+        }
+        out.retain(|f| f.kind == Kind::DnsSlow);
+        out
+    };
+    // 1 回 1,319 ms + 35 ms + 23 ms (計 3 回・合計 1,377 ms・平均 459 ms だが遅いミスは 1 回) -> 立たない
+    assert!(
+        run(&[(1_319, true), (35, false), (23, false)]).is_empty(),
+        "単発外れ値 + 速いミス 2 回では立たない"
+    );
+    // 遅いミスが 2 回でも立たない
+    assert!(
+        run(&[(700, true), (500, true), (25, false)]).is_empty(),
+        "遅いミス 2 回では立たない"
+    );
+    // 100 ms 以上の遅いミスが 3 回 (計 1,050 ms・平均 350 ms) -> 立つ
+    let fired = run(&[(400, true), (350, true), (300, true)]);
+    assert_eq!(fired.len(), 1, "{:?}", fired);
+    assert_eq!(fired[0].kind, Kind::DnsSlow);
 }

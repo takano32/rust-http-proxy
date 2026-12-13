@@ -63,9 +63,17 @@ struct Page {
     offset: usize,
 }
 
-/// `/profile?res=5|60&n=&offset=&summary=1` を組み立てる。
+/// `/profile?res=5|60&n=&offset=&summary=1&all=1` を組み立てる。
+///
+/// 既定の上限は [`super::recent::MAX_BODY`] (256 KiB)。`?all=1` を付けたときだけ上限を
+/// [`crate::snapshots::DAILY_MAX_FILE`] (8 MiB = `/snapshot` と同じ) に広げて 1 回で全標本を返す (T44.8)。
 pub fn profile(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    profile_within(ep, query, super::recent::MAX_BODY)
+    let limit = if has_flag(query, "all") {
+        crate::snapshots::DAILY_MAX_FILE as usize
+    } else {
+        super::recent::MAX_BODY
+    };
+    profile_within(ep, query, limit)
 }
 
 /// [`profile`](fn@profile) の本体。`limit` は応答の上限 (ふだんは 256 KiB、ディスクに書く
@@ -499,5 +507,49 @@ mod tests {
             "{}",
             out
         );
+    }
+
+    /// T44.8: `/profile?res=60` は既定では 256 KiB で打ち切るが、`?all=1` を付けると
+    /// 8 MiB 上限で全 1,440 標本を 1 回で返し、`shutdown_profile` と 1 バイト違わず一致する。
+    #[test]
+    fn profile_all_flag_returns_all_buckets_without_changing_default() {
+        let m = crate::metrics::Metrics::new();
+        fill_busy_day(&m);
+        let cache = crate::cache::Cache::new(crate::cache::CacheConfig::disabled());
+        let concurrency = || crate::metrics::Concurrency {
+            max_conns: 0,
+            max_threads: 0,
+            live_threads: 0,
+            idle_threads: 0,
+            queued_jobs: 0,
+        };
+        let ep = Endpoint {
+            metrics: &m,
+            cache: &cache,
+            conn_id: 0,
+            port: 8080,
+            host: None,
+            client: None,
+            pac_direct: &[],
+            lite: false,
+            readonly: false,
+            version: "test",
+            build: "test",
+            concurrency: &concurrency,
+        };
+        let default_body = profile(&ep, Some("res=60")).2;
+        assert!(default_body.len() <= super::super::recent::MAX_BODY);
+        assert!(default_body.contains("\"truncated\":true"));
+
+        let all_zero = profile(&ep, Some("res=60&all=0")).2;
+        assert_eq!(all_zero, default_body, "all=0 は既定と同じ");
+
+        let all_body = profile(&ep, Some("res=60&all=1")).2;
+        let limit = crate::snapshots::DAILY_MAX_FILE as usize;
+        let expected = shutdown_profile(&ep, limit);
+        assert_eq!(all_body, expected, "all=1 は shutdown_profile と完全一致");
+        assert!(all_body.len() > super::super::recent::MAX_BODY);
+        assert!(all_body.contains("\"truncated\":false"));
+        assert!(all_body.ends_with("\"next_offset\":null}"));
     }
 }

@@ -77,6 +77,7 @@ fn sample_encoding_round_trips() {
         web_dns_misses: 39,
         web_dns_ms_sum: 40,
         known_peer_web_errors: 41,
+        web_dns_slow_misses: 42,
     };
     let enc = s.encode();
     assert!(
@@ -130,6 +131,7 @@ fn sample_encoding_round_trips() {
     );
     // T41.1 の 1 項目はさらにそのうしろ
     assert_eq!(d.u64(), 41, "`known_peer_web_errors`");
+    assert_eq!(d.u64(), 42, "`web_dns_slow_misses`");
 }
 
 /// 版 3 の予備は **60 項目ぶんで始まり、まだ残っている** (T14.14 の受け入れ基準)。
@@ -257,7 +259,7 @@ fn the_new_columns_fit_in_the_record_slack_and_version3_records_still_decode() {
     let enc = s.encode();
     // (a)
     assert_eq!(
-        SAMPLE_ITEMS - 17 - 16 - 2 - 1 - 2 - 1,
+        SAMPLE_ITEMS - 17 - 16 - 2 - 1 - 2 - 1 - 1,
         86,
         "63 + `wait` の窓 16 + 4 列 + T16.0 の 3 列 (+ T28.45 の 17 + T29.12 の 16 + T30.3 の 2 + T32.16 の 1 + T33.3 の 2 + T41.1 の 1)"
     );
@@ -433,7 +435,7 @@ fn the_connect_minus_rtt_window_fits_in_the_slack_and_older_records_read_it_as_e
     // (d)
     let n = KEYS.len();
     assert_eq!(
-        &KEYS[n - 10..n - 6],
+        &KEYS[n - 11..n - 7],
         &[
             "conn_excesses",
             "conn_excess_ms_sum",
@@ -442,14 +444,14 @@ fn the_connect_minus_rtt_window_fits_in_the_slack_and_older_records_read_it_as_e
         ]
     );
     assert_eq!(
-        &KEY_KINDS[n - 10..n - 6],
+        &KEY_KINDS[n - 11..n - 7],
         &["delta", "delta", "peak", "buckets"]
     );
     let h = History::default();
     h.push(s);
     let json = h.to_json();
     assert!(
-        json.contains(",2,73,70,[0,0,1,0,0,0,1,0,0,0,0,0,0],0,0,0,0,0,0]"),
+        json.contains(",2,73,70,[0,0,1,0,0,0,1,0,0,0,0,0,0],0,0,0,0,0,0,0]"),
         "{}",
         json
     );
@@ -507,7 +509,7 @@ fn the_other_port_counts_fit_in_the_slack_and_older_records_read_them_as_zero() 
     h.push(s);
     let json = h.to_json();
     assert!(
-        json.contains(",1,3,3,[0,0,1,0,0,0,0,0,0,0,0,0,0],9,6,0,0,0,0]"),
+        json.contains(",1,3,3,[0,0,1,0,0,0,0,0,0,0,0,0,0],9,6,0,0,0,0,0]"),
         "{}",
         json
     );
@@ -553,12 +555,12 @@ fn the_failed_dns_ms_fit_in_the_slack_and_older_records_read_them_as_zero() {
     assert_eq!(agg.dns_fail_ms_sum, 2_107);
     // (d)
     let n = KEYS.len();
-    assert_eq!(KEYS[n - 4], "dns_fail_ms_sum");
-    assert_eq!(KEY_KINDS[n - 4], "delta");
+    assert_eq!(KEYS[n - 5], "dns_fail_ms_sum");
+    assert_eq!(KEY_KINDS[n - 5], "delta");
     let h = History::default();
     h.push(s);
     let json = h.to_json();
-    assert!(json.contains(",0,4,2100,0,0,0]"), "{}", json);
+    assert!(json.contains(",0,4,2100,0,0,0,0]"), "{}", json);
 }
 
 /// T33.3 の `web_dns_misses`・`web_dns_ms_sum` (443・80 宛ての、名前解決に成功したミスの回数と ms。`dns_slow` が
@@ -602,12 +604,12 @@ fn the_web_dns_misses_fit_in_the_slack_and_older_records_read_them_as_zero() {
     assert_eq!((agg.web_dns_misses, agg.web_dns_ms_sum), (7, 1_507));
     // (d)
     let n = KEYS.len();
-    assert_eq!(&KEYS[n - 3..n - 1], &["web_dns_misses", "web_dns_ms_sum"]);
-    assert_eq!(&KEY_KINDS[n - 3..n - 1], &["delta", "delta"]);
+    assert_eq!(&KEYS[n - 4..n - 2], &["web_dns_misses", "web_dns_ms_sum"]);
+    assert_eq!(&KEY_KINDS[n - 4..n - 2], &["delta", "delta"]);
     let h = History::default();
     h.push(s);
     let json = h.to_json();
-    assert!(json.contains(",100,5,1500,0]"), "{}", json);
+    assert!(json.contains(",100,5,1500,0,0]"), "{}", json);
 }
 
 /// T41.1 の `known_peer_web_errors` (前に一度でもつながった相手への 443・80 宛ての、名前解決に成功したエラー。
@@ -623,9 +625,9 @@ fn the_known_peer_web_errors_fit_in_the_slack_and_older_records_read_them_as_zer
     s.gauge_n = 1;
     let enc = s.encode();
     // (a)
-    assert_eq!(SAMPLE_ITEMS, 125, "124 + T41.1 の 1");
+    const { assert!(SAMPLE_ITEMS >= 125, "124 + T41.1 の 1 (T44.8 でさらに 1)") };
     assert_eq!(enc.len(), SAMPLE_ITEMS * 8);
-    assert_eq!(SAMPLE_SPARE_ITEMS, 2);
+    const { assert!(SAMPLE_SPARE_ITEMS >= 1, "予備が残る") };
     assert_eq!(Sample::decode(&enc), Some(s));
     // (b)
     let mut old = enc[..124 * 8].to_vec();
@@ -646,10 +648,54 @@ fn the_known_peer_web_errors_fit_in_the_slack_and_older_records_read_them_as_zer
     assert_eq!(agg.known_peer_web_errors, 7);
     // (d)
     let n = KEYS.len();
-    assert_eq!(KEYS[n - 1], "known_peer_web_errors");
+    assert_eq!(KEYS[n - 2], "known_peer_web_errors");
+    assert_eq!(KEY_KINDS[n - 2], "delta");
+    let h = History::default();
+    h.push(s);
+    let json = h.to_json();
+    assert!(json.contains(",0,2,0,4,0]"), "{}", json);
+}
+
+/// T44.8 の `web_dns_slow_misses` (443・80 宛ての成功した DNS ミスのうち 100 ms 以上の回数) も
+/// レコードの余白に足したので `.rrd` の版は上がらない。
+#[test]
+fn the_web_dns_slow_misses_fit_in_the_slack_and_older_records_read_them_as_zero() {
+    let mut s = sample(1_700_000_000);
+    s.web_dns_misses = 3;
+    s.web_dns_ms_sum = 1_377;
+    s.web_dns_slow_misses = 1;
+    s.gauge_n = 1;
+    let enc = s.encode();
+    assert_eq!(SAMPLE_ITEMS, 126, "125 + T44.8 の 1");
+    assert_eq!(enc.len(), SAMPLE_ITEMS * 8);
+    assert_eq!(SAMPLE_SPARE_ITEMS, 1);
+    assert_eq!(Sample::decode(&enc), Some(s));
+
+    // T44.8 より前の 125 項目のレコードは 0 で読み戻り手前は 1 つもずれない
+    let mut old = enc[..125 * 8].to_vec();
+    old.resize(crate::rrd::SAMPLE_RECORD - 4, 0);
+    let back = Sample::decode(&old).expect("T44.8 より前のレコードも読める");
+    assert_eq!(
+        Sample {
+            web_dns_slow_misses: 0,
+            ..s
+        },
+        back,
+        "手前の項目は 1 つもずれない"
+    );
+
+    // 畳むと足し合わせ
+    let mut t = sample(1_700_000_005);
+    t.web_dns_slow_misses = 2;
+    let agg = Sample::downsample(&[s, t], 1_700_000_000);
+    assert_eq!(agg.web_dns_slow_misses, 3);
+
+    // `/history` の列は末尾に 1 つ (`delta`)
+    let n = KEYS.len();
+    assert_eq!(KEYS[n - 1], "web_dns_slow_misses");
     assert_eq!(KEY_KINDS[n - 1], "delta");
     let h = History::default();
     h.push(s);
     let json = h.to_json();
-    assert!(json.contains(",0,2,0,4]"), "{}", json);
+    assert!(json.contains(",3,1377,0,1]"), "{}", json);
 }

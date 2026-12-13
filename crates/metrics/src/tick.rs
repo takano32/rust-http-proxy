@@ -236,6 +236,8 @@ pub fn take_sample(metrics: &Metrics, cache: &Cache) -> Sample {
         web_dns_ms_sum: iv.web_dns_ms_sum,
         // 前に一度でもつながった相手への 443・80 宛てのエラー (T41.1。判定表 `T41` が読む)
         known_peer_web_errors: iv.known_web_errors,
+        // 443・80 宛ての成功した DNS ミスのうち 100 ms 以上の回数 (T44.8。`dns_slow` が読む)
+        web_dns_slow_misses: iv.web_dns_slow_misses,
     }
 }
 

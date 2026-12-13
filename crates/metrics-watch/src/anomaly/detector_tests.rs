@@ -105,29 +105,41 @@ fn connect_p95_reads_the_difference_when_the_baseline_is_at_the_floor() {
 #[test]
 fn dns_slow_needs_three_misses_the_average_and_the_sum() {
     let d = Detector::new();
-    let r = |misses: u64, sum: u64| Reading {
+    let r = |misses: u64, slow: u64, sum: u64| Reading {
         w5: Summary {
             web_dns_misses: misses,
             web_dns_ms_sum: sum,
+            web_dns_slow_misses: slow,
             ..Summary::default()
         },
         dns_limit: DNS_MISS_MS,
         ..Reading::default()
     };
-    assert!(only(&d, &r(DNS_MIN_MISSES, DNS_MIN_SUM_MS), I_DNS_SLOW));
-    assert!(!only(
+    assert!(only(
         &d,
-        &r(DNS_MIN_MISSES - 1, DNS_MIN_SUM_MS),
+        &r(DNS_MIN_MISSES, DNS_MIN_SLOW_MISSES, DNS_MIN_SUM_MS),
         I_DNS_SLOW
     ));
     assert!(!only(
         &d,
-        &r(DNS_MIN_MISSES, DNS_MIN_SUM_MS - 1),
+        &r(DNS_MIN_MISSES - 1, DNS_MIN_SLOW_MISSES - 1, DNS_MIN_SUM_MS),
+        I_DNS_SLOW
+    ));
+    assert!(!only(
+        &d,
+        &r(DNS_MIN_MISSES, DNS_MIN_SLOW_MISSES, DNS_MIN_SUM_MS - 1),
+        I_DNS_SLOW
+    ));
+    // T44.8: 単発外れ値 (1,319 ms × 1 + 35 ms + 23 ms = 合計 1,377 ms、遅いミス 1 回) では立たない
+    assert!(!only(&d, &r(3, 1, 1_377), I_DNS_SLOW));
+    assert!(!only(
+        &d,
+        &r(DNS_MIN_MISSES, DNS_MIN_SLOW_MISSES - 1, DNS_MIN_SUM_MS),
         I_DNS_SLOW
     ));
     // 平均が閾ちょうど (10 回で 1,000 ms = 100 ms) は立ち、1 ms 足りなければ立たない
-    assert!(only(&d, &r(10, 1_000), I_DNS_SLOW));
-    let mut short = r(10, 1_000);
+    assert!(only(&d, &r(10, 10, 1_000), I_DNS_SLOW));
+    let mut short = r(10, 10, 1_000);
     short.dns_limit = DNS_MISS_MS + 1.0;
     assert!(!only(&d, &short, I_DNS_SLOW));
 }

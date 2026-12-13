@@ -44,6 +44,9 @@ fn connects_far(t: u64, n: usize, ms: u64, rtt: u64) -> Sample {
 fn all_web(mut p: Sample) -> Sample {
     p.web_dns_misses = p.dns_misses - p.dns_fail_misses;
     p.web_dns_ms_sum = p.dns_ms_sum - p.dns_fail_ms_sum;
+    if p.web_dns_misses > 0 && p.web_dns_ms_sum >= p.web_dns_misses * 100 {
+        p.web_dns_slow_misses = p.web_dns_misses;
+    }
     p
 }
 

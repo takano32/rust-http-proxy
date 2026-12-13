@@ -467,11 +467,62 @@ fn the_interval_counts_the_resolved_dns_misses_for_443_and_80() {
     assert_eq!((iv.dns_misses, iv.dns_ms_sum), (8, 2_940));
     assert_eq!((iv.dns_fail_misses, iv.dns_fail_ms_sum), (2, 2_000));
     assert_eq!(
-        (iv.web_dns_misses, iv.web_dns_ms_sum),
-        (1 + 2 + 1, 300 + 120 + 50),
-        "443・80 宛ての、名前解決に成功したミスだけ"
+        (iv.web_dns_misses, iv.web_dns_ms_sum, iv.web_dns_slow_misses),
+        (1 + 2 + 1, 300 + 120 + 50, 2),
+        "443・80 宛ての、名前解決に成功したミスだけ (100 ms 以上は 300 と 120 の 2 回)"
     );
     // (e)
     let all = m.totals();
-    assert_eq!((all.web_dns_misses, all.web_dns_ms_sum), (4, 470));
+    assert_eq!(
+        (
+            all.web_dns_misses,
+            all.web_dns_ms_sum,
+            all.web_dns_slow_misses
+        ),
+        (4, 470, 2)
+    );
+}
+
+/// T44.8: `web_dns_slow_misses` は 443・80 宛ての成功した DNS ミスのうち 100 ms 以上だけを数える。
+#[test]
+fn the_interval_counts_slow_web_dns_misses_from_100ms() {
+    let m = Metrics::new();
+    let took = Some(Duration::from_millis(5));
+    let miss = |ms| Detail {
+        dns_misses: 1,
+        dns_ms: ms,
+        ..Detail::default()
+    };
+    // 境界: 99 ms は速いミス、100 ms と 1,319 ms は遅いミス
+    m.record_host_detail("connect://fast:443", HostOutcome::Bypass, 0, took, miss(99));
+    m.record_host_detail(
+        "connect://edge:443",
+        HostOutcome::Bypass,
+        0,
+        took,
+        miss(100),
+    );
+    m.record_host_detail("http://slow:80", HostOutcome::Miss, 0, took, miss(1_319));
+    // 失敗と 443・80 以外は 100 ms 以上でも数えない
+    m.record_host_detail(
+        "connect://imap:993",
+        HostOutcome::Bypass,
+        0,
+        took,
+        miss(500),
+    );
+    m.record_host_detail(
+        "connect://nx:443",
+        HostOutcome::Error,
+        0,
+        took,
+        Detail {
+            cause: Some(ErrCause::Dns),
+            ..miss(2_000)
+        },
+    );
+    let iv = m.take_interval();
+    assert_eq!(iv.web_dns_misses, 3);
+    assert_eq!(iv.web_dns_ms_sum, 99 + 100 + 1_319);
+    assert_eq!(iv.web_dns_slow_misses, 2);
 }

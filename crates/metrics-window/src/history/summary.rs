@@ -126,6 +126,9 @@ pub struct Summary {
     /// T33.3)。異常検知の `dns_slow` はこの 2 つで判定する。JSON には出さない
     pub web_dns_misses: u64,
     pub web_dns_ms_sum: u64,
+    /// `web_dns_misses` のうち 100 ms 以上かかった回数 (標本の `web_dns_slow_misses`。T44.8)。
+    /// `dns_slow` の単発外れ値による誤検知を防ぐために使う。JSON には出さない
+    pub web_dns_slow_misses: u64,
 }
 
 impl Summary {
@@ -157,6 +160,7 @@ impl Summary {
         self.dns_fail_ms_sum += s.dns_fail_ms_sum;
         self.web_dns_misses += s.web_dns_misses;
         self.web_dns_ms_sum += s.web_dns_ms_sum;
+        self.web_dns_slow_misses += s.web_dns_slow_misses;
     }
 
     /// 443・80 宛ての、名前解決に成功したミス 1 回の平均 ms (T33.3。`dns_slow` が読む)。

@@ -2,7 +2,7 @@
 
 use super::super::history::history_body;
 use super::super::profile;
-use super::super::status::status_body;
+use super::super::status::status_bodies;
 use super::*;
 
 /// `/snapshots` — 日次で残した `/snapshot` の一覧 (T14.34)。
@@ -197,10 +197,14 @@ fn collect_parts(
     // 先に全部組んでから、合計が上限を越えていたら切った形に戻し、それでも越えれば順に落とす
     // `status` の 3 通りは**今までどおり `hosts[]` も入れる** (軽い形は `/status?hosts=0`
     // だけの話で、`/snapshot` の `parts` は変えない。T25.1 段 2)
+    // 共通の `/status` の殻 (`/proc/self/smaps`・`mallinfo2`・`sysinfo` 等) は 1 回だけ組み、
+    // 3 通りの `hosts[]` だけを差し込む (T44.8)
+    let [status_req, status_err, status_dns] =
+        status_bodies(ep, [HostSort::Requests, HostSort::Errors, HostSort::Dns]);
     vec![
-        ("status", status_body(ep, HostSort::Requests, true)),
-        ("status_errors", status_body(ep, HostSort::Errors, true)),
-        ("status_dns", status_body(ep, HostSort::Dns, true)),
+        ("status", status_req),
+        ("status_errors", status_err),
+        ("status_dns", status_dns),
         // `/history` と同じ組み立て (カーネルと cgroup の窓も一緒に入る。T14.12)
         ("history.5", history_body(ep, History::index_for(5), None)),
         ("history.60", history_body(ep, History::index_for(60), None)),
@@ -880,5 +884,82 @@ mod tests {
         // 部が 1 つも無くても形は崩れない
         let empty = render_snapshot("v", 0, 0, 1, &[], &[]);
         assert!(empty.ends_with("\"parts\":[],\"dropped\":[]}"), "{}", empty);
+    }
+
+    /// T44.8: `/snapshot` は `/status` の共通部を 1 回だけ組み立て、3 通りの部 (`status` / `status_errors` /
+    /// `status_dns`) に同じ殻と並び順ごとの `hosts[]` を出す。
+    #[test]
+    fn the_snapshot_computes_the_status_envelope_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let m = Metrics::new();
+        for _ in 0..4 {
+            m.record_host_detail(
+                "connect://a.example:443",
+                crate::metrics::HostOutcome::Bypass,
+                100,
+                Some(Duration::from_millis(5)),
+                crate::metrics::Detail::default(),
+            );
+        }
+        m.record_host_detail(
+            "connect://b.example:443",
+            crate::metrics::HostOutcome::Error,
+            0,
+            Some(Duration::from_millis(5)),
+            crate::metrics::Detail::default(),
+        );
+        m.record_host_detail(
+            "connect://c.example:443",
+            crate::metrics::HostOutcome::Bypass,
+            100,
+            Some(Duration::from_millis(5)),
+            crate::metrics::Detail {
+                dns_misses: 3,
+                dns_ms: 450,
+                ..crate::metrics::Detail::default()
+            },
+        );
+
+        let cache = crate::cache::Cache::new(crate::cache::CacheConfig::disabled());
+        let calls = AtomicUsize::new(0);
+        let concurrency = || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            crate::metrics::Concurrency {
+                max_conns: 100,
+                max_threads: 16,
+                live_threads: 4,
+                idle_threads: 2,
+                queued_jobs: 0,
+            }
+        };
+        let ep = Endpoint {
+            metrics: &m,
+            cache: &cache,
+            conn_id: 0,
+            port: 8080,
+            host: None,
+            client: None,
+            pac_direct: &[],
+            lite: false,
+            readonly: false,
+            version: "test",
+            build: "test",
+            concurrency: &concurrency,
+        };
+
+        let body = snapshot(&ep).2;
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "/snapshot 1 回で /status の共通計算は 1 回だけ"
+        );
+        let s_req = section(&body, "status", "status_errors");
+        let s_err = section(&body, "status_errors", "status_dns");
+        let s_dns = section(&body, "status_dns", "history");
+        assert!(s_req.contains("\"hosts\":[{\"host\":\"connect://a.example:443\","));
+        assert!(s_err.contains("\"hosts\":[{\"host\":\"connect://b.example:443\","));
+        assert!(s_dns.contains("\"hosts\":[{\"host\":\"connect://c.example:443\","));
     }
 }

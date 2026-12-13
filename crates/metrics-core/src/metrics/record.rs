@@ -8,6 +8,9 @@
 use super::host_table::{counted_key, evict_oldest_host, web_port};
 use super::*;
 
+/// 443・80 宛ての、名前解決に成功したミスを「遅いミス」(`web_dns_slow_misses`) として数える閾 (ms。T44.8)。
+pub const WEB_DNS_SLOW_MISS_MS: u64 = 100;
+
 impl Metrics {
     /// ホスト別に 1 要求を数える (応答時間なし)。
     ///
@@ -72,9 +75,11 @@ impl Metrics {
         // 443・80 宛ての、名前解決に成功したミス (T33.3。`dns_slow` が読む)。ふつうの要求は名前がキャッシュに
         // 当たってミスが 0 なので、比較 1 回で抜ける (上の繰り返しの中に置くと、成功の経路が +12 Ir だった)
         if detail.dns_misses != 0 && !s.dns_failed && web_port(host) {
+            let slow = u64::from(detail.dns_ms >= WEB_DNS_SLOW_MISS_MS);
             for iv in [&mut hosts.total, &mut hosts.interval] {
                 iv.web_dns_misses += detail.dns_misses;
                 iv.web_dns_ms_sum += detail.dns_ms;
+                iv.web_dns_slow_misses += slow;
             }
         }
         // 段階の窓 (T14.3) と、直近 1,024 本の標本そのもの (T14.31)。どちらも

@@ -204,25 +204,35 @@ impl Profile {
     ) -> (String, usize, usize, bool) {
         let q = self.rings[res.min(1)].locked();
         let total = q.len();
-        let mut rows: Vec<String> = Vec::new();
+        let want = total.saturating_sub(offset).min(n);
+        // 1 行ずつの `String` 確保と再確保 (忙しい行で 3〜4 回 × 1,440 行) を避け、
+        // 1 本の連続バッファへ順に書いて範囲だけ控え、最後に古い順へ並べる (T44.8)
+        let est_cap = want.saturating_mul(2048).min(budget.saturating_add(4096));
+        let mut buf = String::with_capacity(est_cap);
+        let mut spans: Vec<(usize, usize)> = Vec::with_capacity(want);
         let mut used = 0usize;
         let mut cut = false;
-        for s in q.iter().rev().skip(offset) {
-            if rows.len() >= n {
-                break;
-            }
-            let mut row = String::with_capacity(160);
-            s.push_row(&mut row);
-            if used + row.len() + 1 > budget {
+        for s in q.iter().rev().skip(offset).take(want) {
+            let start = buf.len();
+            s.push_row(&mut buf);
+            let row_len = buf.len() - start;
+            if used + row_len + 1 > budget {
+                buf.truncate(start);
                 cut = true;
                 break;
             }
-            used += row.len() + 1;
-            rows.push(row);
+            used += row_len + 1;
+            spans.push((start, buf.len()));
         }
         drop(q);
-        rows.reverse();
-        let shown = rows.len();
-        (rows.join(","), shown, total, cut)
+        let shown = spans.len();
+        let mut out = String::with_capacity(used);
+        for (i, &(start, end)) in spans.iter().rev().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&buf[start..end]);
+        }
+        (out, shown, total, cut)
     }
 }

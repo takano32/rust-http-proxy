@@ -291,7 +291,10 @@ impl Detector {
         // 客の頼んだ名前の都合で、利用者の待ちではない (`errors` と同じく `/slo` の数え方)。
         // さらに 443・80 宛ての接続のための名前解決だけ (T33.3。利用者の決定)。0.32.39 の 48 時間の
         // 15 件は NAT の接続元が初めて引いたメールのホスト (`:993`・`:995`・`:143`) の遠い名前で鳴っていた
+        // 単発の遅い外れ値 (1 回 1,319 ms + 速い 2 回など) で誤検知しないよう、
+        // 100 ms 以上の遅いミスが [`DNS_MIN_SLOW_MISSES`] 回以上あることも要求する (T44.8)
         hits[I_DNS_SLOW] = w5.web_dns_misses >= DNS_MIN_MISSES
+            && w5.web_dns_slow_misses >= DNS_MIN_SLOW_MISSES
             && w5.web_dns_miss_avg_ms() >= r.dns_limit
             && w5.web_dns_ms_sum >= DNS_MIN_SUM_MS;
         hits[I_ERRORS] = errors >= ERRORS_MIN;

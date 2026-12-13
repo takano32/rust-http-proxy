@@ -150,15 +150,9 @@ impl Sample {
                 if i > 0 {
                     out.push(',');
                 }
-                let _ = write!(
-                    out,
-                    "[{},\"{}\",{},{},{}]",
-                    t.tid,
-                    t.comm_str(),
-                    t.role,
-                    t.cpu_us,
-                    t.running
-                );
+                let _ = write!(out, "[{},\"", t.tid);
+                t.write_comm(out);
+                let _ = write!(out, "\",{},{},{}]", t.role, t.cpu_us, t.running);
             }
             out.push(']');
         }

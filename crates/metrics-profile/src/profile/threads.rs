@@ -193,18 +193,27 @@ impl TopThread {
         out
     }
 
-    /// 名前 (`0` 詰めを外し、JSON に出せない文字は `.` に落とす)。
-    pub(crate) fn comm_str(&self) -> String {
-        self.comm
-            .iter()
-            .take_while(|b| **b != 0)
-            .map(|b| match b {
-                // `"` と `\` を書かない = 逃がし方を考えなくてよい。`comm` は
-                // カーネルが任意のバイトを許すので、印字できない文字も落とす
-                0x20..=0x7e if *b != b'"' && *b != b'\\' => *b as char,
+    /// 名前 (`0` 詰めを外し、JSON に出せない文字は `.` に落とす) を `out` へ直接書く (T44.8)。
+    ///
+    /// 1 標本に最大 [`TOP_THREADS`] 本・1,440 標本ぶん並べる経路で、行ごとの `String` 確保をなくす。
+    pub(crate) fn write_comm(&self, out: &mut String) {
+        for &b in self.comm.iter().take_while(|b| **b != 0) {
+            // `"` と `\` を書かない = 逃がし方を考えなくてよい。`comm` は
+            // カーネルが任意のバイトを許すので、印字できない文字も落とす
+            let c = match b {
+                0x20..=0x7e if b != b'"' && b != b'\\' => b as char,
                 _ => '.',
-            })
-            .collect()
+            };
+            out.push(c);
+        }
+    }
+
+    /// 名前 (`0` 詰めを外し、JSON に出せない文字は `.` に落とす)。
+    #[cfg(test)]
+    pub(crate) fn comm_str(&self) -> String {
+        let mut out = String::with_capacity(self.comm.len());
+        self.write_comm(&mut out);
+        out
     }
 }
 
@@ -239,4 +248,25 @@ pub(super) fn merge_top(
         *o = *t;
     }
     out
+}
+
+#[cfg(test)]
+mod comm_tests {
+    use super::TopThread;
+
+    /// T44.8: `write_comm` は確保を増やさずに `out` へ直接書き、制御文字・`"`・`\` を `.` に落とす。
+    #[test]
+    fn write_comm_writes_sanitized_name_without_reallocation() {
+        let mut t = TopThread::default();
+        t.comm[..10].copy_from_slice(b"ab\"c\\d\x01\x7f\x80z");
+        let mut out = String::with_capacity(32);
+        let cap = out.capacity();
+        let ptr = out.as_ptr();
+        out.push_str("prefix:");
+        t.write_comm(&mut out);
+        assert_eq!(out, "prefix:ab.c.d...z");
+        assert_eq!(out.capacity(), cap);
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(t.comm_str(), "ab.c.d...z");
+    }
 }

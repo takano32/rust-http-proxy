@@ -54,6 +54,10 @@ pub struct Interval {
     /// 鍵の末尾の見分けは `other_port_attempts` と同じ ([`web_port`])
     pub web_dns_misses: u64,
     pub web_dns_ms_sum: u64,
+    /// そのうち 1 回の名前解決が [`super::record::WEB_DNS_SLOW_MISS_MS`] (100 ms) 以上かかった回数 (T44.8)。
+    /// `dns_slow` で単発の遅い外れ値 (1 回 1,319 ms + 速い 2 回など) による誤検知を防ぐため、
+    /// 窓の中で遅いミスが 3 回以上起きたときだけ立てる
+    pub web_dns_slow_misses: u64,
     /// **前に一度でもつながった相手** (ホスト別の表のその鍵の行で `misses + bypass` が 1 以上) への
     /// 要求がエラーで終わった件数の、原因別 (`errors_by_cause` と同じ並び。T41.1)。
     ///

@@ -133,11 +133,15 @@ pub struct Sample {
     /// 443・80 以外の分は `/status` の `known_peer_errors` と `/metrics` だけが持つ (予備が 3 項目しか無いので
     /// 1 項目だけ足した)。**T41.1 より前のレコードは 0** で読み戻る
     pub known_peer_web_errors: u64,
+    /// その区間の `web_dns_misses` のうち、1 回の名前解決が 100 ms 以上かかった回数 (T44.8)。
+    /// `dns_slow` の単発外れ値による誤検知を防ぐため、窓の中で 3 回以上あることを要求する。
+    /// **T44.8 より前のレコードは 0** で読み戻る
+    pub web_dns_slow_misses: u64,
 }
 
 /// `/history` の 1 標本の列名 (この順で [`Sample::push_row`] が値を並べる)。
 /// **キーを標本ごとに繰り返さない**ため、JSON は配列の配列にしてある (T12.4)。
-pub const KEYS: [&str; 58] = [
+pub const KEYS: [&str; 59] = [
     "t",
     "requests",
     "bytes",
@@ -203,6 +207,8 @@ pub const KEYS: [&str; 58] = [
     "web_dns_ms_sum",
     // T41.1 で末尾に足したもの (前に一度でもつながった相手への 443・80 宛てのエラー。判定表 `T41` が読む)
     "known_peer_web_errors",
+    // T44.8 で末尾に足したもの (443・80 宛ての成功した DNS ミスのうち 100 ms 以上の回数。`dns_slow` が読む)
+    "web_dns_slow_misses",
 ];
 
 /// [`KEYS`] と**同じ長さ・同じ並び**の「その列の読み方」(`/history` の `key_kinds`。T15.0)。
@@ -280,6 +286,7 @@ pub const KEY_KINDS: [&str; KEYS.len()] = [
     "delta",      // web_dns_misses
     "delta",      // web_dns_ms_sum
     "delta",      // known_peer_web_errors
+    "delta",      // web_dns_slow_misses
 ];
 
 impl Sample {
@@ -354,7 +361,9 @@ impl Sample {
         // T33.3 で末尾に足したもの
         let _ = write!(out, ",{},{}", self.web_dns_misses, self.web_dns_ms_sum);
         // T41.1 で末尾に足したもの
-        let _ = write!(out, ",{}]", self.known_peer_web_errors);
+        let _ = write!(out, ",{}", self.known_peer_web_errors);
+        // T44.8 で末尾に足したもの
+        let _ = write!(out, ",{}]", self.web_dns_slow_misses);
     }
 
     /// ゲージを畳むときの重み (= その行に畳んだ 5 秒の標本の数。T16.0)。
@@ -459,6 +468,7 @@ impl Sample {
             web_dns_misses: sum(|s| s.web_dns_misses),
             web_dns_ms_sum: sum(|s| s.web_dns_ms_sum),
             known_peer_web_errors: sum(|s| s.known_peer_web_errors),
+            web_dns_slow_misses: sum(|s| s.web_dns_slow_misses),
         }
     }
 }
