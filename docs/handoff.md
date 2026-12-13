@@ -1,21 +1,14 @@
 # docs/handoff.md — タスクの渡し方
 
-## いまの引き継ぎ (2026-12-11、タスク 43 のデプロイ待ち)
+## いまの引き継ぎ (2026-12-13、タスク 43 の締め完了)
 
-前のセッションを閉じて、次のエージェントに渡すときの覚え書き。中身の正は台帳 ([`TASKS.md`](../TASKS.md) と `tasks/TNN.md`) と [`docs/status.md`](status.md) で、ここはそれを読む順と、台帳に書いていない運びの決まりだけを書く。次の締めを終えたら、この節は消すか書き直す。
+前のセッションを閉じて、次のエージェントに渡すときの覚え書き。中身の正は台帳 ([`TASKS.md`](../TASKS.md) と `tasks/TNN.md`) と [`docs/status.md`](status.md) で、ここはそれを読む順と、台帳に書いていない運びの決まりだけを書く。
 
 **いまの所**
 
-- main の先頭は台帳だけのコミットで、本体はタグ `v0.43.1` (`738d7ff`) と同じ。配布物 (x86_64・aarch64) はそろっている。**利用者のデプロイを待っている** (デプロイするのは利用者で、エージェントはしない)。
-- tokyo ではいま 0.42.0 (`0.42.0+25036b22`) が動いている。デプロイ前の控えとして、0.42.0 のスナップショットと 24 時間ぶんの `/profile` を手元の `status/tokyo/2026-12-11T171702Z-*` に取った (`status/` はコミットしない。コンテナが入れ替わると消えることがある。0.42.0 は止まるときに `shutdown-profile` を書く版なので、消えても締めは困らない)。
-- 開いているのは T43.99 だけ。前提の行に、デプロイ後と締めで見ることを書いてある。
-
-**利用者が「デプロイした」と言ったら**
-
-1. 起動を確かめる: `curl --proxytunnel -x "$HTTPS_PROXY" http://tokyo.sorahost.net:60357/healthz` (読む口だけ。コンテナからは名前が引けないので、必ずこの形)。版が `0.43.1+…` か、`/snapshots` の `moments` に 0.42.0 の `shutdown` と `shutdown-profile` があるか、`/events` の `start` の直前に `shutdown` があるか (無ければ無言の再起動)。
-2. T43.0 を見る: `/status` の `cache.memory.limit_bytes` (0.42.0 は 13,862,503) が戻っているか、`cache.system.cgroup_unreclaimable_bytes` が RSS に近いか。T43.1: `/snapshots` の `max_bytes` が 8 MiB か。
-3. 締めを予約する (`send_later`): 起動から 48 時間後。締めは `VIA=$HTTPS_PROXY scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo` (判定表は既定の `T43`)。締めの前に、0.43.1 の 24 時間の `/profile` を 2 日ぶん取り、`T43` の 5 行目の帯 1.3 倍を同じ版のぶれで確かめ直す (T43.2 で利用者が選んだ)。
-4. 締めたら `scripts/ledger-close.py T43.99 結果.txt` と `--finish 43 --deployed <版> --hours 48`、`docs/status.md` の現在地の段落と `docs/perf.md` の「いまの数字」(見出しは「に 0.43.1 をデプロイして」の形。`check-docs.sh` が版を読む) を書き直し、次のタスクの候補を選択肢で出す。
+- タスク 43 (`0.43.1+ca688cb8`) の締め (T43.99) まで完了し、未着手のタスクは無い (タスク 44 はまだ起こしていない)。
+- tokyo (`tokyo.sorahost.net:60357`) で `0.43.1+ca688cb8` が稼働中。判定表 `T43` で満たした 16・判定できず 0・届かず 0。T43.0 (`mem_limit` 196.4 MiB、`cgroup_unreclaimable_bytes` 34.0 MiB vs RSS 31.2 MiB)・T43.1 (`/snapshots` 上限 8 MiB、使用 69.2%)・T43.2 (0.43.1 の 24 時間 2 日どうしで 0.961 / 1.041 倍、帯 1.1〜1.3 倍の妥当性) まで確認済み。
+- 次のタスクを起こすときは、利用者に選択肢 (推奨を先頭) で選んでもらってから `TASKS.md` にタスク 44 を起こす。
 
 **台帳に書いていない運びの決まり (このセッションで固まったもの)**
 
@@ -24,9 +17,7 @@
 - 作業の枝はリモートに push しない。push は main だけ (`git push origin HEAD:main`)。
 - タグは `gh api -X POST repos/takano32/rust-http-proxy/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[version]=X.Y.Z'` で打ち、`gh api repos/takano32/rust-http-proxy/releases/tags/vX.Y.Z` で配布物を確かめる。GitHub は `gh api` (REST) だけが通る。`.github/workflows/` は push の鍵でも API でも書けない (T40.3)。
 - 版は `scripts/crate-versions.py --task Tn.m --fix` で上げる。本体と proxy-server は全部の最大。
-- 本体の仕事はエージェント (worktree) に渡し、渡し書きの雛形はセッションの scratchpad の `t43-common.md` だった (セッションを閉じると消えるので、要れば `AGENTS.md` と台帳から作り直す)。子のエージェントの結果は、数字を手元の材料で確かめてから台帳に書く (T40.4 で、親の出し直しの取り違えを子が見つけた)。
 - 締めの「前」が無い (前の版が停止の記録なしで落ちた) ときは、デプロイ前に取った控えを `BEFORE=` と `PROFILE_BEFORE=` で手で渡す (T41.99)。
-- このリポジトリ用の環境「rust-http-proxy」(shellcheck と最新の stable の Rust をセットアップで入れる) で動かす。
 
 ## タスクの形式
 
