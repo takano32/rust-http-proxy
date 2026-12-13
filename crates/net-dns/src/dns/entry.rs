@@ -1,15 +1,66 @@
 //! 表 (`TABLE`) の 1 行 (`Entry`) と、鍵の内側の判断 (`Entry::look` → `Lookup`。T34.55)、
 //! 鍵の内側で決めて鍵の外で数える `Looked` / `MissKind`、
-//! 行の追い出し (`evict_oldest`)、答えの集合が変わったかの比べ方 (`addrs_changed`)。T34.54 で
+//! 行の追い出し (`evict_oldest`)、期限切れの負の行の掃除 (`sweep_expired_negatives_in`。T44.6)、
+//! 答えの集合が変わったかの比べ方 (`addrs_changed`)。T34.54 で
 //! `dns.rs` から移した (`addrs_changed` は `dns_warm.rs` から。本体は変えていない)。
 //! 欄は子 (`view`・`warm`・`pool`・`lookup`・試験) が直に触るので `pub(super)`。
 
-use super::{MISS_COLD, MISS_EXPIRED, MISS_NEGATIVE, MISS_WARM_STALE, STALE_MAX, refresh_after};
+use super::{
+    MISS_COLD, MISS_EXPIRED, MISS_NEGATIVE, MISS_WARM_STALE, NEGATIVE_PERMANENT, STALE_MAX,
+    refresh_after,
+};
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
+
+/// 無変化の引き直しが続いたホストの TTL 拡張の上限シフト (`2^3 = 8` 倍。既定 60 秒なら 480 秒。T44.6)。
+const BACKOFF_MAX_SHIFT: u32 = 3;
+
+/// `unchanged_streak` に応じて拡張した有効 TTL (`ttl * 2^min(streak, 3)`。T44.6)。
+///
+/// 答えが変わり続ける CDN は `unchanged_streak == 0` のまま基本 TTL を保ち、
+/// 無変化の安定したホストだけ `60s -> 120s -> 240s -> 480s` (上限 8 倍) と引き直し間隔を広げる。
+#[inline]
+pub(super) fn effective_ttl(ttl: Duration, unchanged_streak: u8) -> Duration {
+    let mult = 1u32 << u32::from(unchanged_streak).min(BACKOFF_MAX_SHIFT);
+    ttl.saturating_mul(mult)
+}
+
+/// 引き直しても変わらない永続的な失敗 (`NXDOMAIN` / `NO_DATA` 相当) か (T44.6)。
+///
+/// `getaddrinfo` の失敗は `io::ErrorKind` が環境依存で EAI の符号は文言にしか残らないため、
+/// `proxy-metrics-types` の `DnsCause::of_text` と同じ文言で判定する。
+/// `EAI_AGAIN` (`Temporary failure in name resolution`) や `dns_timeout` など、ここに当てはまらない
+/// ものは一時的な失敗として短い TTL (`NEGATIVE`) に寄せる。
+pub(super) fn is_permanent_failure(msg: &str) -> bool {
+    const PERMANENT: [&str; 6] = [
+        "Name or service not known",                  // EAI_NONAME (glibc)
+        "No address associated with hostname",        // EAI_NODATA (glibc)
+        "nodename nor servname provided",             // EAI_NONAME (macOS)
+        "Non-recoverable failure in name resolution", // EAI_FAIL (glibc)
+        "Could not resolve host",                     // 引けたが住所が 0 本
+        "host has no IPv4 address",                   // IPv6 無効時に使える住所が無い
+    ];
+    PERMANENT.iter().any(|p| msg.contains(p))
+}
+
+/// 失敗の種類に応じた有効な負のキャッシュ TTL (T44.6)。
+///
+/// `base` (`PROXY_DNS_NEGATIVE_SECS`) が 0 ならどちらも覚えない (0 を返す)。
+/// 永続的な失敗 (`NXDOMAIN` / `NO_DATA`) は `base.max(NEGATIVE_PERMANENT)` (既定 300 秒)、
+/// 一時的な失敗 (`EAI_AGAIN` / `dns_timeout`) は `base` (既定 60 秒) のまま保つ。
+#[inline]
+pub(super) fn effective_negative_ttl(base: Duration, msg: &str) -> Duration {
+    if base.is_zero() {
+        Duration::ZERO
+    } else if is_permanent_failure(msg) {
+        base.max(NEGATIVE_PERMANENT)
+    } else {
+        base
+    }
+}
 
 pub(super) struct Entry {
     pub(super) addrs: Vec<IpAddr>,
@@ -28,6 +79,10 @@ pub(super) struct Entry {
     pub(super) next_refresh: Option<Instant>,
     /// 裏で引き直している最中 (同じ名前の引き直しを 1 本に絞る旗)。
     pub(super) refreshing: bool,
+    /// 連続して答えが変わらなかった引き直し回数 (T44.6)。
+    /// `refresh_one` で `!addrs_changed` のとき増やし、`addrs_changed` または
+    /// `relookup_after_stale` で 0 に戻す。
+    pub(super) unchanged_streak: u8,
     /// この名前で OS に問い合わせた回数 (`/dns?sort=misses`。T13.4)。
     /// **書くのは既に表の鍵を取っている場所だけ**なので、原子操作は増えない
     pub(super) misses: u64,
@@ -64,6 +119,7 @@ impl Entry {
             warm: false,
             next_refresh: None,
             refreshing: false,
+            unchanged_streak: 0,
             misses: 0,
             refreshes: 0,
             changes: 0,
@@ -175,9 +231,11 @@ impl Entry {
         // **`warm` はここで読む** (T15.0): 下の `warm_promote` が `e.warm = true` を
         // 書くので、あとで読むと「2 回目の使用でミスした」が `warm_stale` に化ける
         let was_warm = e.warm;
-        // 「熱い」= **この参照の 1 つ前**の使用が TTL 以内。印はここで更新する
+        // 無変化が続いたホストは有効 TTL を広げて引き直し頻度を下げる (T44.6)
+        let eff_ttl = effective_ttl(ttl, e.unchanged_streak);
+        // 「熱い」= **この参照の 1 つ前**の使用が有効 TTL 以内。印はここで更新する
         let idle = now.duration_since(e.last_used);
-        let hot = idle < ttl;
+        let hot = idle < eff_ttl;
         // warm = 直近 W 秒に **2 回以上**使われた名前。この参照が 2 回目なら
         // 待ち行列に入れる (1 回だけの名前は入れない。引き直しても二度と来ない)。
         // **答えを持っている名前だけ**を warm にする: 引けない名前は先回りする
@@ -191,11 +249,11 @@ impl Entry {
         e.warm_requests += u64::from(was_warm);
         e.last_used = now;
         let age = now.duration_since(e.resolved_at);
-        if !e.addrs.is_empty() && age < ttl {
+        if !e.addrs.is_empty() && age < eff_ttl {
             // 期限の 3/4 を過ぎた熱いホストは、答えは今の表から返して (ヒット)、
             // 裏で 1 回だけ引き直す。利用者は期限切れのミス (デプロイ先で 約 10 ms、
             // 混むと 100 ms 超) を待たない (T13.1)
-            ask = hot && !e.refreshing && age >= refresh_after(ttl);
+            ask = hot && !e.refreshing && age >= refresh_after(eff_ttl);
             if ask {
                 e.refreshing = true;
             }
@@ -204,11 +262,11 @@ impl Entry {
             let negative = negative();
             if let Some((at, kind, msg)) = &e.failed_at
                 && !negative.is_zero()
-                && now.duration_since(*at) < negative
+                && now.duration_since(*at) < effective_negative_ttl(negative, msg)
             {
                 // 覚えている失敗の内側でも、**古い答えがあるなら繋ぐ方を選ぶ**。
-                // 負のキャッシュが 60 秒になったので、ここでエラーを返すと
-                // 「古い答えで凌ぐ」窓 (`STALE_MAX`) がそのぶん潰れる (T13.1)
+                // 負のキャッシュが 60 秒 (永続失敗は 300 秒) なので、ここでエラーを返すと
+                // 「古い答えで凌ぐ」窓 (`STALE_MAX`) がそのぶん潰れる (T13.1・T44.6)
                 found = Some(if !e.addrs.is_empty() && age < STALE_MAX {
                     Looked::Stale(e.addrs.clone())
                 } else {
@@ -255,7 +313,7 @@ impl Entry {
 /// 1 行捨てる。**答えの無い行 (失敗の行・族の記憶だけの行) を先に**、その中で古い順 (T32.2)。
 ///
 /// 答えのある行は serve-stale (21,600 秒) と古い答えで凌ぐ窓のために持っているが、答えの無い
-/// 行が持っているのは負のキャッシュ (既定 60 秒) だけで、捨てても次の 1 回が OS に行くだけ。
+/// 行が持っているのは負のキャッシュ (既定 60 秒 / 永続失敗 300 秒) だけで、捨てても次の 1 回が OS に行くだけ。
 /// 全部を舐める (4,096 行で 1 回 数十 us) が、呼ぶのは OS に問い合わせたミス (ms の単位) と
 /// 族の記憶の新しい行のときだけなので、古い順の印は持たない。
 pub(super) fn evict_oldest(table: &mut HashMap<String, Entry>) {
@@ -266,6 +324,32 @@ pub(super) fn evict_oldest(table: &mut HashMap<String, Entry>) {
     {
         table.remove(&k);
     }
+}
+
+/// 期限切れの負のキャッシュ専用行 (`addrs.is_empty()` かつ `failed_age >= effective_negative_ttl`) を
+/// 表から掃除する (T44.6)。
+///
+/// 答えのある行・warm な行・失敗を持たない行 (`remember_family` のみ) には触らない。
+/// `misses_by_kind` の静的カウンタにも触らない。掃除した行数を返す。
+pub(super) fn sweep_expired_negatives_in(
+    table: &mut HashMap<String, Entry>,
+    now: Instant,
+    neg: Duration,
+) -> usize {
+    let before = table.len();
+    table.retain(|_, e| {
+        if !e.addrs.is_empty() || e.warm {
+            return true;
+        }
+        match &e.failed_at {
+            Some((at, _, msg)) => {
+                let ttl = effective_negative_ttl(neg, msg);
+                !ttl.is_zero() && now.saturating_duration_since(*at) < ttl
+            }
+            None => true,
+        }
+    });
+    before - table.len()
 }
 
 /// 引き直しで**答えの集合**が変わったか (T14.37)。

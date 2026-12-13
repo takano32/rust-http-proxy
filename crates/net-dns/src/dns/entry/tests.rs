@@ -1,4 +1,4 @@
-//! `Entry::look` の単体試験 (T34.55)。表 (`TABLE`) にも時計にも触らないので、鍵は握らない。
+//! `Entry::look` の単体試験 (T34.55・T44.6)。表 (`TABLE`) にも時計にも触らないので、鍵は握らない。
 
 use super::*;
 use std::cell::Cell;
@@ -188,4 +188,164 @@ fn a_hit_reads_neither_the_negative_ttl_nor_the_serve_stale_window() {
     );
     assert!(matches!(l.found, Some(Looked::Served(_))));
     assert_eq!((neg.get(), serve.get()), (1, 1));
+}
+
+/// T44.6: 永続的な失敗 (`NXDOMAIN` / `NO_DATA`) は 300 秒、一時的な失敗 (`EAI_AGAIN` / `dns_timeout`) は 60 秒。
+#[test]
+fn permanent_and_transient_failures_use_separate_negative_ttls() {
+    let t0 = Instant::now();
+    assert!(is_permanent_failure(
+        "failed to lookup address information: Name or service not known"
+    ));
+    assert!(is_permanent_failure(
+        "failed to lookup address information: No address associated with hostname"
+    ));
+    assert!(is_permanent_failure("Could not resolve host"));
+    assert!(!is_permanent_failure(
+        "failed to lookup address information: Temporary failure in name resolution"
+    ));
+    assert!(!is_permanent_failure(
+        "dns_timeout: could not resolve host within 10s"
+    ));
+
+    // `PROXY_DNS_NEGATIVE_SECS=0` なら永続失敗も覚えない
+    assert_eq!(
+        effective_negative_ttl(Duration::ZERO, "Name or service not known"),
+        Duration::ZERO
+    );
+    assert_eq!(
+        effective_negative_ttl(NEG, "Name or service not known"),
+        NEGATIVE_PERMANENT
+    );
+    assert_eq!(
+        effective_negative_ttl(NEG, "Temporary failure in name resolution"),
+        NEG
+    );
+
+    // 永続失敗は 61 秒後・299 秒後も負のキャッシュに当たり、300 秒で期限切れになる
+    let mut perm = Entry::empty(t0, None);
+    perm.failed_at = Some((
+        t0,
+        io::ErrorKind::Other,
+        "failed to lookup address information: Name or service not known".into(),
+    ));
+    assert!(matches!(
+        look(&mut perm, t0 + secs(61)).found,
+        Some(Looked::Negative(_))
+    ));
+    assert!(matches!(
+        look(&mut perm, t0 + secs(299)).found,
+        Some(Looked::Negative(_))
+    ));
+    let l = look(&mut perm, t0 + secs(300));
+    assert!(l.found.is_none() && l.miss_kind == MissKind::Negative);
+
+    // 一時失敗は 59 秒後は当たり、60 秒で期限切れになる
+    let mut temp = Entry::empty(t0, None);
+    temp.failed_at = Some((
+        t0,
+        io::ErrorKind::Other,
+        "dns_timeout: could not resolve host within 10s".into(),
+    ));
+    assert!(matches!(
+        look(&mut temp, t0 + secs(59)).found,
+        Some(Looked::Negative(_))
+    ));
+    let l = look(&mut temp, t0 + secs(60));
+    assert!(l.found.is_none() && l.miss_kind == MissKind::Negative);
+}
+
+/// T44.6: 期限切れの負のキャッシュ専用行だけを掃除し、答えのある行や有効な負の行は残す。
+#[test]
+fn sweep_expired_negatives_reclaims_only_expired_negative_only_entries() {
+    let now = Instant::now();
+    let mut table = HashMap::new();
+
+    // 1. 期限切れの一時失敗 (61 秒前) -> 掃除対象
+    let mut exp_temp = Entry::empty(now - secs(61), None);
+    exp_temp.failed_at = Some((
+        now - secs(61),
+        io::ErrorKind::Other,
+        "Temporary failure in name resolution".into(),
+    ));
+    table.insert("exp-temp.invalid".to_string(), exp_temp);
+
+    // 2. 有効な一時失敗 (30 秒前) -> 残す
+    let mut live_temp = Entry::empty(now - secs(30), None);
+    live_temp.failed_at = Some((
+        now - secs(30),
+        io::ErrorKind::Other,
+        "Temporary failure in name resolution".into(),
+    ));
+    table.insert("live-temp.invalid".to_string(), live_temp);
+
+    // 3. 120 秒前の永続失敗 (300 秒未満) -> 残す
+    let mut live_perm = Entry::empty(now - secs(120), None);
+    live_perm.failed_at = Some((
+        now - secs(120),
+        io::ErrorKind::Other,
+        "Name or service not known".into(),
+    ));
+    table.insert("live-perm.invalid".to_string(), live_perm);
+
+    // 4. 301 秒前の永続失敗 (300 秒以上) -> 掃除対象
+    let mut exp_perm = Entry::empty(now - secs(301), None);
+    exp_perm.failed_at = Some((
+        now - secs(301),
+        io::ErrorKind::Other,
+        "No address associated with hostname".into(),
+    ));
+    table.insert("exp-perm.invalid".to_string(), exp_perm);
+
+    // 5. 古い答えと期限切れの失敗を持つ行 (`addrs` あり) -> 残す
+    let mut with_addrs = answered(now - secs(600));
+    with_addrs.failed_at = Some((
+        now - secs(400),
+        io::ErrorKind::Other,
+        "Name or service not known".into(),
+    ));
+    table.insert("with-addrs.example".to_string(), with_addrs);
+
+    // 6. 族の記憶だけの行 (`failed_at` なし) -> 残す
+    table.insert(
+        "family-only.example".to_string(),
+        Entry::empty(now, Some(true)),
+    );
+
+    let swept = sweep_expired_negatives_in(&mut table, now, NEG);
+    assert_eq!(swept, 2);
+    assert!(!table.contains_key("exp-temp.invalid"));
+    assert!(!table.contains_key("exp-perm.invalid"));
+    assert!(table.contains_key("live-temp.invalid"));
+    assert!(table.contains_key("live-perm.invalid"));
+    assert!(table.contains_key("with-addrs.example"));
+    assert!(table.contains_key("family-only.example"));
+}
+
+/// T44.6: `unchanged_streak` に応じて有効 TTL と `refresh_after` が `60s -> 120s -> 240s -> 480s` (上限) で伸びる。
+#[test]
+fn unchanged_streak_scales_effective_ttl_and_refresh_after_with_cap() {
+    assert_eq!(effective_ttl(TTL, 0), secs(60));
+    assert_eq!(effective_ttl(TTL, 1), secs(120));
+    assert_eq!(effective_ttl(TTL, 2), secs(240));
+    assert_eq!(effective_ttl(TTL, 3), secs(480));
+    assert_eq!(effective_ttl(TTL, 4), secs(480));
+    assert_eq!(effective_ttl(TTL, u8::MAX), secs(480));
+
+    let t0 = Instant::now();
+    let mut e = answered(t0);
+    e.unchanged_streak = 2; // 有効 TTL 240 秒、先回り 180 秒
+    // 179 秒ではまだ先回りしない
+    let l = look(&mut e, t0 + secs(179));
+    assert!(is_hit(&l) && !l.ask);
+    // 180 秒で先回りを頼む (熱い)
+    let l = look(&mut e, t0 + secs(180));
+    assert!(is_hit(&l) && l.ask);
+    // 239 秒でもまだ当たり (期限切れではない)
+    let l = look(&mut e, t0 + secs(239));
+    assert!(is_hit(&l));
+    // 240 秒で serve-stale
+    e.refreshing = false;
+    let l = look(&mut e, t0 + secs(240));
+    assert!(matches!(l.found, Some(Looked::Served(_))));
 }

@@ -2,11 +2,12 @@
 //! 表 (`TABLE`) とカウンタは親の `dns` にあり、ここからそのまま触る。T21.7 で `dns.rs` から移した
 //! (関数の本体は変えていない。親から呼ぶものだけ `pub(super)`)。T34.54 で `dns/warm.rs` に置き直し、
 //! 答えの集合の比べ方 (`addrs_changed`) は `entry` へ移した。
+//! T44.6 で期限切れの負の行の定期掃除、`unchanged_streak` による引き直しバックオフ、`pool::resolve` 経由化を足した。
 
 use super::{
     CHANGES, Entry, MAX_WARM, REFRESH_FAILURES, REFRESH_LATE, REFRESH_LATE_AFTER, REFRESH_US_MAX,
-    REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE, addrs_changed, system_resolve, ttl,
-    warm_window,
+    REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE, addrs_changed, effective_ttl,
+    negative_ttl, pool, sweep_expired_negatives_in, ttl, warm_window,
 };
 use crate::log_warn;
 use crate::sync::LockExt;
@@ -17,11 +18,25 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// 期限切れの負のキャッシュ専用行を掃除する間隔 (5 分。T44.6)。
+const NEGATIVE_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+
 /// 期限前に裏で引き直し始める齢 (TTL の 3/4)。warm な名前の引き直しの周期でもある。
 ///
 /// `ttl * 3 / 4` と書くと大きな TTL で乗算が溢れるので引き算で出す。
 pub(super) fn refresh_after(ttl: Duration) -> Duration {
     ttl - ttl / 4
+}
+
+/// 表 (`TABLE`) から期限切れの負のキャッシュ専用行を掃除する (T44.6)。
+/// 掃除した行数を返す (`misses_by_kind` カウンタには触らない)。
+pub(super) fn sweep_expired_negatives(now: Instant) -> usize {
+    let neg = negative_ttl();
+    let mut guard = TABLE.locked();
+    match guard.as_mut() {
+        Some(table) => sweep_expired_negatives_in(table, now, neg),
+        None => 0,
+    }
 }
 
 /// warm の待ち行列を空にし、表の印も下ろす (`clear` と `PROXY_DNS_WARM_SECS=0`)。
@@ -49,7 +64,8 @@ pub(super) fn warm_promote(
     now: Instant,
     ttl: Duration,
 ) {
-    let at = now + refresh_after(ttl);
+    let streak = table.get(key).map_or(0, |e| e.unchanged_streak);
+    let at = now + refresh_after(effective_ttl(ttl, streak));
     let mut q = WARM_QUEUE.locked();
     // 同じ名前が 2 件並ばないように、古い予定があれば先に外す (表から追い出されて
     // 作り直された名前など)
@@ -85,7 +101,7 @@ enum Next {
     Refresh(String, Duration),
     /// 次の期限までこれだけ待つ
     Wait(Duration),
-    /// warm な名前が無い (要求が来るまで眠る)
+    /// warm な名前が無い (次の定期掃除または要求が来るまで眠る)
     Idle,
 }
 
@@ -119,7 +135,7 @@ fn warm_next(now: Instant) -> Next {
             e.next_refresh = None;
             continue;
         }
-        let at = now + refresh_after(ttl);
+        let at = now + refresh_after(effective_ttl(ttl, e.unchanged_streak));
         e.next_refresh = Some(at);
         q.insert((at, key.clone()));
         if e.refreshing {
@@ -166,12 +182,18 @@ fn refresher() -> Option<&'static Sender<Msg>> {
         .as_ref()
 }
 
-/// 裏の引き直しをする 1 本のスレッド。**warm な名前の待ち行列の期限まで眠り**、
+/// 裏の引き直しをする 1 本のスレッド。**warm な名前の待ち行列の期限または定期掃除の時刻まで眠り**、
 /// その間に来た用件 (先回りの依頼・起こし) を捌く。送り口は `OnceLock` の中で
 /// 生き続けるので、この繰り返しは終わらない。
 fn refresher_loop(rx: mpsc::Receiver<Msg>) {
+    let mut next_sweep = Instant::now() + NEGATIVE_SWEEP_INTERVAL;
     loop {
-        let next = warm_next(Instant::now());
+        let now = Instant::now();
+        if now >= next_sweep {
+            sweep_expired_negatives(now);
+            next_sweep = now + NEGATIVE_SWEEP_INTERVAL;
+        }
+        let next = warm_next(now);
         let got = match next {
             Next::Refresh(key, late) => {
                 // 予定より大きく遅れて始まった = 前の引き直し (1 回 約 2 秒のことがある)
@@ -183,15 +205,22 @@ fn refresher_loop(rx: mpsc::Receiver<Msg>) {
                 // 期限の来た名前が他にもあるかもしれないので、すぐ次を見る
                 continue;
             }
-            Next::Wait(d) => match rx.recv_timeout(d) {
-                Ok(m) => Some(m),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            },
-            Next::Idle => match rx.recv() {
-                Ok(m) => Some(m),
-                Err(_) => return,
-            },
+            Next::Wait(d) => {
+                let until_sweep = next_sweep.saturating_duration_since(now);
+                match rx.recv_timeout(d.min(until_sweep)) {
+                    Ok(m) => Some(m),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            Next::Idle => {
+                let until_sweep = next_sweep.saturating_duration_since(now);
+                match rx.recv_timeout(until_sweep) {
+                    Ok(m) => Some(m),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
         };
         if let Some(Msg::Refresh(host)) = got {
             refresh_one(&host, true);
@@ -235,9 +264,10 @@ pub(super) fn wake_refresher() {
 pub(super) fn refresh_one(key: &str, requested: bool) {
     // 引き直しにかかった時間 (T15.0)。下の `now` と引き算するので時計は 1 回増えるだけ
     let t0 = Instant::now();
-    // `getaddrinfo` にポート (サービス) は渡らない。std は service を NULL で引いて、
-    // 返ってきたアドレスにあとからポートを詰めるので、ここは 0 でよい
-    let result = system_resolve(key, 0);
+    // 締め切り付き `pool::resolve` を通すことで、詰まった 1 件が `dns-refresh` 待ち行列
+    // 全体を head-of-line で止めないようにする (T44.6)。
+    // `getaddrinfo` にポート (サービス) は渡らないため 0 でよい。
+    let result = pool::resolve(key, 0);
     let now = Instant::now();
     // `result` は下の `if let Ok(addrs)` で move されるので、先に控える (T15.0)
     let failed = result.is_err();
@@ -263,8 +293,14 @@ pub(super) fn refresh_one(key: &str, requested: bool) {
             // 答えが変わっていれば差し替える。族の記憶 (T12.1) は引き継ぐ。
             // **変わったことも数える** (T14.37): ここは元の答えを手元に持っている
             // 唯一の場所で、比較の費用は既に取っている鍵の内側の数本の比較だけ
+            let had_addrs = !entry.addrs.is_empty();
             changed = addrs_changed(&entry.addrs, &addrs);
             entry.changes += u64::from(changed);
+            if changed {
+                entry.unchanged_streak = 0;
+            } else if had_addrs {
+                entry.unchanged_streak = entry.unchanged_streak.saturating_add(1);
+            }
             entry.addrs = addrs;
             entry.resolved_at = now;
             entry.failed_at = None;

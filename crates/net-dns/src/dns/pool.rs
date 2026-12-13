@@ -1,9 +1,9 @@
-//! 要求の経路の名前解決を**上限付きの別のスレッド群**に逃がし、締め切りで待つのをやめる (T32.11)。
+//! 要求の経路および裏の引き直しの名前解決を**上限付きの別のスレッド群**に逃がし、締め切りで待つのをやめる (T32.11・T44.6)。
 //!
 //! `getaddrinfo` には締め切りもキャンセルも無く、要求を処理しているワーカーの上で同期に呼ぶと、
 //! リゾルバが答えない間ずっと接続の枠とワーカー 1 本を握る (手元の再現: 応答しないリゾルバで
 //! 相異なる名前 8 本を同時に出すと `PROXY_MAX_CONNS=8` の枠が 4 秒ふさがり、正当な要求が 503)。
-//! そこで OS への問い合わせは `dns-resolve` スレッド (同時に [`limit`] 本まで) が行い、要求側は
+//! そこで OS への問い合わせは `dns-resolve` スレッド (同時に [`limit`] 本まで) が行い、呼び出し側は
 //! [`timeout`] (`PROXY_DNS_TIMEOUT_SECS`、既定 10 秒、`0` で今までどおり自分で待つ) だけ待つ。
 //!
 //! - 締め切りを過ぎたら `dns_timeout` のエラーを返す (呼び出し側は 504 で枠を手放す)。はぐれた
@@ -11,7 +11,8 @@
 //! - 上限の本数がもう走っているときは**待たずに** `dns_timeout` を返す (枠を食わない)。この失敗は
 //!   負のキャッシュに載せない (その名前を引こうとすらしていないので)。
 //! - IP リテラル・表の当たり・serve-stale はここを通らない (速い道は 1 命令も増えない)。
-//!   裏の引き直し (`dns-refresh`) と canary も通さない (どちらも要求を待たせていない)。
+//!   裏の引き直し (`dns-refresh`) もここを通すことで、詰まった 1 件が待ち行列全体を止めないようにする (T44.6)。
+//!   canary (`resolve_uncached`) は通さない。
 
 use super::{Entry, MAX_ENTRIES, TABLE, evict_oldest, system_resolve};
 use crate::log_warn;
@@ -93,6 +94,12 @@ pub(super) fn is_busy(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::Other && e.to_string().starts_with("dns_timeout (busy)")
 }
 
+/// 締め切りで諦めたことを数えてエラーを返す (single-flight の待機側からも使う。T44.6)。
+pub(super) fn record_timeout(secs: u64) -> io::Error {
+    TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+    timeout_error(secs)
+}
+
 fn timeout_error(secs: u64) -> io::Error {
     // 「resolve host」を含めて `ErrCause::Dns` に、「Could not」で始めないで `dns_temp` に数える
     io::Error::other(format!(
@@ -127,7 +134,7 @@ static POOL: Mutex<Pool> = Mutex::new(Pool {
 });
 static WORK: Condvar = Condvar::new();
 
-/// 要求の経路の名前解決 (ミスのときだけ呼ぶ)。締め切りが `0` なら今までどおり自分で引く。
+/// 要求の経路・裏の引き直しの名前解決。締め切りが `0` なら今までどおり自分のスレッドで引く。
 pub(super) fn resolve(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
     let secs = TIMEOUT_SECS.load(Ordering::Relaxed);
     if secs == 0 {
@@ -151,10 +158,7 @@ pub(super) fn resolve(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
     }
     match rx.recv_timeout(Duration::from_secs(secs)) {
         Ok(r) => r,
-        Err(RecvTimeoutError::Timeout) => {
-            TIMEOUTS.fetch_add(1, Ordering::Relaxed);
-            Err(timeout_error(secs))
-        }
+        Err(RecvTimeoutError::Timeout) => Err(record_timeout(secs)),
         // 引く側が死んだ (起きないはず)。締め切りと同じに扱う
         Err(RecvTimeoutError::Disconnected) => Err(timeout_error(secs)),
     }

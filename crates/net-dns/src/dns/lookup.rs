@@ -1,20 +1,149 @@
 //! 表を引く本体 (`resolve_host_marked`) と、serve-stale の古い答えで繋げなかったときの引き直し
 //! (`relookup_after_stale`)。T34.54 で `dns.rs` から移した (本体は変えていない)。T34.55 で、鍵の内側の
 //! 判断を `Entry::look` に、ミスの書き戻しを `store_answer` に、同期の引き直しを `relookup_sync` に出した。
+//! T44.6 で、当たりの経路のゼロ確保小文字化 (`Cow<'_, str>`) と、cold / expired ミスに対する
+//! ホスト単位の single-flight 統合を入れた。
 
 use super::cost::RESOLVE_COST;
 use super::entry::{Entry, Looked, Lookup, MissKind};
 use super::{
     CHANGES, FAILURES, HITS, MAX_ENTRIES, MISS_COLD, MISS_EXPIRED, MISSES, RESOLVE_US_SUM, STALE,
-    STALE_HITS, STALE_MAX, STALE_RETRIES, TABLE, addrs_changed, evict_oldest, negative_ttl, pool,
-    request_refresh, serve_stale, ttl, wake_refresher, warm_promote, warm_window,
+    STALE_HITS, STALE_MAX, STALE_RETRIES, TABLE, addrs_changed, evict_oldest, lowercase_host,
+    negative_ttl, pool, request_refresh, serve_stale, ttl, wake_refresher, warm_promote,
+    warm_window,
 };
 use crate::sync::LockExt;
 use std::collections::HashMap;
 use std::io;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
+
+type FlightOutcome = Result<(Vec<IpAddr>, Option<bool>), (io::ErrorKind, String)>;
+
+/// 同じホストへの同時ミスを 1 本の解決に束ねる状態 (T44.6)。
+struct Flight {
+    state: Mutex<FlightState>,
+    done: Condvar,
+}
+
+struct FlightState {
+    finished: bool,
+    result: Option<FlightOutcome>,
+}
+
+/// ホスト名 (小文字) → 進行中の解決 (T44.6)。
+/// `TABLE` や `Flight::state` を握ったままこの鍵は取らない (デッドロック防止)。
+static IN_FLIGHT: Mutex<Option<HashMap<String, Arc<Flight>>>> = Mutex::new(None);
+
+enum Join {
+    Leader(FlightGuard),
+    Waiter(Arc<Flight>),
+}
+
+/// リーダーがパニックや早期 return で抜けても必ず登録を外し、待機中の全スレッドを起こす RAII 番兵。
+struct FlightGuard {
+    key: String,
+    flight: Arc<Flight>,
+    completed: bool,
+}
+
+impl FlightGuard {
+    fn finish(mut self, result: FlightOutcome) {
+        self.complete(Some(result));
+    }
+
+    fn complete(&mut self, result: Option<FlightOutcome>) {
+        self.completed = true;
+        {
+            let mut map = IN_FLIGHT.locked();
+            if let Some(m) = map.as_mut()
+                && m.get(&self.key)
+                    .is_some_and(|f| Arc::ptr_eq(f, &self.flight))
+            {
+                m.remove(&self.key);
+            }
+        }
+        {
+            let mut st = self.flight.state.locked();
+            st.result = result;
+            st.finished = true;
+        }
+        self.flight.done.notify_all();
+    }
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.complete(None);
+        }
+    }
+}
+
+/// ホスト `key` の single-flight に参加する (先頭ならリーダー、後続なら待機側)。
+fn join_flight(key: String) -> Join {
+    let mut map = IN_FLIGHT.locked();
+    let table = map.get_or_insert_with(HashMap::new);
+    if let Some(flight) = table.get(&key) {
+        return Join::Waiter(Arc::clone(flight));
+    }
+    let flight = Arc::new(Flight {
+        state: Mutex::new(FlightState {
+            finished: false,
+            result: None,
+        }),
+        done: Condvar::new(),
+    });
+    table.insert(key.clone(), Arc::clone(&flight));
+    Join::Leader(FlightGuard {
+        key,
+        flight,
+        completed: false,
+    })
+}
+
+/// リーダーの完了を `PROXY_DNS_TIMEOUT_SECS` の範囲内で待つ (T44.6)。
+fn wait_flight(flight: &Flight) -> io::Result<(Vec<IpAddr>, Option<bool>, bool)> {
+    let timeout = pool::timeout();
+    let mut st = flight.state.locked();
+    if timeout.is_zero() {
+        while !st.finished {
+            st = flight.done.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    } else {
+        let deadline = Instant::now() + timeout;
+        while !st.finished {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err(pool::record_timeout(timeout.as_secs()));
+            }
+            let (next, wait_res) = flight
+                .done
+                .wait_timeout(st, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            st = next;
+            if wait_res.timed_out() && !st.finished {
+                return Err(pool::record_timeout(timeout.as_secs()));
+            }
+        }
+    }
+    match st.result.clone() {
+        Some(Ok((addrs, pref))) => {
+            HITS.fetch_add(1, Ordering::Relaxed);
+            Ok((addrs, pref, false))
+        }
+        Some(Err((kind, msg))) => {
+            let err = io::Error::new(kind, msg);
+            if !pool::is_busy(&err) {
+                FAILURES.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(err)
+        }
+        None => Err(io::Error::other("dns lookup aborted")),
+    }
+}
 
 /// [`resolve_host`](super::resolve_host) に「serve-stale で返した期限切れの答えか」の印 (3 つ目) を添えて返す (T21.3)。
 /// 印が立つのは serve-stale の回だけで、IP リテラル・TTL 0・負のキャッシュ・引き直しの失敗で
@@ -30,7 +159,8 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         MISS_COLD.fetch_add(1, Ordering::Relaxed);
         return pool::resolve(host, port).map(|a| (a, None, false));
     }
-    let key = host.to_ascii_lowercase();
+    // 既に小文字なら確保せずに表を引く (T44.6)
+    let key = lowercase_host(host);
     let now = Instant::now();
     let window = warm_window();
     // 鍵の内側で決めたこと (表に載っていない名前は `Lookup::ABSENT` = `cold` のミス)
@@ -38,12 +168,12 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         // 取り合いを数える (T14.3)。空いていれば `locked` と同じ費用
         let mut guard = TABLE.locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_DNS]);
         let table = guard.get_or_insert_with(HashMap::new);
-        match table.get_mut(&key) {
+        match table.get_mut(key.as_ref()) {
             Some(e) => {
                 // 負のキャッシュと serve-stale の窓は、要る枝でだけ読む (当たりの経路の原子の読みを増やさない)
                 let look = e.look(now, ttl, window, negative_ttl, serve_stale);
                 if look.promote {
-                    warm_promote(table, &key, now, ttl);
+                    warm_promote(table, key.as_ref(), now, ttl);
                 }
                 look
             }
@@ -61,7 +191,7 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         wake_refresher();
     }
     if ask {
-        request_refresh(key.clone());
+        request_refresh(key.as_ref().to_owned());
     }
     match found {
         Some(Looked::Hit(addrs)) => {
@@ -83,6 +213,12 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         }
         None => {}
     }
+    // 同じホストへの同時ミスは 1 本の解決に統合する (T44.6)
+    let owned_key = key.into_owned();
+    let flight_guard = match join_flight(owned_key.clone()) {
+        Join::Leader(g) => g,
+        Join::Waiter(f) => return wait_flight(&f),
+    };
     MISSES.fetch_add(1, Ordering::Relaxed);
     // 種類別も同じ場所で 1 つ (T15.0。**4 つの和は `MISSES` と一致する**)
     miss_kind.counter().fetch_add(1, Ordering::Relaxed);
@@ -96,7 +232,13 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         let (s, n) = RESOLVE_COST.get();
         (s + us, n + 1)
     });
-    store_answer(key, now, pref, miss_kind, result)
+    let out = store_answer(owned_key, now, pref, miss_kind, result);
+    let outcome = match &out {
+        Ok((addrs, pref, _)) => Ok((addrs.clone(), *pref)),
+        Err(e) => Err((e.kind(), e.to_string())),
+    };
+    flight_guard.finish(outcome);
+    out
 }
 
 /// ミスで引いた答え (または失敗) を表に書き戻して、呼び出し側へ返す値を作る (T34.55 で
@@ -124,6 +266,7 @@ fn store_answer(
             // 比較 1 回と原子 1 つは測れない
             if addrs_changed(&slot.addrs, &addrs) {
                 slot.changes += 1;
+                slot.unchanged_streak = 0;
                 CHANGES.fetch_add(1, Ordering::Relaxed);
             }
             slot.addrs = addrs.clone();
@@ -179,19 +322,24 @@ pub fn relookup_after_stale(
         return None;
     }
     STALE_RETRIES.fetch_add(1, Ordering::Relaxed);
-    let key = host.to_ascii_lowercase();
-    // 裏の引き直しが先に済んでいれば、その答えを使う
-    let fresh = TABLE
-        .locked()
-        .as_ref()
-        .and_then(|t| t.get(&key))
-        .filter(|e| {
-            !e.addrs.is_empty() && Instant::now().saturating_duration_since(e.resolved_at) < ttl
-        })
-        .map(|e| (e.addrs.clone(), e.last_win_v6));
+    let key = lowercase_host(host);
+    // 古い答えで繋げなかったので無変化バックオフを 0 に戻す (T44.6)。
+    // 裏の引き直しが先に済んでいれば、その答えを使う。
+    let fresh = {
+        let mut guard = TABLE.locked();
+        guard
+            .as_mut()
+            .and_then(|t| t.get_mut(key.as_ref()))
+            .and_then(|e| {
+                e.unchanged_streak = 0;
+                (!e.addrs.is_empty()
+                    && Instant::now().saturating_duration_since(e.resolved_at) < ttl)
+                    .then(|| (e.addrs.clone(), e.last_win_v6))
+            })
+    };
     let (addrs, pref) = match fresh {
         Some(f) => f,
-        None => relookup_sync(host, port, &key)?,
+        None => relookup_sync(host, port, key.as_ref())?,
     };
     addrs_changed(old, &addrs).then_some((addrs, pref))
 }
@@ -221,6 +369,7 @@ fn relookup_sync(host: &str, port: u16, key: &str) -> Option<(Vec<IpAddr>, Optio
         if let Some(e) = guard.as_mut().and_then(|t| t.get_mut(key)) {
             e.misses += 1;
             e.misses_by_kind[MissKind::Expired.index()] += 1;
+            e.unchanged_streak = 0;
             pref = e.last_win_v6;
             if let Ok(addrs) = &result {
                 changed = addrs_changed(&e.addrs, addrs);

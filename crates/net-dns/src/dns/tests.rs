@@ -1,9 +1,11 @@
-//! `dns` の単体テスト (表・負のキャッシュ・ミスの種類・費用の箱)。T21.7 で `dns.rs` の
+//! `dns` の単体テスト (表・負のキャッシュ・ミスの種類・費用の箱・single-flight・掃除)。T21.7 で `dns.rs` の
 //! `mod tests` をそのまま移した。表もカウンタもプロセスで 1 組なので、`RESOLVE_TEST_LOCK` を握って直列に回す。
 //! keep-warm と裏の引き直しの試験は T34.62 で `warm_tests.rs` へ移した。補助関数はそちらからも
 //! 使うので `pub(super)`。
 
 use super::*;
+use std::borrow::Cow;
+use std::sync::atomic::AtomicUsize;
 
 pub(super) fn cached(host: &str) -> Option<(usize, bool)> {
     TABLE
@@ -258,8 +260,8 @@ fn an_idle_name_still_expires() {
     assert_eq!(r1, r0, "裏の引き直しは走らない");
 }
 
-/// T13.1: 失敗した名前は `PROXY_DNS_NEGATIVE_SECS` (既定 60 秒) の間 OS に
-/// 問い合わせず、過ぎたら問い合わせる。
+/// T13.1・T44.6: 失敗した名前は有効な負のキャッシュ TTL (一時失敗 60 秒 / 永続失敗 300 秒)
+/// の間 OS に問い合わせず、過ぎたら問い合わせる。
 #[test]
 fn a_failure_is_remembered_for_the_negative_ttl() {
     let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -279,11 +281,12 @@ fn a_failure_is_remembered_for_the_negative_ttl() {
     assert_eq!(m1, m0, "10 秒後は OS に問い合わせない");
     assert_eq!(n1 - n0, 1, "負のキャッシュの当たりが 1 増える");
 
-    // 61 秒後: 覚えた失敗は切れているので問い合わせる
-    age_failure(host, Duration::from_secs(61));
+    // 有効な負のキャッシュ TTL + 1 秒後: 覚えた失敗は切れているので問い合わせる
+    let neg_ttl = effective_negative_ttl(NEGATIVE, &e1.to_string());
+    age_failure(host, neg_ttl + Duration::from_secs(1));
     let (_, m2, _, _) = tally();
     resolve_host(host, 80).unwrap_err();
-    assert_eq!(tally().1 - m2, 1, "61 秒後は OS に問い合わせる");
+    assert_eq!(tally().1 - m2, 1, "期限切れ後は OS に問い合わせる");
 }
 
 /// T13.1: `PROXY_DNS_NEGATIVE_SECS=0` なら失敗を覚えない。
@@ -569,4 +572,167 @@ fn failed_names_do_not_grow_the_table_past_the_cap() {
     );
     assert_eq!(kept_ok, 100, "答えのある行は失敗の行より後に捨てる");
     assert_eq!(last, Some((0, true)), "直近の失敗は覚えている");
+}
+
+/// T44.6: 永続失敗 (300 秒) と一時失敗 (60 秒) の TTL 分離と、定期掃除が `misses_by_kind` を動かさないこと。
+#[test]
+fn permanent_negative_ttl_and_sweep_preserve_miss_kinds() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    set_negative_ttl(NEGATIVE);
+    clear();
+
+    fn mixed_failures(host: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        if host.contains("nx") {
+            Err(io::Error::other(
+                "failed to lookup address information: Name or service not known",
+            ))
+        } else {
+            Err(io::Error::other(
+                "failed to lookup address information: Temporary failure in name resolution",
+            ))
+        }
+    }
+    set_resolver_for_test(Some(mixed_failures));
+    assert!(resolve_host("t446-nx.invalid", 443).is_err());
+    assert!(resolve_host("t446-temp.invalid", 443).is_err());
+
+    // 61 秒後: 一時失敗は期限切れ、永続失敗は 300 秒なのでまだ負のキャッシュに当たる
+    age_failure("t446-nx.invalid", Duration::from_secs(61));
+    age_failure("t446-temp.invalid", Duration::from_secs(61));
+    let (_, m0, n0, _) = tally();
+    assert!(resolve_host("t446-nx.invalid", 443).is_err());
+    let (_, m1, n1, _) = tally();
+    assert_eq!(m1, m0, "永続失敗は 61 秒後も再解決しない");
+    assert_eq!(n1 - n0, 1);
+
+    // 掃除で期限切れの一時失敗だけ消え、永続失敗は残る。`misses_by_kind` は動かない
+    let kinds_before = miss_kinds();
+    let swept = warm::sweep_expired_negatives(Instant::now());
+    assert_eq!(swept, 1);
+    assert!(cached("t446-temp.invalid").is_none());
+    assert!(cached("t446-nx.invalid").is_some());
+    assert_eq!(miss_kinds(), kinds_before);
+
+    // 301 秒後には永続失敗も掃除される
+    age_failure("t446-nx.invalid", Duration::from_secs(301));
+    assert_eq!(warm::sweep_expired_negatives(Instant::now()), 1);
+    assert!(cached("t446-nx.invalid").is_none());
+    assert_eq!(miss_kinds(), kinds_before);
+
+    set_resolver_for_test(None);
+    clear();
+}
+
+/// T44.6: 既に小文字のホスト名は確保せず `Cow::Borrowed` で引く。
+#[test]
+fn lowercase_host_fast_path_avoids_allocation_on_lowercase() {
+    assert!(matches!(
+        lowercase_host("api.example.com"),
+        Cow::Borrowed("api.example.com")
+    ));
+    assert!(matches!(
+        lowercase_host("Api.Example.COM"),
+        Cow::Owned(ref s) if s == "api.example.com"
+    ));
+}
+
+/// T44.6: 同じホストへの同時 cold ミスは single-flight で 1 本に束ねる。
+#[test]
+fn single_flight_coalesces_concurrent_cold_misses() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    set_timeout(TIMEOUT_DEFAULT);
+    clear();
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    CALLS.store(0, Ordering::SeqCst);
+
+    fn slow_resolve(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(80));
+        Ok(vec![IpAddr::from([198, 51, 100, 42])])
+    }
+    set_resolver_for_test(Some(slow_resolve));
+
+    let (h0, m0, _, _) = tally();
+    let k0 = miss_kinds();
+    let threads: Vec<_> = (0..8)
+        .map(|_| thread::spawn(|| resolve_host_marked("t446-sf.example", 443).unwrap()))
+        .collect();
+    for t in threads {
+        let (addrs, pref, stale) = t.join().unwrap();
+        assert_eq!(addrs, vec![IpAddr::from([198, 51, 100, 42])]);
+        assert_eq!(pref, None);
+        assert!(!stale);
+    }
+    set_resolver_for_test(None);
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        1,
+        "同時ミス 8 本でも解決は 1 回"
+    );
+    let (h1, m1, _, _) = tally();
+    assert_eq!(m1 - m0, 1, "ミスはリーダーの 1 回だけ");
+    assert_eq!(h1 - h0, 7, "待機側 7 本は当たりとして返す");
+    assert_eq!(kinds_delta(k0, miss_kinds()), [1, 0, 0, 0]);
+    clear();
+}
+
+/// T44.6: single-flight の待機側は `PROXY_DNS_TIMEOUT_SECS` で打ち切られ、
+/// リーダーがパニックしても RAII 番兵が待機側を全員起こす。
+#[test]
+fn single_flight_waiter_times_out_and_wakes_on_leader_panic() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    clear();
+
+    // (1) 待機側のタイムアウト: 1 秒で `dns_timeout` を返す
+    set_timeout(Duration::from_secs(1));
+    fn very_slow(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        thread::sleep(Duration::from_millis(2200));
+        Ok(vec![IpAddr::from([198, 51, 100, 99])])
+    }
+    set_resolver_for_test(Some(very_slow));
+
+    let leader = thread::spawn(|| resolve_host_marked("t446-sf-timeout.example", 443));
+    thread::sleep(Duration::from_millis(50));
+    let t0 = Instant::now();
+    let waiter_err = resolve_host_marked("t446-sf-timeout.example", 443).unwrap_err();
+    let elapsed = t0.elapsed();
+    assert!(
+        is_timeout(&waiter_err),
+        "待機側も dns_timeout: {waiter_err}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "1 秒の締め切りで戻る ({elapsed:?})"
+    );
+    let _ = leader.join();
+
+    // (2) リーダーがパニックしても RAII 番兵が待機側を起こし、表にも残骸を残さない
+    clear();
+    set_timeout(Duration::ZERO);
+    fn panicking_resolve(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        thread::sleep(Duration::from_millis(80));
+        panic!("simulated leader panic");
+    }
+    set_resolver_for_test(Some(panicking_resolve));
+    let panic_leader = thread::spawn(|| resolve_host_marked("t446-sf-panic.example", 443));
+    thread::sleep(Duration::from_millis(20));
+    let waiter_res = resolve_host_marked("t446-sf-panic.example", 443);
+    assert!(waiter_res.is_err(), "パニック時は待機側がエラーで起きる");
+    assert!(panic_leader.join().is_err(), "リーダーはパニック終了");
+
+    // パニック後は同じホストを普通に解決できる (`IN_FLIGHT` が掃除されている)
+    fn ok_resolve(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        Ok(vec![IpAddr::from([198, 51, 100, 77])])
+    }
+    set_resolver_for_test(Some(ok_resolve));
+    let (addrs, _, _) = resolve_host_marked("t446-sf-panic.example", 443).unwrap();
+    assert_eq!(addrs, vec![IpAddr::from([198, 51, 100, 77])]);
+
+    set_resolver_for_test(None);
+    set_timeout(TIMEOUT_DEFAULT);
+    clear();
 }

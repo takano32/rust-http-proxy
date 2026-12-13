@@ -3,7 +3,8 @@
 //! `getaddrinfo(3)` は TTL を返さないので、[`set_ttl`] で与えた固定の TTL (`PROXY_DNS_TTL_SECS`、
 //! 既定 60 秒、0 で無効) だけ保持する。**直近 TTL 内に使われた名前は期限の 3/4 を過ぎたところで
 //! 裏で引き直す**ので、熱いホストは期限切れのミス (デプロイ先で 1 回 約 10 ms、混むと 100 ms 超)
-//! を払わない (T13.1)。
+//! を払わない (T13.1)。答えが変わらない引き直しが続いたホストは有効 TTL を `60s -> 120s -> 240s -> 480s`
+//! (上限 8 倍) に伸ばして無駄な再解決を抑える (T44.6)。
 //!
 //! それだけでは**熱さが TTL に縛られる**ので、間隔が TTL より長いホスト (デプロイ先の主要 3 件は
 //! 2〜10 分間隔) は 1 つも救えなかった。そこで熱さの窓を TTL から切り離し、**直近 [`warm_window`]
@@ -16,7 +17,8 @@
 //!
 //! 解決に失敗したときは [`STALE_MAX`] 以内の古い結果を使い (オリジンの
 //! DNS 障害でトンネルが全滅しないように)、失敗そのものも [`negative_ttl`]
-//! (`PROXY_DNS_NEGATIVE_SECS`、既定 60 秒、0 で覚えない) の間覚えて連続した再解決を抑える。
+//! (`PROXY_DNS_NEGATIVE_SECS`、既定 60 秒、0 で覚えない; `NXDOMAIN` / `NO_DATA` の永続失敗は
+//! [`NEGATIVE_PERMANENT`] 既定 300 秒。T44.6) の間覚えて連続した再解決を抑える。
 //! IP リテラルはキャッシュしない。
 //!
 //! **serve-stale (RFC 8767。T21.3)**: TTL を過ぎていても齢が [`serve_stale`]
@@ -27,6 +29,7 @@
 //! 引き直し、番地が変わっていれば 1 回だけ繋ぎ直す。
 
 use crate::sync::LockExt;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -57,7 +60,9 @@ pub use cost::{
     note_family, note_resolve_cost, note_syn_retrans, peek_resolve_cost, resolve_cost_total,
     take_family, take_resolve_cost, take_syn_retrans,
 };
-use entry::{Entry, addrs_changed, evict_oldest};
+#[cfg(test)]
+use entry::effective_negative_ttl;
+use entry::{Entry, addrs_changed, effective_ttl, evict_oldest, sweep_expired_negatives_in};
 pub use lookup::{relookup_after_stale, resolve_host_marked};
 pub use pool::{
     TIMEOUT_DEFAULT, counters as resolver_counters, is_timeout, limit as resolver_limit,
@@ -72,11 +77,17 @@ use warm::{refresh_after, request_refresh, wake_refresher, warm_clear, warm_prom
 
 /// 解決に失敗したとき、この時間以内の古い結果なら使う。
 pub(crate) const STALE_MAX: Duration = Duration::from_secs(3600);
-/// 失敗を覚えておく時間の既定 (`PROXY_DNS_NEGATIVE_SECS` で変える。0 で覚えない)。
+/// 一時的な失敗 (`EAI_AGAIN` / `dns_timeout`) を覚えておく時間の既定
+/// (`PROXY_DNS_NEGATIVE_SECS` で変える。0 で覚えない)。
 ///
 /// 5 秒から 60 秒にした (T13.1)。デプロイ先の 58.6 時間で解決の失敗は 80 件・**1 回 約 2 秒**
 /// あり、5 秒では「直後の再試行」(負のキャッシュの当たり 81 件) しか捉えられていなかった。
 pub const NEGATIVE: Duration = Duration::from_secs(60);
+/// 永続的な失敗 (`NXDOMAIN` / `NO_DATA`) を覚えておく時間の下限 (T44.6)。
+///
+/// `PROXY_DNS_NEGATIVE_SECS=0` のときは無効になり、それ以外では
+/// `negative_ttl().max(NEGATIVE_PERMANENT)` を使う。
+pub const NEGATIVE_PERMANENT: Duration = Duration::from_secs(300);
 /// keep-warm を使うときの窓 (`PROXY_DNS_WARM_SECS=3600`。0 で keep-warm を止める)。T21.3 までの既定で、
 /// T22.4 から既定は [`WARM_DEFAULT`] (0)。
 ///
@@ -187,6 +198,17 @@ static WARM_QUEUE: Mutex<BTreeSet<(Instant, String)>> = Mutex::new(BTreeSet::new
 /// ので、このロックが効くのは同じクレートの中だけになった (`proxy-metrics-recent` の
 /// `events::TEST_LOCK` と同じ作法で、クレートをまたぐために `pub` にしてある)。
 pub static RESOLVE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// ホスト名を ASCII 小文字に揃える (T44.6)。
+/// 既に小文字だけ (本番のほぼ全件) なら確保せず `Cow::Borrowed` のまま返す。
+#[inline]
+pub(super) fn lowercase_host(host: &str) -> Cow<'_, str> {
+    if host.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(host.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(host)
+    }
+}
 
 /// キャッシュの TTL。0 で無効 (毎回解決)。
 pub fn set_ttl(ttl: Duration) {
@@ -302,11 +324,11 @@ pub fn preferred_family(host: &str) -> Option<bool> {
     if host.is_empty() || host.parse::<IpAddr>().is_ok() {
         return None;
     }
-    let key = host.to_ascii_lowercase();
+    let key = lowercase_host(host);
     TABLE
         .locked()
         .as_ref()
-        .and_then(|t| t.get(&key))
+        .and_then(|t| t.get(key.as_ref()))
         .and_then(|e| e.last_win_v6)
 }
 
@@ -317,10 +339,10 @@ pub fn remember_family(host: &str, v6: bool) {
     if host.is_empty() || ttl().is_zero() || host.parse::<IpAddr>().is_ok() {
         return;
     }
-    let key = host.to_ascii_lowercase();
+    let key = lowercase_host(host);
     let mut guard = TABLE.locked();
     let table = guard.get_or_insert_with(HashMap::new);
-    if let Some(e) = table.get_mut(&key) {
+    if let Some(e) = table.get_mut(key.as_ref()) {
         e.last_win_v6 = Some(v6);
         return;
     }
@@ -329,7 +351,7 @@ pub fn remember_family(host: &str, v6: bool) {
     }
     // まだ引いていないホスト (TTL 0 や解決を経ない経路) でも記憶だけは置ける。
     // `addrs` が空なので当たりにはならず、次の解決で埋まる
-    table.insert(key, Entry::empty(Instant::now(), Some(v6)));
+    table.insert(key.into_owned(), Entry::empty(Instant::now(), Some(v6)));
 }
 
 /// 覚えている結果を全部捨てる (`.env` の TTL 変更やテスト用)。warm の待ち行列も空にする。

@@ -5,7 +5,7 @@
 use super::{
     CHANGES, FAILURES, HITS, MISS_COLD, MISS_EXPIRED, MISS_NEGATIVE, MISS_WARM_STALE, MISSES,
     NEGATIVE_SECS, REFRESH_FAILURES, REFRESH_LATE, REFRESH_US_MAX, REFRESH_US_SUM, REFRESHES,
-    STALE, STALE_HITS, STALE_RETRIES, TABLE, TTL_SECS, WARM_EVICTED, WARM_SECS,
+    STALE, STALE_HITS, STALE_RETRIES, TABLE, TTL_SECS, WARM_EVICTED, WARM_SECS, effective_ttl,
     misses_by_kind_json, resolve_cost_total, ttl, warm_count,
 };
 use crate::sync::LockExt;
@@ -152,12 +152,13 @@ pub fn table(sort: DnsSort) -> Vec<TableRow> {
         t.iter()
             .map(|(host, e)| {
                 let age = now.saturating_duration_since(e.resolved_at);
+                let eff_ttl = effective_ttl(ttl, e.unchanged_streak);
                 TableRow {
                     host: host.clone(),
                     addrs: e.addrs.iter().take(MAX_ROW_ADDRS).copied().collect(),
                     addr_count: e.addrs.len(),
                     age_secs: age.as_secs(),
-                    ttl_left: ttl.saturating_sub(age).as_secs(),
+                    ttl_left: eff_ttl.saturating_sub(age).as_secs(),
                     idle_secs: now.saturating_duration_since(e.last_used).as_secs(),
                     win_v6: e.last_win_v6,
                     failed: e.failed_at.as_ref().map(|(at, _, msg)| {

@@ -1,4 +1,4 @@
-//! keep-warm (T14.1) と、期限前に裏で引き直す `dns-refresh` スレッド (T13.1) の単体試験。T34.62 で
+//! keep-warm (T14.1) と、期限前に裏で引き直す `dns-refresh` スレッド (T13.1・T44.6) の単体試験。T34.62 で
 //! `tests.rs` から移した (名前も本体もそのまま)。`tests.rs` と同じく `RESOLVE_TEST_LOCK` を握って直列に回す
 //! (表もカウンタもプロセスで 1 組)。ここでしか使わない補助関数も一緒に移した。
 
@@ -6,6 +6,7 @@ use super::tests::{
     age_entry, cached, is_warm, next_in_ms, put_addrs, tally, wait_refreshes_within, warm_due_ago,
 };
 use super::*;
+use std::sync::atomic::AtomicU8;
 
 /// JSON の `"<鍵>":` の後ろの数字を読む (`tests/common/client.rs` の `status_number` と
 /// 同じ形)。**末尾の `}` で突き合わせない**ため: 鍵の後ろに欄が足されても落ちず、
@@ -116,8 +117,9 @@ fn ten_callers_trigger_one_refresh() {
     assert_eq!(tally().3, r0 + 1, "引き直したのは 1 本だけ");
 }
 
-/// T14.1: TTL 4 秒・W 60 秒で t=0 と t=10 に使った名前は warm になり、
-/// 使われないまま 3 秒 (3/4 TTL) ごとに裏で引き直されるので **t=40 でもヒット**する。
+/// T14.1・T44.6: TTL 4 秒・W 60 秒で t=0 と t=10 に使った名前は warm になり、
+/// 使われないまま裏で引き直されるので **t=40 でもヒット**する。無変化が続くと引き直し間隔は
+/// 3s -> 6s -> 12s -> 24s (上限 8 倍) に伸びる。
 ///
 /// 3 秒ずつ実時間を待たずに、`warm_due_now` で「次に引き直す時刻」を今にして回す。
 #[test]
@@ -141,12 +143,13 @@ fn a_warm_name_is_kept_fresh_while_it_is_not_used() {
     assert!(is_warm(host), "2 回目の使用で warm");
     assert_next_in(host, 3, "warm になった直後");
 
-    // t=13, 16, ... 37: 使われていないが裏で引き直し続ける
+    // 使われていないが裏で引き直し続ける。無変化が続くので次回予定は 3 -> 6 -> 12 -> 24 秒に伸びる
     for i in 1..=9 {
+        let want_next = 3u64 << (i - 1).min(3);
         warm_due_now(host);
         wait_refreshes(r0 + i);
         assert!(is_warm(host), "{} 回目の引き直しでも warm のまま", i);
-        assert_next_in(host, 3, "引き直しの直後");
+        assert_next_in(host, want_next, "引き直しの直後");
     }
 
     // t=40: 最後の引き直しから 3 秒しか経っていない (最後の使用からは 30 秒)
@@ -411,5 +414,94 @@ fn a_failed_refresh_is_counted_with_its_time() {
         "{}",
         status
     );
+    clear();
+}
+
+/// T44.6: 無変化のホストは `unchanged_streak` が増えて引き直し間隔が伸び、
+/// 答えが変わる CDN や `relookup_after_stale` では 0 に戻る。
+#[test]
+fn unchanged_streak_backs_off_stable_hosts_and_resets_on_change_or_stale_relookup() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    set_warm_window(Duration::ZERO);
+    set_serve_stale(SERVE_STALE);
+    clear();
+
+    static CDN_SEQ: AtomicU8 = AtomicU8::new(1);
+    CDN_SEQ.store(1, Ordering::SeqCst);
+
+    fn resolver(host: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        if host.contains("cdn") {
+            let n = CDN_SEQ.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![IpAddr::from([198, 51, 100, n])])
+        } else {
+            Ok(vec![IpAddr::from([192, 0, 2, 10])])
+        }
+    }
+    set_resolver_for_test(Some(resolver));
+
+    let stable = "t446-stable.example";
+    let cdn = "t446-cdn.example";
+    put_addrs(stable, &[IpAddr::from([192, 0, 2, 10])], Duration::ZERO);
+    put_addrs(cdn, &[IpAddr::from([198, 51, 100, 0])], Duration::ZERO);
+
+    let streak_of = |h: &str| {
+        TABLE
+            .locked()
+            .as_ref()
+            .and_then(|t| t.get(h))
+            .map(|e| e.unchanged_streak)
+            .unwrap()
+    };
+
+    for expected in 1..=4 {
+        warm::refresh_one(stable, false);
+        assert_eq!(streak_of(stable), expected);
+    }
+    // 回転する CDN は毎回答えが変わるので 0 のまま
+    for _ in 0..3 {
+        warm::refresh_one(cdn, false);
+        assert_eq!(streak_of(cdn), 0);
+    }
+
+    // `relookup_after_stale` が走ると安定ホストの `unchanged_streak` も 0 に戻る
+    let _ = relookup_after_stale(stable, 443, &[IpAddr::from([192, 0, 2, 10])]);
+    assert_eq!(streak_of(stable), 0);
+
+    set_resolver_for_test(None);
+    clear();
+}
+
+/// T44.6: `refresh_one` は `pool::resolve` 経由で締め切り付き実行され、
+/// 応答しないリゾルバでも `dns-refresh` キューを無制限に止めない。
+#[test]
+fn refresh_one_is_bounded_by_pool_timeout() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    set_timeout(Duration::from_secs(1));
+    clear();
+
+    fn stuck_resolve(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        thread::sleep(Duration::from_millis(2500));
+        Ok(vec![IpAddr::from([192, 0, 2, 55])])
+    }
+    set_resolver_for_test(Some(stuck_resolve));
+
+    let host = "t446-stuck-refresh.example";
+    put_addrs(host, &[IpAddr::from([192, 0, 2, 1])], Duration::ZERO);
+    let f0 = REFRESH_FAILURES.load(Ordering::Relaxed);
+    let t0 = Instant::now();
+    warm::refresh_one(host, false);
+    let elapsed = t0.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "1 秒の締め切りで打ち切られる ({elapsed:?})"
+    );
+    assert_eq!(REFRESH_FAILURES.load(Ordering::Relaxed), f0 + 1);
+    assert_eq!(cached(host).map(|(n, _)| n), Some(1), "古い答えは残る");
+
+    set_resolver_for_test(None);
+    set_timeout(TIMEOUT_DEFAULT);
     clear();
 }
