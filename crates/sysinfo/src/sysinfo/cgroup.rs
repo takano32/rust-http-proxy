@@ -10,6 +10,7 @@
 
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// PSI の 1 資源ぶん (`some` / `full` の `avg10`)。形はメモリ側と同じなので型を共有する。
 pub type Psi = super::mem::MemPressure;
@@ -56,13 +57,29 @@ pub struct CgroupPressure {
     pub io: Option<Psi>,
 }
 
+/// `/proc/self/cgroup` の中身をプロセスで 1 回だけ読んでキャッシュする (T44.7)。
+///
+/// 実行中に所属する cgroup は変わらないため、5 秒ごとの標本やキャッシュプローブのたびに
+/// `/proc/self/cgroup` を読み直さない。
+pub(crate) fn cached_proc_cgroup() -> Option<&'static str> {
+    static PROC_CGROUP: OnceLock<Option<String>> = OnceLock::new();
+    PROC_CGROUP
+        .get_or_init(|| super::proc::read_small(Path::new("/proc/self/cgroup")))
+        .as_deref()
+}
+
 /// 自プロセスの cgroup v2 のディレクトリ (`/proc/self/cgroup` の `0::` 行)。
 ///
-/// v1 しか無い環境では `None`。コンテナで cgroup 名前空間が切られていると
-/// パスは `/` になるので、そのまま `/sys/fs/cgroup` を指す。
-pub(crate) fn cgroup_v2_dir() -> Option<PathBuf> {
-    let text = super::proc::read_small(Path::new("/proc/self/cgroup"))?;
-    v2_dir_from(&text, Path::new("/sys/fs/cgroup"))
+/// 初回だけ解決して `OnceLock` にキャッシュする (T44.7)。v1 しか無い環境では `None`。
+/// コンテナで cgroup 名前空間が切られているとパスは `/` になるので、そのまま `/sys/fs/cgroup` を指す。
+pub(crate) fn cgroup_v2_dir() -> Option<&'static Path> {
+    static CGROUP_V2_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CGROUP_V2_DIR
+        .get_or_init(|| {
+            let text = cached_proc_cgroup()?;
+            v2_dir_from(text, Path::new("/sys/fs/cgroup"))
+        })
+        .as_deref()
 }
 
 pub(crate) fn v2_dir_from(proc_cgroup: &str, sysfs: &Path) -> Option<PathBuf> {
@@ -84,7 +101,7 @@ pub(crate) fn v2_dir_from(proc_cgroup: &str, sysfs: &Path) -> Option<PathBuf> {
 /// カーネル (`CONFIG_PSI` 無し) では `None`。
 pub fn cgroup_cpu_and_pressure() -> (CgroupCpu, CgroupPressure) {
     let dir = cgroup_v2_dir();
-    (cpu_of(dir.as_deref()), pressure_of(dir.as_deref()))
+    (cpu_of(dir), pressure_of(dir))
 }
 
 /// CPU の絞り (`dir` は自プロセスの cgroup v2 の階層。無ければ各項目が `None`)。
@@ -152,7 +169,7 @@ fn parse_cpu_stat(text: &str) -> Option<CpuStat> {
 /// 自分の階層に cpu コントローラが無いと [`find_up`] は**親の値**を読むので、
 /// 「絞られた 915 回」が自分のものか親のものかは、この道を見ないと決まらない。
 pub fn cgroup_cpu_path() -> Option<PathBuf> {
-    cgroup_v2_dir().and_then(|dir| cgroup_cpu_path_in(&dir, Path::new("/sys/fs/cgroup")))
+    cgroup_v2_dir().and_then(|dir| cgroup_cpu_path_in(dir, Path::new("/sys/fs/cgroup")))
 }
 
 /// 読む先を差し替えられる版 (テスト用)。
@@ -397,10 +414,7 @@ full avg10=2.99 avg60=2.10 avg300=0.90 total=166527343
         assert_eq!(psi.memory.is_some(), machine("/proc/pressure/memory"));
         assert_eq!(psi.io.is_some(), machine("/proc/pressure/io"));
         let (cpu, _) = cgroup_cpu_and_pressure();
-        assert_eq!(
-            cpu.quota_cores,
-            cpu_of(cgroup_v2_dir().as_deref()).quota_cores
-        );
+        assert_eq!(cpu.quota_cores, cpu_of(cgroup_v2_dir()).quota_cores);
     }
 
     /// 読めない環境 (cgroup v1 / `/sys/fs/cgroup` が無い) では全部 `None`。
@@ -423,5 +437,26 @@ full avg10=2.99 avg60=2.10 avg300=0.90 total=166527343
         assert_eq!(parse_cpu_max("50000 100000\n"), Some(0.5));
         assert_eq!(parse_cpu_max("\n"), None);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// T44.7: `cgroup_v2_dir` と `cached_proc_cgroup` は `OnceLock` で 1 回だけ解決し、
+    /// 2 回目以降は同じキャッシュ参照を返す。
+    #[test]
+    fn cgroup_v2_dir_is_cached_across_calls() {
+        let first = cgroup_v2_dir();
+        let second = cgroup_v2_dir();
+        assert_eq!(first, second);
+        if let (Some(a), Some(b)) = (first, second) {
+            assert!(
+                std::ptr::eq(a.as_os_str(), b.as_os_str()),
+                "キャッシュした同じ Path を返す"
+            );
+        }
+        let raw1 = cached_proc_cgroup();
+        let raw2 = cached_proc_cgroup();
+        assert_eq!(raw1, raw2);
+        if let (Some(a), Some(b)) = (raw1, raw2) {
+            assert!(std::ptr::eq(a, b), "キャッシュした同じ文字列を返す");
+        }
     }
 }

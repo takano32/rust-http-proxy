@@ -356,3 +356,100 @@ fn scans_this_process_tasks() {
     let me = std::process::id();
     assert!(scan.tasks.iter().any(|t| t.tid == me), "主スレッドが居る");
 }
+
+/// スレッド数が同じ間は `read_dir` を省き、増減や TID 入れ替わりで自動的に読み直す (T44.7)。
+#[test]
+fn scan_tasks_into_skips_read_dir_when_thread_count_is_unchanged() {
+    let dir = std::env::temp_dir().join(format!("t447-skip-readdir-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |tid: u32, ticks: u64| {
+        let d = dir.join(tid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("{tid} (conn) S 1 1 0 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 8 0 100 0\n"),
+        )
+        .unwrap();
+    };
+    write(10, 1);
+    write(20, 2);
+
+    let mut files = TaskStatFiles::new(64);
+    let mut buf = Vec::new();
+    let mut out = TaskScan::default();
+    let none = |_, _, _| Known::default();
+
+    // 1 回目: 初回は必ず `read_dir` する
+    assert!(scan_tasks_into(
+        &dir,
+        &mut buf,
+        &mut files,
+        Some(2),
+        &mut out,
+        none
+    ));
+    assert_eq!(files.dir_reads(), 1);
+    assert_eq!(out.tasks.len(), 2);
+
+    // 2 回目: スレッド数が 2 のまま → `read_dir` を省いてキャッシュ済み TID から最新の ticks を読む
+    write(10, 5);
+    let cap_before = out.tasks.capacity();
+    assert!(scan_tasks_into(
+        &dir,
+        &mut buf,
+        &mut files,
+        Some(2),
+        &mut out,
+        none
+    ));
+    assert_eq!(files.dir_reads(), 1, "スレッド数が同じなら read_dir を省く");
+    assert!(out.tasks.capacity() >= cap_before);
+    let t10 = out.tasks.iter().find(|t| t.tid == 10).unwrap();
+    assert_eq!(t10.ticks, 5);
+
+    // 3 回目: スレッド数が増えた → `read_dir` で新しい TID を拾う
+    write(30, 3);
+    assert!(scan_tasks_into(
+        &dir,
+        &mut buf,
+        &mut files,
+        Some(3),
+        &mut out,
+        none
+    ));
+    assert_eq!(files.dir_reads(), 2);
+    assert_eq!(out.tasks.len(), 3);
+
+    // 4 回目: 1 本消えて 1 本生まれた (スレッド数は 3 のまま)。
+    // 実機 /proc では消えた TID の pread が ESRCH になるが、tmpfs 上の通常ファイルは
+    // 開いたままの FD から読めてしまうため、FD 非キャッシュ版で即座のフォールバックを確かめる
+    let mut uncached = TaskStatFiles::new(0);
+    assert!(scan_tasks_into(
+        &dir,
+        &mut buf,
+        &mut uncached,
+        Some(3),
+        &mut out,
+        none
+    ));
+    assert_eq!(uncached.dir_reads(), 1);
+    std::fs::remove_dir_all(dir.join("30")).unwrap();
+    write(40, 4);
+    assert!(scan_tasks_into(
+        &dir,
+        &mut buf,
+        &mut uncached,
+        Some(3),
+        &mut out,
+        none
+    ));
+    assert_eq!(
+        uncached.dir_reads(),
+        2,
+        "消えた TID を検知して read_dir し直す"
+    );
+    assert!(out.tasks.iter().any(|t| t.tid == 40));
+    assert!(out.tasks.iter().all(|t| t.tid != 30));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

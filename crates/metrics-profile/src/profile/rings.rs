@@ -55,22 +55,30 @@ impl Profile {
         if self.rings[1].locked().back().is_some_and(|s| s.t >= prev) {
             return;
         }
-        let src = self.rings[0].locked();
-        let window: Vec<Sample> = src
-            .iter()
-            .filter(|s| s.t >= prev && s.t < window_start)
-            .copied()
-            .collect();
-        drop(src);
-        if window.is_empty() {
-            return;
-        }
+        // 後ろから境界を探し、`Vec` へ写さず直接畳む (T44.7)
         let mut agg = Sample {
             t: prev,
             ..Sample::default()
         };
-        for s in &window {
-            agg.merge_into(s);
+        let mut count = 0usize;
+        {
+            let src = self.rings[0].locked();
+            let start = src
+                .iter()
+                .rposition(|s| s.t < prev)
+                .map_or(0, |idx| idx + 1);
+            for s in src.iter().skip(start) {
+                if s.t >= window_start {
+                    break;
+                }
+                if s.t >= prev {
+                    agg.merge_into(s);
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            return;
         }
         Self::append(&self.rings[1], agg, RESOLUTIONS[1].1);
     }

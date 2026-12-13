@@ -135,8 +135,8 @@ pub(crate) fn parse_pressure(text: &str) -> Option<MemPressure> {
 /// 自プロセスが属する cgroup (v2 / v1) を根まで辿り、メモリ制限が掛かっている階層をすべて返す。
 /// コンテナ内で「ホストの 90%」を取りにいって OOM で殺されるのを防ぐための情報。
 pub fn cgroup_mem_limits() -> Vec<CgroupMem> {
-    match read_small(Path::new("/proc/self/cgroup")) {
-        Some(text) => cgroup_limits_from(&text, Path::new("/sys/fs/cgroup")),
+    match super::cgroup::cached_proc_cgroup() {
+        Some(text) => cgroup_limits_from(text, Path::new("/sys/fs/cgroup")),
         None => Vec::new(),
     }
 }

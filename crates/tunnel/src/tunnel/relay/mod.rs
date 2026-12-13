@@ -49,12 +49,31 @@ const MAX_PARK_GRACE: Duration = Duration::from_secs(1);
 /// これより短く預けられていたら「預けたのは損だった」とみなす (T32.19)。
 const SHORT_PARK: Duration = Duration::from_secs(1);
 
-/// 起こされたあとの次の猶予 (T32.19)。`parked` は預けられていた時間、`base` は下限。
+/// 接続相手の RTT (us) から最初の預け猶予を決める (T44.7)。
+///
+/// RTT が取れていれば 2 倍を `[base, MAX_PARK_GRACE.max(base)]` に収める。
+/// 高 RTT (~250 ms) のクライアントで 1 往復の合間に早すぎ預け (`LOCK_PARK` の競合) が
+/// 起きるのを防ぎ、低 RTT のクライアントは従来どおり `base` (既定 100 ms) のままにする。
+fn initial_grace(base: Duration, rtt_us: Option<u32>) -> Duration {
+    let ceiling = MAX_PARK_GRACE.max(base);
+    let Some(us) = rtt_us.filter(|&us| us > 0) else {
+        return base;
+    };
+    let derived = Duration::from_micros(u64::from(us).saturating_mul(2));
+    derived.clamp(base, ceiling)
+}
+
+/// 起こされたあとの次の猶予 (T32.19、T44.7)。`parked` は預けられていた時間、`base` は下限。
+///
+/// 短く預けられて起こされた (`parked < SHORT_PARK`) ときは倍にして [`MAX_PARK_GRACE`]
+/// (設定の下限がそれより長ければその値) まで伸ばし、長く眠ったあとは一気に下限へ戻さず
+/// 半分ずつ減衰させる (下限は割らない)。
 fn next_grace(grace: Duration, base: Duration, parked: Duration) -> Duration {
+    let ceiling = MAX_PARK_GRACE.max(base);
     if parked < SHORT_PARK {
-        grace.saturating_mul(2).min(MAX_PARK_GRACE.max(base))
+        grace.saturating_mul(2).min(ceiling)
     } else {
-        base
+        (grace / 2).max(base)
     }
 }
 
@@ -390,7 +409,14 @@ pub(super) fn start(
     let mut rate = [guard.clone(), guard];
     rate[0].watch_queue(client.as_raw_fd());
     rate[1].watch_queue(server.as_raw_fd());
-    let grace = park.as_ref().map_or(Duration::ZERO, |(_, g)| *g);
+    // 接続相手のカーネル RTT から最初の預け猶予を決める (T44.7)
+    let peer_rtt_us = [client.as_raw_fd(), server.as_raw_fd()]
+        .into_iter()
+        .filter_map(|fd| sys::tcp_info(fd).map(|i| i.rtt_us))
+        .max();
+    let grace = park.as_ref().map_or(Duration::ZERO, |(_, base)| {
+        initial_grace(*base, peer_rtt_us)
+    });
     drive(Box::new(Idle {
         socks: [client, server],
         dirs: [Dir::new(0, 1), Dir::new(1, 0)],

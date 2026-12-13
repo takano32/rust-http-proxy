@@ -391,3 +391,32 @@ fn queued_jobs_survive_a_panicking_job() {
     assert_eq!(got, vec![1, 2], "待たせた仕事は捨てられない");
     assert_eq!(started.load(Ordering::SeqCst), 3);
 }
+
+/// 空きスレッドの待機時間は 5 分 (300 秒) で、期限が切れたら自ら終了して席を戻す (T44.7)。
+#[test]
+fn idle_timeout_is_five_minutes_and_worker_exits_after_timeout() {
+    assert_eq!(IDLE_TIMEOUT, Duration::from_secs(300));
+
+    let w = Arc::new(Workers::new(0));
+    let (tx, rx) = channel::<Job>();
+    let first = tx.clone();
+    {
+        let mut inner = w.inner.locked();
+        inner.live += 1;
+    }
+    let w2 = Arc::clone(&w);
+    let handle = thread::spawn(move || {
+        let live = Live(w2);
+        worker_loop_with(&live.0, tx, rx, Duration::from_millis(20));
+    });
+    let (done_tx, done_rx) = mpsc::channel();
+    first
+        .send(Box::new(move || {
+            let _ = done_tx.send(());
+        }))
+        .unwrap();
+    done_rx.recv().unwrap();
+    // 期限切れ後にワーカーが終了し、`live` の席が 0 に戻る
+    handle.join().unwrap();
+    assert_eq!(w.live_count(), 0);
+}

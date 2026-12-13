@@ -613,3 +613,42 @@ fn a_thread_using_less_than_a_tick_is_not_counted_as_zero() {
     assert_eq!(p.cpu_source(), "schedstat");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// スレッド数が同じまま CPU や要求が進んだ秒は `read_dir` を省き、HashMap と scan バッファを使い回す (T44.7)。
+#[test]
+fn sampler_reuses_maps_and_skips_read_dir_when_thread_count_matches() {
+    let dir = std::env::temp_dir().join(format!("t447-sampler-reuse-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |tid: u32, ticks: u64| {
+        let d = dir.join(tid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("{tid} (conn) S 1 1 0 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 8 0 100 0\n"),
+        )
+        .unwrap();
+    };
+    write(1, 10);
+    write(2, 20);
+    let p = Profile::default();
+    let mut s = Sampler::new(dir.clone(), 1);
+    s.sample_unless_same(&p, Some((2, 30, 1)));
+    assert_eq!(s.files.dir_reads(), 1);
+    assert!(s.scan.tasks.capacity() >= 2);
+
+    // スレッド数は 2 のまま、CPU ticks と要求数だけ増える → `read_dir` せずに更新を取る
+    write(2, 25);
+    s.sample_unless_same(&p, Some((2, 35, 2)));
+    assert_eq!(
+        s.files.dir_reads(),
+        1,
+        "スレッド数が同じなら read_dir しない"
+    );
+    assert_eq!(s.prev.get(&2).unwrap().ticks, 25);
+    assert!(
+        s.next_prev.capacity() >= 2,
+        "入れ替えた HashMap の容量を保つ"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

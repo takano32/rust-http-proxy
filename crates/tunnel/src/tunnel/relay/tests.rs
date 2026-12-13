@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn grace_doubles_after_short_parks_and_resets_after_a_long_one() {
+fn grace_doubles_after_short_parks_and_halves_after_long_ones() {
     // T32.19: 0.5 秒ごとに起こされるトンネルは 100 → 200 → 400 → 800 → 1,000 ms で止まる
     let short = Duration::from_millis(400);
     let mut g = MIN_PARK_GRACE;
@@ -11,14 +11,38 @@ fn grace_doubles_after_short_parks_and_resets_after_a_long_one() {
         seen.push(g.as_millis());
     }
     assert_eq!(seen, [200, 400, 800, 1000, 1000, 1000]);
-    // 長く眠ったあとは下限に戻る (本当に暇なトンネルは今までどおり早く預ける)
-    assert_eq!(
-        next_grace(g, MIN_PARK_GRACE, Duration::from_secs(5)),
-        MIN_PARK_GRACE
-    );
+    // T44.7: 長く眠ったあとは一気に下限へ戻さず半分ずつ減衰させる (1000 → 500 → 250 → 125 → 100)
+    let long = Duration::from_secs(5);
+    let mut decayed = Vec::new();
+    for _ in 0..5 {
+        g = next_grace(g, MIN_PARK_GRACE, long);
+        decayed.push(g.as_millis());
+    }
+    assert_eq!(decayed, [500, 250, 125, 100, 100]);
     // 下限が上限より長い設定 (`PROXY_PARK_GRACE_MS=3000`) では伸ばさず縮めもしない
     let base = Duration::from_secs(3);
     assert_eq!(next_grace(base, base, short), base);
+    assert_eq!(next_grace(base, base, long), base);
+}
+
+#[test]
+fn initial_grace_scales_with_peer_rtt_within_band() {
+    let base = MIN_PARK_GRACE;
+    // RTT が取れない・0 のときは下限のまま
+    assert_eq!(initial_grace(base, None), base);
+    assert_eq!(initial_grace(base, Some(0)), base);
+    // 低 RTT (10 ms) は下限 (100 ms) に収まる
+    assert_eq!(initial_grace(base, Some(10_000)), base);
+    // 高 RTT (250 ms) は 2 倍の 500 ms から始める
+    assert_eq!(
+        initial_grace(base, Some(250_000)),
+        Duration::from_millis(500)
+    );
+    // 極端に高い RTT (800 ms) は上限 (1,000 ms) で頭打ち
+    assert_eq!(initial_grace(base, Some(800_000)), MAX_PARK_GRACE);
+    // 設定の下限が上限より長いときは設定の下限を割らない
+    let custom = Duration::from_secs(3);
+    assert_eq!(initial_grace(custom, Some(250_000)), custom);
 }
 
 /// 向き 1 本の状態から作る (`dirs[1]` は終わった向きにして、`dirs[0]` だけを見る)。

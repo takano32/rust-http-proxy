@@ -8,6 +8,7 @@ use crate::sync::LockExt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use super::budget::{self, MemSnapshot, Probe, Snapshot, percent_of};
 use super::config::{
@@ -44,6 +45,8 @@ const DISK_FLOOR: u64 = 256 * MIB;
 const BACKOFF_PERCENT: u8 = 5;
 /// 段階化した先行確保が「実使用量の何倍まで」抱えてよいか (T12.5)。
 const STAGED_MULTIPLIER: u64 = 2;
+/// メモリ層が空でメモリ圧迫も無いときのプローブ間隔 (T44.7)。
+const IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
     let interval = cache.config().probe_interval;
@@ -55,14 +58,33 @@ pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
         .name("cache-probe".into())
         .spawn(move || {
             loop {
-                match weak.upgrade() {
-                    Some(c) => c.probe_tick(),
+                let wait = match weak.upgrade() {
+                    Some(c) => c.probe_tick_inner(),
                     None => break,
-                }
-                thread::sleep(interval);
+                };
+                thread::sleep(wait);
             }
         })
         .ok()
+}
+
+/// 次のプローブまでの待ち時間を決める (T44.7)。
+///
+/// メモリ層が空 (`mem_used == 0` かつバラストも 0) で、メモリ圧迫もディスクの割当探索も
+/// 無いときは [`IDLE_PROBE_INTERVAL`] (30 秒、設定がそれより長ければ設定値) まで緩め、
+/// メモリを使い始めるか圧迫を検知したら `base` (既定 5 秒) へ即座に戻す。
+fn next_probe_interval(
+    base: Duration,
+    mem_used: u64,
+    mem_ballast: u64,
+    under_pressure: bool,
+    disk_probing: bool,
+) -> Duration {
+    if mem_used == 0 && mem_ballast == 0 && !under_pressure && !disk_probing {
+        base.max(IDLE_PROBE_INTERVAL)
+    } else {
+        base
+    }
 }
 
 /// 自分以外の使用量を測り直す時期か (T32.20)。`since` は前回から経ったティック、
@@ -206,8 +228,13 @@ impl Cache {
 
     /// 1 回分のプローブ処理。`new()` の直後とバックグラウンドスレッドから呼ばれる。
     pub fn probe_tick(&self) {
+        let _ = self.probe_tick_inner();
+    }
+
+    /// 1 回分のプローブ処理を行い、次回までの適応的な待ち時間を返す (T44.7)。
+    fn probe_tick_inner(&self) -> Duration {
         if !self.cfg.enabled {
-            return;
+            return self.cfg.probe_interval;
         }
         let tick = self.ticks.fetch_add(1, Ordering::Relaxed) + 1;
         if self.others_due(tick) {
@@ -234,7 +261,8 @@ impl Cache {
             }
         }
 
-        if pressure || self.disk_enospc_seen.swap(false, Ordering::Relaxed) {
+        let enospc = self.disk_enospc_seen.swap(false, Ordering::Relaxed);
+        if pressure || enospc {
             self.backoff_until.store(
                 tick + self.ticks_per(PRESSURE_BACKOFF_SECS),
                 Ordering::Relaxed,
@@ -258,6 +286,13 @@ impl Cache {
                 }
             }
         }
+        next_probe_interval(
+            self.cfg.probe_interval,
+            self.mem.usage().0,
+            self.mem.ballast_bytes(),
+            pressure || enospc,
+            self.disk_probing(),
+        )
     }
 
     /// 割当の探索中か (ディスクのバラストで Wings の上限を探っている最中は段階化しない)。
@@ -816,5 +851,27 @@ mod tests {
         );
         assert_eq!(b.cap, alone.cap);
         assert_eq!(b.keep_free, alone.keep_free);
+    }
+
+    /// メモリ層が空で圧迫も無いときは 30 秒へ緩め、使用開始や圧迫で即座に 5 秒へ戻す (T44.7)。
+    #[test]
+    fn adaptive_probe_interval_backs_off_when_idle_and_snaps_back() {
+        let base = Duration::from_secs(5);
+        // 空・バラスト 0・圧迫なし・探索なし → 30 秒へ緩める
+        assert_eq!(
+            next_probe_interval(base, 0, 0, false, false),
+            IDLE_PROBE_INTERVAL
+        );
+        // メモリを使い始めたら即座に 5 秒へ戻す
+        assert_eq!(next_probe_interval(base, 1024, 0, false, false), base);
+        // バラストを抱えている間も 5 秒のまま
+        assert_eq!(next_probe_interval(base, 0, MIB, false, false), base);
+        // 圧迫があれば空でも 5 秒へ戻す
+        assert_eq!(next_probe_interval(base, 0, 0, true, false), base);
+        // 割当の探索中も 5 秒のまま
+        assert_eq!(next_probe_interval(base, 0, 0, false, true), base);
+        // 設定値が 30 秒より長ければ縮めない
+        let slow = Duration::from_secs(60);
+        assert_eq!(next_probe_interval(slow, 0, 0, false, false), slow);
     }
 }

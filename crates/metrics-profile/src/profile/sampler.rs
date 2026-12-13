@@ -76,6 +76,10 @@ pub(crate) struct Sampler {
     main_tid: u32,
     /// 前回のスレッド別の標本 (増分を取るのと、休眠のままのスレッドの読みを省くため)
     prev: std::collections::HashMap<u32, PrevTask>,
+    /// 次の標本を組み立てるための使い回し用 HashMap (`prev` と swap する。T44.7)
+    next_prev: std::collections::HashMap<u32, PrevTask>,
+    /// `scan_tasks_into` の出力を使い回す器 (T44.7)
+    scan: crate::sysinfo::proc::TaskScan,
     /// 読み取りの使い回し用
     buf: Vec<u8>,
     /// スレッドごとの `stat` を開いたまま持つ (T32.21)
@@ -155,6 +159,8 @@ impl Sampler {
             root,
             main_tid,
             prev: std::collections::HashMap::new(),
+            next_prev: std::collections::HashMap::new(),
+            scan: crate::sysinfo::proc::TaskScan::default(),
             buf: Vec::new(),
             files: crate::sysinfo::proc::TaskStatFiles::new(TASK_FILES_KEPT),
             self_tid: None,
@@ -231,7 +237,8 @@ impl Sampler {
             Some(t) => t.tid_states(&mut self.tid_pairs, &mut self.tid_states),
             None => self.tid_states.clear(),
         }
-        self.sample_split(profile, conns.is_some());
+        let expected_threads = whole.map(|(threads, _, _)| threads);
+        self.sample_split(profile, conns.is_some(), expected_threads);
     }
 
     /// 前回の状態をもう 1 標本ぶん積む (CPU と待ちの増えは 0。T32.37)。
@@ -268,12 +275,12 @@ impl Sampler {
     #[cfg(test)]
     pub(crate) fn sample(&mut self, profile: &Profile) {
         self.tid_states.clear();
-        self.sample_split(profile, false);
+        self.sample_split(profile, false, None);
     }
 
     /// 1 回ぶん取る。読めなければ [`SamplerState::Off`] を書いて何もしない。
     /// `split` なら `conn` 役の CPU を `tid_states` で振り分ける (T39.11)。
-    fn sample_split(&mut self, profile: &Profile, split: bool) {
+    fn sample_split(&mut self, profile: &Profile, split: bool, expected_threads: Option<u64>) {
         // **休眠のまま ticks が前回と同じスレッドは `syscall` を開かない** (T29.21)。
         // 居るシステムコールは前回のまま (10 ms 未満だけ走って別の所で寝直したスレッドは 1 標本古く見える)。
         // **走った ns で決めない** (T41.2): ns で決めると、少しずつ CPU を使うスレッド (500 ms ごとに 1 往復する
@@ -282,30 +289,41 @@ impl Sampler {
         // `stat` と `schedstat` は開いたままの記述子に `pread` 1 回ずつ (T32.21)。暇なときの open は 1 本 0 回
         // **自分 (この標本を取っているスレッド) の `syscall` はいつも `read`** (自分の `syscall` を
         // 読むときはその `read` の中に居る) なので開かない
-        let (prev, self_tid) = (&self.prev, self.self_tid);
-        let reuse = |tid: u32, state: char, ticks: u64| match prev.get(&tid) {
-            Some(p) if state == 'S' && p.state == 'S' && p.ticks == ticks => {
-                crate::sysinfo::Known {
-                    syscall: Some(p.syscall),
+        let mut scan = std::mem::take(&mut self.scan);
+        let ok = {
+            let (prev, self_tid) = (&self.prev, self.self_tid);
+            let reuse = |tid: u32, state: char, ticks: u64| match prev.get(&tid) {
+                Some(p) if state == 'S' && p.state == 'S' && p.ticks == ticks => {
+                    crate::sysinfo::Known {
+                        syscall: Some(p.syscall),
+                    }
                 }
-            }
-            _ => crate::sysinfo::Known {
-                syscall: (Some(tid) == self_tid).then_some(Some(READ_NR)),
-            },
+                _ => crate::sysinfo::Known {
+                    syscall: (Some(tid) == self_tid).then_some(Some(READ_NR)),
+                },
+            };
+            crate::sysinfo::scan_tasks_into(
+                &self.root,
+                &mut self.buf,
+                &mut self.files,
+                expected_threads,
+                &mut scan,
+                reuse,
+            )
         };
-        let Some(scan) =
-            crate::sysinfo::scan_tasks_reusing(&self.root, &mut self.buf, &mut self.files, reuse)
-        else {
+        if !ok {
+            self.scan = scan;
             profile.set_sampler(SamplerState::Off);
             return;
-        };
-        let mut next = std::collections::HashMap::with_capacity(scan.tasks.len());
+        }
+        // `next_prev` を空にして使い回し、最後に `prev` と入れ替える (毎秒の HashMap 再確保を避ける。T44.7)
+        self.next_prev.clear();
         self.schedstat_readable |= scan.schedstat_readable;
         for t in &scan.tasks {
             let p = self.account(profile, t, split);
-            next.insert(t.tid, p);
+            self.next_prev.insert(t.tid, p);
         }
-        self.prev = next;
+        std::mem::swap(&mut self.prev, &mut self.next_prev);
         // 読んだスレッドがどれも走った ns で数えられたか (`/profile` の `cpu_source`。T41.2)
         profile.set_cpu_ns(!scan.tasks.is_empty() && scan.tasks.iter().all(|t| t.run_ns.is_some()));
         profile.set_sampler(if scan.syscalls_readable {
@@ -313,6 +331,7 @@ impl Sampler {
         } else {
             SamplerState::Partial
         });
+        self.scan = scan;
     }
 
     /// スレッド 1 本の読みを溜めに積み、次の回に覚えておく値を返す (増分は前回との差)。

@@ -56,8 +56,8 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 
 /// 空きスレッドを積んでおく上限 (これを超えたぶんは仕事が終わり次第終了する)。
 const MAX_IDLE: usize = 64;
-/// 空きスレッドが何もしないまま終わるまでの時間。
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// 空きスレッドが何もしないまま終わるまでの時間 (T44.7: バースト間の使い回しのため 5 分)。
+const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// 接続スレッドのスタック (深い再帰はしないので既定の 8 MiB は要らない)。
 const STACK_SIZE: usize = 256 * 1024;
 
@@ -337,6 +337,16 @@ impl Drop for Live {
 
 /// 仕事を 1 つこなすたびに空き置き場へ戻り、`IDLE_TIMEOUT` 何も来なければ終わる。
 fn worker_loop(workers: &Arc<Workers>, tx: Sender<Job>, rx: Receiver<Job>) {
+    worker_loop_with(workers, tx, rx, IDLE_TIMEOUT);
+}
+
+/// タイムアウトを差し替えられる本体 (試験で 300 秒待たずに期限切れを確かめる。T44.7)。
+fn worker_loop_with(
+    workers: &Arc<Workers>,
+    tx: Sender<Job>,
+    rx: Receiver<Job>,
+    idle_timeout: Duration,
+) {
     let mut job = match rx.recv() {
         Ok(j) => j,
         Err(_) => return,
@@ -375,7 +385,7 @@ fn worker_loop(workers: &Arc<Workers>, tx: Sender<Job>, rx: Receiver<Job>) {
             }
             inner.idle.push(tx.clone());
         }
-        match rx.recv_timeout(IDLE_TIMEOUT) {
+        match rx.recv_timeout(idle_timeout) {
             Ok(j) => job = j,
             // 時間切れ・送り口が全部落ちた: 自分の送り口は置き場に残るが、
             // 次に取り出した側の send が失敗して捨てられる (遅延回収)

@@ -43,52 +43,67 @@ impl State {
 }
 
 impl Sample {
-    /// 窓の標本をひとつにまとめる: 増分は足し合わせ、値と PSI は**最大**
-    /// (平均に畳むと山が消える。見たいのはバーストのときの姿)。
-    pub(super) fn downsample(window: &[Sample], t: u64) -> Sample {
-        let sum = |f: fn(&Sample) -> u64| window.iter().map(f).sum::<u64>();
-        let max = |f: fn(&Sample) -> u64| window.iter().map(f).max().unwrap_or(0);
-        let fmax = |f: fn(&Sample) -> f64| window.iter().map(f).fold(0.0f64, f64::max);
-        let misses = sum(|s| s.dns_misses);
-        Sample {
+    /// 窓の標本を 1 パスでひとつにまとめる (`Vec` への写しを避ける。T44.7)。
+    ///
+    /// 増分は足し合わせ、値と PSI は**最大** (平均に畳むと山が消える。見たいのはバーストのときの姿)。
+    /// 空なら `None`。
+    pub(super) fn downsample_iter<'a>(
+        iter: impl IntoIterator<Item = &'a Sample>,
+        t: u64,
+    ) -> Option<Sample> {
+        let mut out = Sample {
             t,
+            ..Sample::default()
+        };
+        let mut dns_weighted = 0u64;
+        let mut count = 0usize;
+        for s in iter {
+            count += 1;
             // 源が読めた標本が 1 つでもあれば、その列は数で出す
-            avail: window.iter().fold(0, |a, s| a | s.avail),
-            listen_overflows: sum(|s| s.listen_overflows),
-            listen_drops: sum(|s| s.listen_drops),
-            tcp_timeouts: sum(|s| s.tcp_timeouts),
-            syn_retrans: sum(|s| s.syn_retrans),
-            abort_on_timeout: sum(|s| s.abort_on_timeout),
-            retrans_segs: sum(|s| s.retrans_segs),
-            curr_estab: max(|s| s.curr_estab),
-            sockets_inuse: max(|s| s.sockets_inuse),
-            time_wait: max(|s| s.time_wait),
-            sockets_alloc: max(|s| s.sockets_alloc),
-            sockets_mem: max(|s| s.sockets_mem),
-            cpu_nr_throttled: sum(|s| s.cpu_nr_throttled),
-            cpu_throttled_usec: sum(|s| s.cpu_throttled_usec),
-            psi_cpu_some: fmax(|s| s.psi_cpu_some),
-            psi_cpu_full: fmax(|s| s.psi_cpu_full),
-            psi_mem_some: fmax(|s| s.psi_mem_some),
-            psi_mem_full: fmax(|s| s.psi_mem_full),
-            psi_io_some: fmax(|s| s.psi_io_some),
-            psi_io_full: fmax(|s| s.psi_io_full),
-            dns_misses: misses,
-            // ミスの回数で重みを付けた平均 (窓ごとの「1 回の値段」を薄めない)。
-            // ミスが 1 回も無い窓は `checked_div` が `None` を返すので 0
-            dns_miss_ms: window
-                .iter()
-                .map(|s| s.dns_miss_ms * s.dns_misses)
-                .sum::<u64>()
-                .checked_div(misses)
-                .unwrap_or(0),
-            state_file_errors: sum(|s| s.state_file_errors),
+            out.avail |= s.avail;
+            out.listen_overflows += s.listen_overflows;
+            out.listen_drops += s.listen_drops;
+            out.tcp_timeouts += s.tcp_timeouts;
+            out.syn_retrans += s.syn_retrans;
+            out.abort_on_timeout += s.abort_on_timeout;
+            out.retrans_segs += s.retrans_segs;
+            out.curr_estab = out.curr_estab.max(s.curr_estab);
+            out.sockets_inuse = out.sockets_inuse.max(s.sockets_inuse);
+            out.time_wait = out.time_wait.max(s.time_wait);
+            out.sockets_alloc = out.sockets_alloc.max(s.sockets_alloc);
+            out.sockets_mem = out.sockets_mem.max(s.sockets_mem);
+            out.cpu_nr_throttled += s.cpu_nr_throttled;
+            out.cpu_throttled_usec += s.cpu_throttled_usec;
+            out.psi_cpu_some = out.psi_cpu_some.max(s.psi_cpu_some);
+            out.psi_cpu_full = out.psi_cpu_full.max(s.psi_cpu_full);
+            out.psi_mem_some = out.psi_mem_some.max(s.psi_mem_some);
+            out.psi_mem_full = out.psi_mem_full.max(s.psi_mem_full);
+            out.psi_io_some = out.psi_io_some.max(s.psi_io_some);
+            out.psi_io_full = out.psi_io_full.max(s.psi_io_full);
+            out.dns_misses += s.dns_misses;
+            dns_weighted += s.dns_miss_ms * s.dns_misses;
+            out.state_file_errors += s.state_file_errors;
             // 増分なので足し合わせ (T15.0)
-            cpu_nr_periods: sum(|s| s.cpu_nr_periods),
+            out.cpu_nr_periods += s.cpu_nr_periods;
             // 同じく増分 (T16.0)
-            cpu_user_usec: sum(|s| s.cpu_user_usec),
-            cpu_system_usec: sum(|s| s.cpu_system_usec),
+            out.cpu_user_usec += s.cpu_user_usec;
+            out.cpu_system_usec += s.cpu_system_usec;
         }
+        if count == 0 {
+            return None;
+        }
+        // ミスの回数で重みを付けた平均 (窓ごとの「1 回の値段」を薄めない)。
+        // ミスが 1 回も無い窓は `checked_div` が `None` を返すので 0
+        out.dns_miss_ms = dns_weighted.checked_div(out.dns_misses).unwrap_or(0);
+        Some(out)
+    }
+
+    #[cfg(test)]
+    pub(super) fn downsample(window: &[Sample], t: u64) -> Sample {
+        Self::downsample_iter(window, t).unwrap_or(Sample {
+            t,
+            ..Sample::default()
+        })
     }
 }
 
@@ -181,13 +196,19 @@ pub(super) fn push(st: &mut State, s: Sample) {
     if st.rings[1].back().is_some_and(|m| m.t >= prev) {
         return;
     }
-    let window: Vec<Sample> = st.rings[0]
+    // 後ろから境界を探し、`Vec` へ写さず 1 パスで畳む (T44.7)
+    let start = st.rings[0]
         .iter()
-        .filter(|w| w.t >= prev && w.t < window_start)
-        .copied()
-        .collect();
-    if !window.is_empty() {
-        let agg = Sample::downsample(&window, prev);
+        .rposition(|w| w.t < prev)
+        .map_or(0, |idx| idx + 1);
+    if let Some(agg) = Sample::downsample_iter(
+        st.rings[0]
+            .iter()
+            .skip(start)
+            .take_while(|w| w.t < window_start)
+            .filter(|w| w.t >= prev),
+        prev,
+    ) {
         append(&mut st.rings[1], agg, RESOLUTIONS[1].1);
     }
 }
@@ -291,5 +312,51 @@ mod tests {
             ),
             (None, None, None, None)
         );
+    }
+
+    /// T44.7: 1 分の窓への畳みは `Vec` を確保せず 1 パスで行い、増分の和・ゲージ最大・重み付き平均を保つ。
+    #[test]
+    fn push_rolls_minute_window_in_single_pass() {
+        let mut st = State::new();
+        // t = 600..655 (1 分窓 [600, 660)) に 2 本、t = 660 で窓を閉じる
+        let mut a = Sample {
+            t: 605,
+            avail: SRC_NETSTAT | SRC_CGROUP_CPU,
+            listen_overflows: 2,
+            curr_estab: 10,
+            psi_cpu_some: 12.5,
+            dns_misses: 1,
+            dns_miss_ms: 10,
+            cpu_nr_throttled: 3,
+            cpu_nr_periods: 50,
+            ..Sample::default()
+        };
+        let b = Sample {
+            t: 655,
+            avail: SRC_PSI_CPU,
+            listen_overflows: 5,
+            curr_estab: 25,
+            psi_cpu_some: 30.0,
+            dns_misses: 3,
+            dns_miss_ms: 30,
+            cpu_nr_throttled: 1,
+            cpu_nr_periods: 50,
+            ..Sample::default()
+        };
+        push(&mut st, a);
+        push(&mut st, b);
+        assert!(st.rings[1].is_empty(), "まだ 660 に届いていない");
+        a.t = 660;
+        push(&mut st, a);
+        assert_eq!(st.rings[1].len(), 1);
+        let rolled = st.rings[1][0];
+        assert_eq!(rolled.t, 600);
+        assert_eq!(rolled.avail, SRC_NETSTAT | SRC_CGROUP_CPU | SRC_PSI_CPU);
+        assert_eq!(rolled.listen_overflows, 7);
+        assert_eq!(rolled.curr_estab, 25);
+        assert_eq!(rolled.psi_cpu_some, 30.0);
+        assert_eq!(rolled.dns_misses, 4);
+        assert_eq!(rolled.dns_miss_ms, 25, "(10*1 + 30*3) / 4 = 25");
+        assert_eq!((rolled.cpu_nr_throttled, rolled.cpu_nr_periods), (4, 100));
     }
 }
