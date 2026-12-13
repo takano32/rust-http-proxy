@@ -8,15 +8,35 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::disk::{DiskHit, DiskWriter};
-use super::entry::{Body, CachedResponse, head_len, read_head};
+use super::entry::{Body, CachedResponse, FileBody, head_len, read_head};
 use super::format::Meta;
 use super::key::{CacheKey, KeyMap, cache_key};
+use super::memory::MemTier;
 use super::quota::is_permanent;
 use super::sink::{StoreOutcome, StoreSink};
 use super::status::BudgetEviction;
 use super::{Cache, CacheSource};
 use crate::sysinfo;
 use crate::{log_debug, log_info, log_warn};
+
+/// L1 昇格や 304 書き換えの一時バッファ確保を `MemTier::inflight` で数え、
+/// 途中失敗・パニック時にも確実に返すガード (T44.3)。
+struct InflightGuard<'a> {
+    mem: &'a MemTier,
+    bytes: u64,
+}
+
+impl<'a> InflightGuard<'a> {
+    fn new(mem: &'a MemTier, bytes: u64) -> Self {
+        Self { mem, bytes }
+    }
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        self.mem.release_inflight(self.bytes);
+    }
+}
 
 /// `peek` の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,11 +197,25 @@ impl Cache {
         let meta = hit.meta;
         let size = hit.size;
         let reader = BufReader::with_capacity(256 * 1024, hit.file);
-        let promote = size <= self.cfg.mem_max_object_size;
-        let resp = if promote {
-            self.promote_to_memory(key, reader, meta, size, conn_id)?
+        // 予算より大きい・または inflight 予約が取れないときは RAM に溜めずディスクから流す (T44.3)
+        let guard = if size <= self.cfg.mem_max_object_size
+            && self.mem.capacity() > 0
+            && size <= self.mem.capacity()
+        {
+            self.mem.reserve_inflight(size).map(|evicted| {
+                self.count_evictions(evicted);
+                InflightGuard::new(&self.mem, size)
+            })
         } else {
-            self.stream_from_disk(key, reader, meta, size, conn_id)?
+            None
+        };
+        let (resp, promoted) = if let Some(guard) = guard {
+            self.promote_to_memory(key, reader, meta, size, guard, conn_id)?
+        } else {
+            (
+                self.stream_from_disk(key, reader, meta, size, conn_id)?,
+                false,
+            )
         };
         self.disk.touch(key, self.tick());
         self.counters.hits_disk.fetch_add(1, Ordering::Relaxed);
@@ -195,7 +229,7 @@ impl Cache {
             key,
             size,
             now.saturating_sub(meta.stored_at),
-            if promote {
+            if promoted {
                 " (promoted to L1)"
             } else {
                 " (streaming from disk)"
@@ -245,8 +279,9 @@ impl Cache {
         mut reader: BufReader<File>,
         meta: Meta,
         size: u64,
+        guard: InflightGuard<'_>,
         conn_id: usize,
-    ) -> Option<CachedResponse> {
+    ) -> Option<(CachedResponse, bool)> {
         let mut data = Vec::with_capacity(size as usize);
         if let Err(e) = reader.read_to_end(&mut data) {
             log_warn!(Some(conn_id), "cache L2 read failed key={}: {}", key, e);
@@ -257,15 +292,20 @@ impl Cache {
         }
         sysinfo::drop_page_cache(reader.get_ref());
         let data = Arc::new(data);
-        let evicted = self.mem.insert(key, Arc::clone(&data), meta, self.tick());
+        // 挿入前に保存中から外し、エントリとして数え替える (T44.3)
+        drop(guard);
+        let (evicted, retained) = self.mem.insert(key, Arc::clone(&data), meta, self.tick());
         self.count_evictions(evicted);
         let offset = head_len(&data);
-        Some(CachedResponse {
-            head: data[..offset].to_vec(),
-            size,
-            body: Body::Memory { data, offset },
-            meta,
-        })
+        Some((
+            CachedResponse {
+                head: data[..offset].to_vec(),
+                size,
+                body: Body::Memory { data, offset },
+                meta,
+            },
+            retained,
+        ))
     }
 
     /// 大きなディスクヒットは頭だけ読み、本文はファイルから流す。
@@ -288,7 +328,7 @@ impl Cache {
         Some(CachedResponse {
             head,
             size,
-            body: Body::File(reader),
+            body: Body::File(FileBody::new(reader)),
             meta,
         })
     }
@@ -537,17 +577,30 @@ impl Cache {
         let mut in_mem = false;
         if let Some(hit) = self.mem.get(key, now, self.tick()) {
             let offset = head_len(&hit.data);
-            let mut wire = Vec::with_capacity(head.len() + hit.data.len() - offset);
-            wire.extend_from_slice(head);
-            wire.extend_from_slice(&hit.data[offset..]);
-            let meta = Meta {
-                stored_at,
-                expires_at,
-                validators: hit.meta.validators,
-            };
-            let evicted = self.mem.insert(key, Arc::new(wire), meta, self.tick());
-            self.count_evictions(evicted);
-            in_mem = true;
+            let new_len = head
+                .len()
+                .saturating_add(hit.data.len().saturating_sub(offset));
+            // 複製バッファを確保する前に inflight を予約する。取れなければ確保せず L1 から外す (T44.3)
+            if let Some(evicted) = self.mem.reserve_inflight(new_len as u64) {
+                self.count_evictions(evicted);
+                let guard = InflightGuard::new(&self.mem, new_len as u64);
+                let mut wire = Vec::with_capacity(new_len);
+                wire.extend_from_slice(head);
+                wire.extend_from_slice(&hit.data[offset..]);
+                let meta = Meta {
+                    stored_at,
+                    expires_at,
+                    validators: hit.meta.validators,
+                };
+                drop(hit);
+                drop(guard);
+                let (evicted, retained) = self.mem.insert(key, Arc::new(wire), meta, self.tick());
+                self.count_evictions(evicted);
+                in_mem = retained;
+            } else {
+                drop(hit);
+                self.mem.remove(key);
+            }
         }
         let on_disk = self.rewrite_disk_head(key, url, head, stored_at, expires_at, conn_id);
         if in_mem || on_disk {

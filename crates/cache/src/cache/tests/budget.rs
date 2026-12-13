@@ -226,7 +226,9 @@ fn memory_inflight_bodies_count_toward_the_budget() {
     assert_eq!(tier.reserve_inflight(4 * MIB), Some(2));
     assert_eq!(tier.usage(), (6 * MIB, 6));
     assert_eq!(tier.inflight_bytes(), 4 * MIB);
-    assert_eq!(tier.owned(), 10 * MIB);
+    assert_eq!(tier.held(), 10 * MIB);
+    // owned は未フォールトの inflight を含めない (エントリ + バラストのみ。T44.3)
+    assert_eq!(tier.owned(), 6 * MIB);
     // 保存中の 4 MiB と合わせて 11 MiB になるものは数えない (エントリも追い出さない)
     assert_eq!(tier.reserve_inflight(7 * MIB), None);
     assert_eq!(tier.inflight_bytes(), 4 * MIB);
@@ -619,4 +621,134 @@ fn unknown_quota_is_inferred_from_df_only_when_smaller_than_root() {
             crate::cache::config::PTERODACTYL_UNKNOWN_QUOTA_DISK
         );
     }
+}
+
+/// `MemTier::insert` は実際に保持できたかを返し、`StoreSink::finish` はそれを `out.memory` に反映する (T44.3)。
+#[test]
+fn mem_insert_and_store_sink_report_retention_accurately() {
+    let tier = MemTier::new(false);
+    tier.set_capacity(4 * MIB);
+    let meta = Meta {
+        stored_at: 0,
+        expires_at: u64::MAX,
+        validators: false,
+    };
+    let k1 = cache_key("GET", "http://example.com/r1");
+    let k2 = cache_key("GET", "http://example.com/r2");
+    assert_eq!(
+        tier.insert(k1, Arc::new(vec![1u8; MIB as usize]), meta, 1),
+        (0, true)
+    );
+    // inflight が 3 MiB を占めると空きは 1 MiB しかないので 2 MiB の挿入は保持されず既存も追い出さない
+    assert_eq!(tier.reserve_inflight(3 * MIB), Some(0));
+    assert_eq!(
+        tier.insert(k2, Arc::new(vec![2u8; (2 * MIB) as usize]), meta, 2),
+        (0, false)
+    );
+    assert!(tier.peek(k1).is_some());
+    assert!(tier.peek(k2).is_none());
+    tier.release_inflight(3 * MIB);
+
+    // StoreSink::finish でも、別の inflight が埋めていて L1 に残せなかったら out.memory = false
+    let cache = fresh("shp-test-sink-retained", 2 * MIB, 4 * MIB);
+    let k3 = cache_key("GET", "http://example.com/sink");
+    let mut sink = cache.begin_store(
+        k3,
+        "http://example.com/sink",
+        Duration::from_secs(60),
+        0,
+        false,
+        Some(MIB),
+        1,
+    );
+    sink.write(&wire(&vec![b's'; (MIB as usize) - 64]));
+    // 別の保存が残り 1 MiB を予約し、さらに上限が縮んだ状況を作る
+    assert!(cache.mem.reserve_inflight(MIB).is_some());
+    cache.mem.set_capacity(MIB + 16);
+    let out = sink.finish();
+    assert!(!out.memory, "L1 に保持できなければ out.memory は false");
+    assert!(out.disk);
+    cache.mem.release_inflight(MIB);
+}
+
+/// L2 からの L1 昇格は、予算超過や inflight 予約失敗時に RAM へ読み切らずディスクから流す (T44.3)。
+#[test]
+fn disk_hit_falls_back_to_streaming_when_mem_budget_or_inflight_is_full() {
+    let cache = fresh("shp-test-promote-fallback", 2 * MIB, 10 * MIB);
+    let url = "http://example.com/big";
+    let key = cache_key("GET", url);
+    let body = wire(&vec![b'b'; MIB as usize]);
+    let expected = body.clone();
+    cache.put(key, url, body, Duration::from_secs(60), 1);
+    // L1 から消して L2 のみにする
+    cache.mem.remove(key);
+    assert!(!cache.peek(key).unwrap().memory);
+
+    // 1) mem.capacity() がサイズ未満 → Body::File にフォールバックし L1 へ昇格しない
+    cache.mem.set_capacity(512 * 1024);
+    let (resp, src) = cache.get(key, 2).expect("disk hit");
+    assert_eq!(src, CacheSource::Disk);
+    assert!(matches!(resp.body, Body::File(_)));
+    assert_eq!(resp.read_all().unwrap(), expected);
+    assert!(!cache.peek(key).unwrap().memory);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+
+    // 2) capacity は足りるが inflight が埋まっていて予約できない → Body::File にフォールバック
+    cache.mem.set_capacity(2 * MIB);
+    assert!(cache.mem.reserve_inflight(2 * MIB).is_some());
+    let (resp, src) = cache.get(key, 3).expect("disk hit");
+    assert_eq!(src, CacheSource::Disk);
+    assert!(matches!(resp.body, Body::File(_)));
+    assert_eq!(resp.read_all().unwrap(), expected);
+    assert!(!cache.peek(key).unwrap().memory);
+    cache.mem.release_inflight(2 * MIB);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+
+    // 3) 予算が空けば正常に L1 へ昇格する
+    let (resp, src) = cache.get(key, 4).expect("disk hit");
+    assert_eq!(src, CacheSource::Disk);
+    assert!(matches!(resp.body, Body::Memory { .. }));
+    assert_eq!(resp.read_all().unwrap(), expected);
+    assert!(cache.peek(key).unwrap().memory);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+}
+
+/// 304 の `refresh_with_head` は複製前に inflight を予約し、取れなければ確保せず L1 から外す (T44.3)。
+#[test]
+fn refresh_with_head_reserves_inflight_and_evicts_l1_when_budget_is_full() {
+    let cache = fresh("shp-test-refresh-inflight", 2 * MIB, 10 * MIB);
+    let url = "http://example.com/r304";
+    let key = cache_key("GET", url);
+    let old_head = b"HTTP/1.1 200 OK
+Cache-Control: max-age=1
+
+";
+    let body = vec![b'z'; MIB as usize];
+    let mut initial = old_head.to_vec();
+    initial.extend_from_slice(&body);
+    cache.put_with(key, url, initial, Duration::from_secs(60), true, 1);
+    assert!(cache.peek(key).unwrap().memory);
+
+    let new_head = b"HTTP/1.1 200 OK
+Cache-Control: max-age=600
+
+";
+    // inflight が埋まっていて複製を予約できないときは L1 から外し、L2 は書き換える
+    assert!(cache.mem.reserve_inflight(2 * MIB).is_some());
+    cache.refresh_with_head(key, url, new_head, Duration::from_secs(600), 0, 2);
+    assert!(
+        !cache.peek(key).unwrap().memory,
+        "古いヘッダーのまま L1 に残さない"
+    );
+    assert!(cache.peek(key).unwrap().disk);
+    cache.mem.release_inflight(2 * MIB);
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+
+    // L2 から引くと新しいヘッダーで昇格し、本文も壊れていない
+    let (resp, src) = cache.get(key, 3).expect("disk hit after refresh");
+    assert_eq!(src, CacheSource::Disk);
+    assert_eq!(resp.head, new_head);
+    let mut expected = new_head.to_vec();
+    expected.extend_from_slice(&body);
+    assert_eq!(resp.read_all().unwrap(), expected);
 }

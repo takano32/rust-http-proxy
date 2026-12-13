@@ -136,16 +136,7 @@ pub fn take(p: &Probe<'_>) -> Snapshot {
         sysinfo::mem_info().map(|m| {
             let mut cgroups = sysinfo::cgroup_mem_limits();
             if let Some(limit) = p.mem_alloc {
-                // cgroup が読めるならその使用量、読めなければ自プロセスの RSS を使う
-                let first = cgroups.first();
-                let usage = first.map(|c| c.usage).or(rss).unwrap_or(0);
-                let unreclaimable = first.map(|c| c.unreclaimable).or(rss).unwrap_or(0);
-                cgroups.push(CgroupMem {
-                    limit,
-                    usage,
-                    unreclaimable,
-                    pressure: None,
-                });
+                push_mem_alloc(&mut cgroups, limit, rss);
             }
             MemSnapshot {
                 total: m.total,
@@ -180,6 +171,21 @@ pub fn take(p: &Probe<'_>) -> Snapshot {
         cgroup_keep_free: 0,
         disk_keep_free: 0,
     }
+}
+
+/// `SERVER_MEMORY` の合成エントリを加える。cgroup が読めていれば使用量と PSI を引き継ぎ、
+/// 読めなければ自プロセスの RSS を使う (T44.3)。
+fn push_mem_alloc(cgroups: &mut Vec<CgroupMem>, limit: u64, rss: Option<u64>) {
+    let first = cgroups.first();
+    let usage = first.map(|c| c.usage).or(rss).unwrap_or(0);
+    let unreclaimable = first.map(|c| c.unreclaimable).or(rss).unwrap_or(0);
+    let pressure = first.and_then(|c| c.pressure);
+    cgroups.push(CgroupMem {
+        limit,
+        usage,
+        unreclaimable,
+        pressure,
+    });
 }
 
 pub fn percent_of(total: u64, percent: u8) -> u64 {
@@ -388,5 +394,48 @@ mod tests {
             available: 5 * GIB,
         };
         assert_eq!(disk_budget(10 * GIB, &full, 90, 0), 5 * GIB);
+    }
+
+    /// `SERVER_MEMORY` の合成エントリは既存 cgroup の PSI を引き継ぎ、cgroup PSI を覆い隠さない (T44.3)。
+    #[test]
+    fn synthetic_mem_alloc_inherits_cgroup_pressure() {
+        let mut m = snap(10 * GIB, 5 * GIB);
+        // ホスト全体は高圧迫だが、自分の cgroup は平穏
+        m.pressure = Some(MemPressure {
+            some_avg10: 80.0,
+            full_avg10: 40.0,
+        });
+        let cg_pressure = MemPressure {
+            some_avg10: 1.0,
+            full_avg10: 0.0,
+        };
+        m.cgroups.push(CgroupMem {
+            limit: 2 * GIB,
+            usage: 500 * (1 << 20),
+            unreclaimable: 400 * (1 << 20),
+            pressure: Some(cg_pressure),
+        });
+        // より厳しい SERVER_MEMORY を合成しても cgroup の PSI が引き継がれる
+        push_mem_alloc(&mut m.cgroups, GIB, Some(300 * (1 << 20)));
+        assert_eq!(m.cgroup_limit(), Some(GIB));
+        assert_eq!(m.cgroups.last().unwrap().pressure, Some(cg_pressure));
+        assert_eq!(m.cgroup_pressure(), Some(false));
+        assert!(!m.under_pressure());
+
+        // cgroup 側が高圧迫なら合成エントリが最厳格でも検知できる
+        let mut hot = snap(10 * GIB, 5 * GIB);
+        let hot_p = MemPressure {
+            some_avg10: 35.0,
+            full_avg10: 10.0,
+        };
+        hot.cgroups.push(CgroupMem {
+            limit: 2 * GIB,
+            usage: GIB,
+            unreclaimable: GIB,
+            pressure: Some(hot_p),
+        });
+        push_mem_alloc(&mut hot.cgroups, GIB, None);
+        assert_eq!(hot.cgroup_pressure(), Some(true));
+        assert!(hot.under_pressure());
     }
 }

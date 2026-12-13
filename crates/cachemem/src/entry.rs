@@ -18,10 +18,33 @@ impl AsRef<[u8]> for ArcBytes {
     }
 }
 
+/// ディスク上の本文リーダー。ストリーミングを終えて手放すときにページキャッシュを解放する (T44.3)。
+pub struct FileBody {
+    reader: BufReader<File>,
+}
+
+impl FileBody {
+    pub fn new(reader: BufReader<File>) -> Self {
+        Self { reader }
+    }
+}
+
+impl Read for FileBody {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Drop for FileBody {
+    fn drop(&mut self) {
+        proxy_sysinfo::sysinfo::drop_page_cache(self.reader.get_ref());
+    }
+}
+
 /// キャッシュ済みレスポンスの本文 (ヘッダー部の後ろ)。
 pub enum Body {
     Memory { data: Arc<Vec<u8>>, offset: usize },
-    File(BufReader<File>),
+    File(FileBody),
 }
 
 /// キャッシュ済みレスポンス。`head` はステータス行 + ヘッダー + 空行、`body` はその続き。
@@ -80,12 +103,12 @@ impl CachedResponse {
                 cur.set_position(offset as u64 + start);
                 Box::new(cur.take(len))
             }
-            Body::File(mut reader) => {
+            Body::File(mut body) => {
                 if start > 0 {
-                    // 先頭から start バイト読み飛ばす (BufReader の位置を保つため seek は使わない)
-                    let _ = io::copy(&mut (&mut reader).take(start), &mut io::sink());
+                    // BufReader の位置を保ったまま O(1) で読み飛ばす (T44.3)
+                    let _ = skip_relative(&mut body.reader, start);
                 }
-                Box::new(reader.take(len))
+                Box::new(body.take(len))
             }
         }
     }
@@ -98,7 +121,7 @@ impl CachedResponse {
                 cur.set_position(offset as u64);
                 Box::new(cur)
             }
-            Body::File(reader) => Box::new(reader),
+            Body::File(body) => Box::new(body),
         }
     }
 
@@ -144,4 +167,73 @@ pub fn head_len(wire: &[u8]) -> usize {
         i = nl + 1;
     }
     wire.len()
+}
+
+/// `BufReader<File>` の論理位置を保ったまま `remaining` バイト先へ O(1) で進める (T44.3)。
+fn skip_relative(reader: &mut BufReader<File>, mut remaining: u64) -> io::Result<()> {
+    while remaining > 0 {
+        let step = remaining.min(i64::MAX as u64) as i64;
+        reader.seek_relative(step)?;
+        remaining -= step as u64;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn into_body_range_seeks_relative_inside_and_beyond_buffer() {
+        let path = std::env::temp_dir().join("shp-test-body-range-seek.bin");
+        let head = b"HTTP/1.1 200 OK
+Content-Length: 4096
+
+";
+        let body: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        {
+            let mut f = File::create(&path).unwrap();
+            f.write_all(head).unwrap();
+            f.write_all(&body).unwrap();
+        }
+
+        // バッファ内 (BufReader 256B 内に収まる位置) の Range
+        let open_resp = || {
+            let f = File::open(&path).unwrap();
+            let mut reader = BufReader::with_capacity(256, f);
+            let h = read_head(&mut reader).unwrap();
+            CachedResponse {
+                size: (h.len() + body.len()) as u64,
+                head: h,
+                body: Body::File(FileBody::new(reader)),
+                meta: Meta::fresh_for(0, 60, 0, false),
+            }
+        };
+
+        let mut got = Vec::new();
+        open_resp()
+            .into_body_range(10, 64)
+            .read_to_end(&mut got)
+            .unwrap();
+        assert_eq!(got, &body[10..74]);
+
+        // バッファ外 (BufReader 256B を超える位置) の Range
+        let mut got_far = Vec::new();
+        open_resp()
+            .into_body_range(3000, 128)
+            .read_to_end(&mut got_far)
+            .unwrap();
+        assert_eq!(got_far, &body[3000..3128]);
+
+        // 先頭からの全読み
+        let mut got_all = Vec::new();
+        open_resp()
+            .into_body_reader()
+            .read_to_end(&mut got_all)
+            .unwrap();
+        assert_eq!(got_all, body);
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

@@ -512,3 +512,50 @@ fn the_disk_tier_falls_back_to_the_next_default_candidate() {
     assert!(cache.disk_path(k1).unwrap().starts_with(&second));
     let _ = fs::remove_dir_all(&root);
 }
+
+/// 並行な大きな書き込みが `entry_capacity()` を超えて `in_flight` を二重計上しない (T44.3)。
+#[test]
+fn concurrent_disk_writes_do_not_overcommit_in_flight_past_entry_capacity() {
+    let cache = Arc::new(fresh("shp-test-concurrent-inflight", MIB, 10 * MIB));
+    let meta = Meta {
+        stored_at: 1,
+        expires_at: u64::MAX,
+        validators: false,
+    };
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for i in 0..8usize {
+        let cache = Arc::clone(&cache);
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            let url = format!("http://example.com/concurrent/{}", i);
+            let key = cache_key("GET", &url);
+            barrier.wait();
+            let w = cache
+                .disk
+                .begin(key, &url, meta, i as u64 + 1, Some(6 * MIB), u64::MAX)
+                .unwrap();
+            let got = w.is_some();
+            // どの瞬間も in_flight は entry_capacity を超えない
+            assert!(
+                cache.disk.in_flight_bytes() <= cache.disk.entry_capacity(),
+                "in_flight {} > entry_capacity {}",
+                cache.disk.in_flight_bytes(),
+                cache.disk.entry_capacity()
+            );
+            // 他のスレッドが判定を終えるまで枠を保持する
+            barrier.wait();
+            if let Some(w) = w {
+                w.abort();
+            }
+            got
+        }));
+    }
+    let winners: usize = handles
+        .into_iter()
+        .map(|h| usize::from(h.join().unwrap()))
+        .sum();
+    // 10 MiB の枠に対して 6 MiB の書き込みは高々 1 本しか通らない
+    assert_eq!(winners, 1);
+    assert_eq!(cache.disk.in_flight_bytes(), 0);
+}

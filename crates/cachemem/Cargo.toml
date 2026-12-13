@@ -8,4 +8,5 @@ path = "src/lib.rs"
 
 [dependencies]
 proxy-base = { path = "../base" }
+proxy-sysinfo = { path = "../sysinfo" }
 proxy-cachekey = { path = "../cachekey" }

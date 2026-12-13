@@ -109,9 +109,13 @@ impl MemTier {
         self.usage().0.saturating_add(self.inflight_bytes())
     }
 
-    /// エントリ + 保存中 + バラスト (自分がシステムから取っている分)。
+    /// エントリ + バラスト (自分がシステムに常駐させている分)。
+    ///
+    /// 保存中 (`inflight_bytes`) は `Vec::with_capacity` で未フォールトのままの分を含み、
+    /// OS / cgroup の使用量にはまだ乗っていない。ここへ足すと予算計算 (`owned + headroom`) に
+    /// 架空の余裕が生まれて `cgroup_keep_free` も揺れるため含めない (T44.3)。
     pub fn owned(&self) -> u64 {
-        self.held().saturating_add(self.ballast_bytes())
+        self.usage().0.saturating_add(self.ballast_bytes())
     }
 
     /// 保存中の本文に `bytes` を足す前に予算に数える (T42.0)。足りなければバラスト → LRU の
@@ -204,15 +208,20 @@ impl MemTier {
         None
     }
 
-    /// 挿入し、上限超過分を LRU で追い出す。戻り値は追い出し件数。
-    pub fn insert(&self, key: CacheKey, data: Arc<Vec<u8>>, meta: Meta, seq: u64) -> usize {
+    /// 挿入し、上限超過分を LRU で追い出す。戻り値は `(追い出し件数, 保持できたか)` (T44.3)。
+    pub fn insert(&self, key: CacheKey, data: Arc<Vec<u8>>, meta: Meta, seq: u64) -> (usize, bool) {
         let capacity = self.capacity();
-        if data.len() as u64 > capacity {
-            return 0;
+        let len = data.len() as u64;
+        if len > capacity {
+            return (0, false);
         }
         let mut dropped: Vec<Arc<Vec<u8>>> = Vec::new();
-        let (bytes, evicted) = {
+        let (bytes, evicted, retained) = {
             let mut store = self.store.locked();
+            let room = capacity.saturating_sub(self.inflight_bytes());
+            if len > room {
+                return (0, false);
+            }
             let entry = MemEntry {
                 data,
                 meta,
@@ -221,13 +230,13 @@ impl MemTier {
             if let Some(old) = store.insert(key, entry, seq) {
                 dropped.push(old.data);
             }
-            let room = capacity.saturating_sub(self.inflight_bytes());
             let evicted = evict_over(&mut store, room, &mut dropped);
-            (store.bytes(), evicted)
+            let retained = store.get(key).is_some();
+            (store.bytes(), evicted, retained)
         };
         self.release_ballast(bytes.saturating_add(self.inflight_bytes()), capacity);
         drop(dropped);
-        evicted
+        (evicted, retained)
     }
 
     /// 再検証に成功したので有効期限を延ばす。エントリが無ければ false。

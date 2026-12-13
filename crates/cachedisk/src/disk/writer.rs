@@ -95,29 +95,15 @@ impl<'a> DiskWriter<'a> {
             ));
         }
         let extra = needed - self.room;
-        self.evicted += self.tier.make_room(extra);
-        // 追い出しても入らない (他の書き込みが場所を取っている) なら諦める
-        if self
-            .tier
-            .usage()
-            .0
-            .saturating_add(self.tier.in_flight_bytes())
-            .saturating_add(extra)
-            > self.tier.entry_capacity()
-        {
+        // 空き判定・追い出し・in_flight 加算 (先読み分を含む) を単一のクリティカルセクションで行う (T44.3)
+        let Some((reserved, evicted)) = self.tier.try_reserve_room(extra, ROOM_STEP) else {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 "no room left in the disk cache",
             ));
-        }
-        self.tier.reserve_in_flight(extra);
-        self.room = needed;
-        // 空きが残っていればその分だけ先読み (無ければ次のチャンクで厳密に空ける)
-        let slack = self.tier.free_room().min(ROOM_STEP);
-        if slack > 0 {
-            self.tier.reserve_in_flight(slack);
-            self.room += slack;
-        }
+        };
+        self.evicted += evicted;
+        self.room = self.room.saturating_add(reserved);
         Ok(())
     }
 

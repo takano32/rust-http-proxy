@@ -125,16 +125,69 @@ impl DiskTier {
         self.in_flight.load(Ordering::Relaxed)
     }
 
-    /// 書き込み中の一時ファイルのために `bytes` を確保する ([`DiskWriter`] だけが呼ぶ。T34.89)。
-    #[inline]
-    pub(crate) fn reserve_in_flight(&self, bytes: u64) {
-        self.in_flight.fetch_add(bytes, Ordering::Relaxed);
-    }
-
     /// 確保していた `bytes` を戻す (確定・中止。T34.89)。
     #[inline]
     pub(crate) fn release_in_flight(&self, bytes: u64) {
-        self.in_flight.fetch_sub(bytes, Ordering::Relaxed);
+        self.in_flight.fetch_sub(bytes, Ordering::AcqRel);
+    }
+
+    /// `extra` バイト分の空きを単一のクリティカルセクションで検証・確保する (T44.3)。
+    ///
+    /// 並行な大きな書き込みが `entry_capacity` を超えて `in_flight` を二重計上しないよう、
+    /// 追い出し・空き判定・`in_flight` 加算 (余剰があれば最大 `slack_max` の先読みも含む) を
+    /// `index` ロックの下で一括で行う。収まらなければ `None`。
+    pub(crate) fn try_reserve_room(&self, extra: u64, slack_max: u64) -> Option<(u64, usize)> {
+        if !self.is_ready() {
+            return None;
+        }
+        let capacity = self.capacity();
+        let over = self.owned().saturating_add(extra).saturating_sub(capacity);
+        if over > 0 {
+            self.shrink_ballast(over);
+        }
+        let mut evicted_logs = Vec::new();
+        let (reserved, evicted) = {
+            let mut index = self.index.locked();
+            let entry_capacity = self.entry_capacity();
+            let in_flight = self.in_flight.load(Ordering::Acquire);
+            // 既存の書き込み中だけで枠が足りないなら、LRU を追い出しても入らないのでそのまま諦める
+            if in_flight.saturating_add(extra) > entry_capacity {
+                return None;
+            }
+            let mut evicted = 0usize;
+            while index
+                .bytes()
+                .saturating_add(in_flight)
+                .saturating_add(extra)
+                > entry_capacity
+            {
+                let Some((key, e)) = index.pop_lru() else {
+                    break;
+                };
+                // ファイル削除も索引ロックの下で (確定中の rename と競合させない)
+                let _ = fs::remove_file(self.path_for(key, e.meta.validators));
+                evicted += 1;
+                evicted_logs.push((key, e.size));
+            }
+            let used = index.bytes().saturating_add(in_flight);
+            if used.saturating_add(extra) > entry_capacity {
+                return None;
+            }
+            let slack = entry_capacity
+                .saturating_sub(used.saturating_add(extra))
+                .min(slack_max);
+            let total = extra.saturating_add(slack);
+            self.in_flight.fetch_add(total, Ordering::AcqRel);
+            (total, evicted)
+        };
+        for (key, size) in evicted_logs {
+            log_debug!(None, "cache L2 EVICT key={} freed={}B", key, size);
+        }
+        let over_after = self.owned().saturating_sub(self.capacity());
+        if over_after > 0 {
+            self.shrink_ballast(over_after);
+        }
+        Some((reserved, evicted))
     }
 
     pub fn dir(&self) -> &Path {

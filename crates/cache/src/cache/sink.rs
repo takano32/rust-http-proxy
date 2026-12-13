@@ -123,11 +123,12 @@ impl StoreSink<'_> {
                 buf.shrink_to_fit();
                 // 置く前に保存中から外す (置いた本文はエントリとして数える)
                 cache.mem.release_inflight(reserved.saturating_add(copy));
-                let evicted = cache
-                    .mem
-                    .insert(self.key, Arc::new(buf), self.meta, cache.tick());
+                let (evicted, retained) =
+                    cache
+                        .mem
+                        .insert(self.key, Arc::new(buf), self.meta, cache.tick());
                 cache.count_evictions(evicted);
-                out.memory = cache.mem.capacity() >= self.total;
+                out.memory = retained;
             } else {
                 drop(buf);
                 cache.mem.release_inflight(reserved);

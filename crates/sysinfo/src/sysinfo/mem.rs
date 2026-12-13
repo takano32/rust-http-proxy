@@ -143,6 +143,8 @@ pub fn cgroup_mem_limits() -> Vec<CgroupMem> {
 
 struct CgroupFiles {
     limit: &'static str,
+    /// cgroup v2 の `memory.high` (スロットリング開始上限。T44.3)
+    high: Option<&'static str>,
     usage: &'static str,
     stat: &'static str,
     /// `memory.stat` の鍵 (非活性・活性なファイルの頁)。
@@ -158,6 +160,7 @@ struct StatKeys {
 
 const V2: CgroupFiles = CgroupFiles {
     limit: "memory.max",
+    high: Some("memory.high"),
     usage: "memory.current",
     stat: "memory.stat",
     keys: StatKeys {
@@ -169,6 +172,7 @@ const V2: CgroupFiles = CgroupFiles {
 
 const V1: CgroupFiles = CgroupFiles {
     limit: "memory.limit_in_bytes",
+    high: None,
     usage: "memory.usage_in_bytes",
     stat: "memory.stat",
     keys: StatKeys {
@@ -241,7 +245,16 @@ pub(crate) fn cgroup_limits_from(proc_cgroup: &str, sysfs: &Path) -> Vec<CgroupM
 fn walk_limits(root: &Path, cg_path: &str, files: &CgroupFiles, out: &mut Vec<CgroupMem>) {
     let dir = root.join(cg_path.trim_start_matches('/'));
     super::cgroup::walk_up(&dir, root, |dir| {
-        if let Some(limit) = read_number(&dir.join(files.limit)).filter(|&l| l < UNLIMITED) {
+        let max = read_number(&dir.join(files.limit)).filter(|&l| l < UNLIMITED);
+        let high = files
+            .high
+            .and_then(|f| read_number(&dir.join(f)))
+            .filter(|&l| l < UNLIMITED);
+        let limit = match (max, high) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(limit) = limit {
             let usage = read_number(&dir.join(files.usage)).unwrap_or(0);
             let pages = read_small(&dir.join(files.stat))
                 .map(|t| parse_file_pages(&t, &files.keys))
@@ -356,6 +369,92 @@ mod tests {
             239_075_328 - (52_428_800 + 153_092_096)
         );
         assert!(got[0].pressure.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// cgroup v2 の `memory.high` が数値かつ `< UNLIMITED` なら `min(memory.max, memory.high)` を
+    /// 実効上限にする (`memory.max` が `max` でも `memory.high` だけで効く。T44.3)。
+    #[test]
+    fn cgroup_v2_clamps_limit_with_memory_high() {
+        let root = std::env::temp_dir().join("shp-test-cgroup-high");
+        let _ = fs::remove_dir_all(&root);
+        let leaf = root.join("app");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(
+            leaf.join("memory.current"),
+            "104857600
+",
+        )
+        .unwrap();
+
+        // memory.high < memory.max → memory.high を採用
+        fs::write(
+            leaf.join("memory.max"),
+            "536870912
+",
+        )
+        .unwrap();
+        fs::write(
+            leaf.join("memory.high"),
+            "268435456
+",
+        )
+        .unwrap();
+        let got = cgroup_limits_from(
+            "0::/app
+", &root,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].limit, 268_435_456);
+
+        // memory.high > memory.max → memory.max のまま
+        fs::write(
+            leaf.join("memory.high"),
+            "1073741824
+",
+        )
+        .unwrap();
+        let got = cgroup_limits_from(
+            "0::/app
+", &root,
+        );
+        assert_eq!(got[0].limit, 536_870_912);
+
+        // memory.max が "max" でも memory.high が数値なら効く
+        fs::write(
+            leaf.join("memory.max"),
+            "max
+",
+        )
+        .unwrap();
+        fs::write(
+            leaf.join("memory.high"),
+            "268435456
+",
+        )
+        .unwrap();
+        let got = cgroup_limits_from(
+            "0::/app
+", &root,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].limit, 268_435_456);
+
+        // 両方 "max" なら制限なし
+        fs::write(
+            leaf.join("memory.high"),
+            "max
+",
+        )
+        .unwrap();
+        assert!(
+            cgroup_limits_from(
+                "0::/app
+", &root
+            )
+            .is_empty()
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 
