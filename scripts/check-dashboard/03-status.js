@@ -63,3 +63,31 @@ if (api.badHosts([st.hosts, st.hosts], causeNames, 10).length !== bad.length) {
 }
 if (api.badHosts([null, undefined], causeNames, 10).length !== 0) fail('空でも例外なく 0 件のはず');
 
+// T43.0 / T44.9: cgroup のメモリ行 (`cgroup_unreclaimable_bytes` あり / 0 / なし・古い版)
+const cgWith = api.cgroupMemText({
+  cgroup_usage_bytes: 50 * 1048576,
+  cgroup_unreclaimable_bytes: 20 * 1048576,
+  cgroup_limit_bytes: 120 * 1048576,
+});
+if (cgWith !== '50.0 MiB (回収不可 20.0 MiB) / 120.0 MiB') {
+  fail('cgroup_unreclaimable_bytes ありの表示が違う: ' + cgWith);
+}
+const cgZero = api.cgroupMemText({
+  cgroup_usage_bytes: 50 * 1048576,
+  cgroup_unreclaimable_bytes: 0,
+  cgroup_limit_bytes: 120 * 1048576,
+});
+if (cgZero !== '50.0 MiB (回収不可 0 B) / 120.0 MiB') {
+  fail('cgroup_unreclaimable_bytes が 0 の表示が違う: ' + cgZero);
+}
+const cgOld = api.cgroupMemText({
+  cgroup_usage_bytes: 50 * 1048576,
+  cgroup_limit_bytes: 120 * 1048576,
+});
+if (cgOld !== '50.0 MiB / 120.0 MiB') {
+  fail('cgroup_unreclaimable_bytes の無い古い版の表示が違う: ' + cgOld);
+}
+if (api.cgroupMemText({}) !== '–' || api.cgroupMemText(null) !== '–') {
+  fail('cgroup_limit_bytes が無いときは – のはず');
+}
+

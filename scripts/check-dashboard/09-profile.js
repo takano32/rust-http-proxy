@@ -92,6 +92,46 @@ if (api.longestStage(api.toProfile(null), 60, 'connect') !== null) fail('空な�
 if (api.roleRows(api.toProfile(null), 60).length !== 0) fail('空でも 0 件のはず');
 if (api.lockRows(api.toProfile(null), 60).rows.length !== 0) fail('空でも 0 件のはず');
 
+// T41.2 / T43.2 / T44.9: `/profile` の `cpu_source` と `conn_split` (あり / なし)
+if (api.cpuSourceLabel('schedstat') !== 'CPU 計測 schedstat (ns)') {
+  fail('cpu_source=schedstat の表示が違う: ' + api.cpuSourceLabel('schedstat'));
+}
+if (api.cpuSourceLabel('stat') !== 'CPU 計測 stat (tick)') {
+  fail('cpu_source=stat の表示が違う: ' + api.cpuSourceLabel('stat'));
+}
+if (api.cpuSourceLabel(null) !== null || api.cpuSourceLabel(undefined) !== null) {
+  fail('cpu_source が無い版では null のはず');
+}
+// 既存の fixture (古い版: `cpu_source` も `conn_split` も無い) では null に落ちる
+if (prof.cpuSource !== null && typeof prof.cpuSource !== 'string') {
+  fail('prof.cpuSource の型が不正: ' + typeof prof.cpuSource);
+}
+const profOld = api.toProfile(Object.assign({}, pj, { cpu_source: undefined, conn_split: undefined }));
+if (profOld.cpuSource !== null) fail('cpu_source の無い版で null でない');
+if (api.connSplitSummary(profOld, n5) !== null) fail('conn_split の無い版で null でない');
+// `cpu_source` と `conn_split` がある新しい版の形
+const pjNew = Object.assign({}, pj, {
+  cpu_source: 'schedstat',
+  conn_split: ['request', 'relay', 'idle'],
+  keys: (pj.keys || ['t', 'requests', 'cpu_us', 'connect', 'forward', 'threads', 'locks', 'queue', 'threads_top', 'run_delay_us']).concat(['conn_split']),
+  samples: pj.samples.map((r, idx) => r.concat([idx === 0 ? [30000, 150000, 60000] : [0, 0, 0]])),
+});
+const profNew = api.toProfile(pjNew);
+if (profNew.cpuSource !== 'schedstat') fail('toProfile が cpu_source を読めていない');
+const csNew = api.connSplitSummary(profNew, n5);
+if (!csNew || csNew.total !== 240000) fail('connSplitSummary の合計が違う: ' + JSON.stringify(csNew));
+if (csNew.text !== '内訳: 要求 12.5% / 中継 62.5% / 空き 25.0%') {
+  fail('connSplitSummary の文が違う: ' + csNew.text);
+}
+// 全標本 0 us でも 0 割りせず '–' で出ること
+const pjZero = Object.assign({}, pjNew, {
+  samples: pj.samples.map((r) => r.concat([[0, 0, 0]])),
+});
+const csZero = api.connSplitSummary(api.toProfile(pjZero), n5);
+if (!csZero || csZero.total !== 0 || csZero.text !== '内訳: 要求 – / 中継 – / 空き –') {
+  fail('connSplitSummary の 0 us 処理が違う: ' + JSON.stringify(csZero));
+}
+
 const connLead = api.longestStage(prof, n5, 'connect');
 const fwdLead = api.longestStage(prof, n5, 'forward');
 

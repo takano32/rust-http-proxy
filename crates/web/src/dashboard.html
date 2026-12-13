@@ -421,20 +421,23 @@ function toProfile(j){
       return {tid:+t[0]||0,comm:t[1]||'',role:+t[2]||0,cpu_us:+t[3]||0,running:+t[4]||0};
     }):[];
   };
+  var csIdx=Array.isArray(j.keys)?j.keys.indexOf('conn_split'):-1;
   return {off:j.profile==='off',
     interval:+j.interval_secs||5,bounds:j.bounds_ms||[],
     names:{connect:st.connect||[],forward:st.forward||[]},
     roles:j.roles||[],states:j.states||[],lockNames:j.lock_names||[],
     sampler:j.sampler||'off',sampleMs:j.sample_ms==null?null:+j.sample_ms,
+    cpuSource:j.cpu_source||null,connSplitNames:Array.isArray(j.conn_split)?j.conn_split:[],
     locksTotal:j.locks_total||[],queueTotal:j.queue_total||[0,0,0],
     unknown:j.unknown_syscalls||[],recent:j.recent||null,
     count:+j.count||0,shown:+j.shown||0,truncated:!!j.truncated,
     samples:(j.samples||[]).map(function(r){
-      // **末尾の 2 列は T15.0 で足したもの**。位置で開くので、持たない版は空 / null
+      // **末尾の 2 列は T15.0 で足したもの**。位置で開くので、持たない版は空 / null。conn_split は keys の名前で引く (T44.9)
       return {t:+r[0]||0,requests:+r[1]||0,cpu_us:+r[2]||0,
         connect:(r[3]||[]).map(win),forward:(r[4]||[]).map(win),
         threads:(r[5]||[]).map(role),locks:r[6]||[],queue:r[7]||[0,0,0],
-        top:top(r[8]),delay:Array.isArray(r[9])?r[9]:null};
+        top:top(r[8]),delay:Array.isArray(r[9])?r[9]:null,
+        connSplit:csIdx>=0&&Array.isArray(r[csIdx])?r[csIdx]:null};
     })};
 }
 // 直近 n 標本の段階を足し合わせ、1 件あたりの平均・分位点・割合に直す。
@@ -498,6 +501,40 @@ function roleRows(p,n){
       .filter(function(x){return x.pct>=0.5}).sort(function(x,y){return y.pct-x.pct});
     return r;
   }).sort(function(x,y){return y.cpu_us-x.cpu_us});
+}
+// 役割ごとの CPU の数え方 (`/profile` の `cpu_source`。T41.2 / T44.9)。無い版では null
+function cpuSourceLabel(src){
+  if(!src)return null;
+  return src==='schedstat'?'CPU 計測 schedstat (ns)':src==='stat'?'CPU 計測 stat (tick)':'CPU 計測 '+src;
+}
+// `conn` 役の CPU の内訳 (`/profile` の `conn_split`。T39.11 / T44.9)。直近 n 標本の合計。無い版では null
+function connSplitSummary(p,n){
+  var names=(p&&p.connSplitNames)||[],a=(p&&p.samples)||[];
+  if(!names.length)return null;
+  var us=names.map(function(){return 0}),seen=0;
+  for(var k=Math.max(0,a.length-(n||60));k<a.length;k++){
+    var s=a[k].connSplit;
+    if(!Array.isArray(s))continue;
+    seen++;
+    for(var i=0;i<us.length&&i<s.length;i++)us[i]+=+s[i]||0;
+  }
+  if(!seen)return null;
+  var total=us.reduce(function(x,y){return x+y},0);
+  var L={request:'要求',relay:'中継',idle:'空き'};
+  var rows=names.map(function(nm,i){
+    return {name:nm,label:L[nm]||nm,us:us[i],pct:total>0?us[i]/total*100:null};
+  });
+  var text='内訳: '+rows.map(function(r){
+    return r.label+' '+(r.pct==null?'–':r.pct.toFixed(1)+'%');
+  }).join(' / ');
+  return {total:total,samples:seen,rows:rows,text:text};
+}
+// cgroup のメモリ行 (`sys.cgroup_unreclaimable_bytes` があれば並べて出す。T43.0 / T44.9)
+function cgroupMemText(sys){
+  if(!sys||!sys.cgroup_limit_bytes)return'–';
+  return fmtBytes(sys.cgroup_usage_bytes)
+    +(sys.cgroup_unreclaimable_bytes!=null?' (回収不可 '+fmtBytes(sys.cgroup_unreclaimable_bytes)+')':'')
+    +' / '+fmtBytes(sys.cgroup_limit_bytes);
 }
 // ロックの取り合い (直近 n 標本の増分と通算) と、ワーカーの待ち行列の待ち
 function lockRows(p,n){
@@ -708,13 +745,15 @@ function renderProfile(j){
   $('lg-roles').innerHTML=shown.map(function(r){
     return '<span><b style="background:'+(ROLE_COLORS[r.role]||'#8b91a5')+'"></b>'+esc(r.role)+'</span>'}).join('');
   // (c) 役割ごとに何をしているか
+  var cs=connSplitSummary(p,n);
   $('roles').tBodies[0].innerHTML=roles.map(function(r){
     var bar=r.top.slice(0,6).map(function(x,i){
       return '<i style="width:'+x.pct.toFixed(2)+'%;background:'+STAGE_COLORS[i%STAGE_COLORS.length]
         +'" title="'+esc(x.name)+' '+x.pct.toFixed(0)+'%"></i>'}).join('');
     var txt=r.top.slice(0,4).map(function(x){return esc(x.name)+' '+x.pct.toFixed(0)+'%'}).join(' · ')||'–';
+    var splitHtml=r.role==='conn'&&cs?'<div class="hint" style="margin-top:2px">'+esc(cs.text)+'</div>':'';
     return '<tr><td>'+esc(r.role)+'</td><td>'+r.cpu_pct.toFixed(1)+'%</td><td>'+fmtNum(r.samples)+'</td>'
-      +'<td style="text-align:left;white-space:normal"><div class="stack" style="height:10px">'+bar+'</div>'+txt+'</td></tr>';
+      +'<td style="text-align:left;white-space:normal"><div class="stack" style="height:10px">'+bar+'</div>'+txt+splitHtml+'</td></tr>';
   }).join('')||'<tr><td colspan="4" style="text-align:center;color:var(--muted)">スレッドの標本はありません (sampler '+esc(p.sampler)+')</td></tr>';
   // (a) CPU を使っているスレッド。`roles` の表と同じ作り
   var tt=topThreads(p,n);
@@ -752,6 +791,8 @@ function renderProfile(j){
     +' · 最大 '+fmtMsFine(lk.queue.ms_max)+'</td><td>'+fmtNum(lk.queue.total.waited)+' 件</td></tr>';
   var hint=['標本 '+fmtNum(p.shown)+' / '+fmtNum(p.count)+' (刻み '+p.interval+' 秒)',
     'sampler '+p.sampler+(p.sampleMs!=null?' ('+p.sampleMs+' ms)':'')];
+  var srcLbl=cpuSourceLabel(p.cpuSource);
+  if(srcLbl)hint.push(srcLbl);
   if(p.recent&&p.recent.cpu_per_request_us!=null)hint.push('CPU/要求 '+(+p.recent.cpu_per_request_us).toFixed(1)+' us (直近 5 分)');
   if(p.truncated)hint.push('古い標本は 256 KiB に入らないので落としています');
   if(p.unknown.length)hint.push('表に無いシステムコール: '+p.unknown.map(function(u){return u[0]+' '+u[1]}).join(' · '));
@@ -1041,7 +1082,7 @@ function renderStatus(s){
   $('diskhint').textContent=fmtNum(d.entries)+' 件 · 予約 '+fmtBytes(d.reserved_bytes)+' · 割当 '+(d.quota_mode||'')+(d.quota_bytes?' '+fmtBytes(d.quota_bytes):'')+(d.entry_limit_bytes&&d.entry_limit_bytes!==d.limit_bytes?' · 実データ上限 '+fmtBytes(d.entry_limit_bytes):'');
   var sys=c.system||{};
   var rows=[['保存',c.stores],['追い出し',c.evictions],['再検証',c.revalidations],['裏側の再検証',c.background_revalidations+' (進行中 '+c.revalidating+')'],['期限切れをそのまま配信',c.stale_served+(c.stale_during_revalidation!=null?' (再検証中 '+c.stale_during_revalidation+')':'')],['同時ミスの合流',c.coalesced+' (進行中 '+c.inflight+')'],['入場制御で見送り (初回)',c.admission_rejected],['キャッシュから配信',fmtBytes(c.bytes_served)],
-    ['RSS',fmtBytes(sys.process_rss_bytes)],['cgroup',sys.cgroup_limit_bytes?fmtBytes(sys.cgroup_usage_bytes)+' / '+fmtBytes(sys.cgroup_limit_bytes):'–'],['ホストのメモリ',sys.mem_total_bytes?(sys.mem_used_percent+'% 使用 / '+fmtBytes(sys.mem_total_bytes)):'–'],['メモリ圧迫',sys.mem_pressure?'あり':'なし']];
+    ['RSS',fmtBytes(sys.process_rss_bytes)],['cgroup',cgroupMemText(sys)],['ホストのメモリ',sys.mem_total_bytes?(sys.mem_used_percent+'% 使用 / '+fmtBytes(sys.mem_total_bytes)):'–'],['メモリ圧迫',sys.mem_pressure?'あり':'なし']];
   // エラーの原因は `/status` のホスト別の内訳を足し上げて出す (図には秒あたりの本数だけ出る)
   var names=causes.length?causes:CAUSES;
   var byCause=names.map(function(){return 0});

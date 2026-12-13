@@ -1014,5 +1014,61 @@ class HitRatio(unittest.TestCase):
             md = run([paths["b"]])
         self.assertIn("| キャッシュ | 命中率 — (n=80。1 日 100 本未満は率を出さない)", md)
 
+class CacheLimitAndCgroupMemory(unittest.TestCase):
+    """T43.0 / T44.9: キャッシュ行の上限 (`limit_bytes`) と RSS 行の cgroup メモリ (`cgroup_unreclaimable_bytes` 等)。"""
+
+    def test_cache_limit_bytes_is_shown_when_present(self):
+        b = read(B)
+        b["status"]["cache"]["memory"] = {"used_bytes": 1 << 20, "limit_bytes": 32 << 20}
+        with written(b=b) as paths:
+            md = run([paths["b"]])
+        self.assertIn("| キャッシュ | 命中率 0.0 (使用 1.0 MiB / 上限 32.0 MiB) |", md)
+
+    def test_cache_limit_bytes_is_omitted_on_older_snapshots(self):
+        md = run([B])
+        self.assertIn("| キャッシュ | 命中率 0.0 (使用 0 B) |", md)
+
+    def test_cgroup_memory_with_unreclaimable_is_shown_on_rss_line(self):
+        b = read(B)
+        b["status"]["cache"]["system"].update({
+            "cgroup_usage_bytes": 50 << 20,
+            "cgroup_unreclaimable_bytes": 20 << 20,
+            "cgroup_limit_bytes": 120 << 20,
+        })
+        with written(b=b) as paths:
+            md = run([paths["b"]])
+        self.assertIn("| RSS | 20.0 MiB、cgroup 50.0 MiB (回収不可 20.0 MiB) / 120.0 MiB |", md)
+
+    def test_cgroup_memory_without_unreclaimable_falls_back_gracefully(self):
+        b = read(B)
+        b["status"]["cache"]["system"].update({
+            "cgroup_usage_bytes": 50 << 20,
+            "cgroup_limit_bytes": 120 << 20,
+        })
+        with written(b=b) as paths:
+            md = run([paths["b"]])
+        self.assertIn("| RSS | 20.0 MiB、cgroup 50.0 MiB / 120.0 MiB |", md)
+
+    def test_status_before_cgroup_memory_is_preferred_with_rss(self):
+        st = {
+            "status": "ok",
+            "cache": {
+                "system": {
+                    "process_rss_bytes": 19 << 20,
+                    "cgroup_usage_bytes": 44 << 20,
+                    "cgroup_unreclaimable_bytes": 21 << 20,
+                    "cgroup_limit_bytes": 120 << 20,
+                }
+            },
+        }
+        with written(before=st) as paths:
+            md = run([B, "--status-before", paths["before"]])
+        self.assertIn(
+            "| RSS | 19.0 MiB、cgroup 44.0 MiB (回収不可 21.0 MiB) / 120.0 MiB"
+            " (**RSS はスナップショットの前に取った `/status` の値**) |",
+            md,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

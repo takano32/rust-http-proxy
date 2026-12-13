@@ -38,6 +38,7 @@ const names = [
   // 100% の横棒 1 本を組み立てる側 (T15.0 で tooltip の整形を呼ぶ側に渡せるようにした)
   'stackHtml',
   'esc',
+  'fmtBytes',
   'fmtMs',
   'fmtMsFine',
   'fmtNum',
@@ -47,6 +48,10 @@ const names = [
   'settingsLines',
   'versionLabel',
   'sloTitle',
+  // T43.0 / T43.2 の指標 (T44.9)
+  'cpuSourceLabel',
+  'connSplitSummary',
+  'cgroupMemText',
 ];
 // 名前で関数を切り出して 1 つの object にする (DOM に触らない関数だけ渡すこと)
 function pick(source, wanted, where, prelude) {

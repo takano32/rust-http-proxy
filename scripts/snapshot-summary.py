@@ -799,6 +799,28 @@ def head_lines(d, st, path, window):
     return out
 
 
+def cgroup_mem_text(sysinfo):
+    """cgroup のメモリ使用・回収不可・上限 (T43.0 / T44.9)。どれも無ければ空文字列。"""
+    if not isinstance(sysinfo, dict):
+        return ""
+    usage = sysinfo.get("cgroup_usage_bytes")
+    unreclaim = sysinfo.get("cgroup_unreclaimable_bytes")
+    limit = sysinfo.get("cgroup_limit_bytes")
+    if usage is None and unreclaim is None and limit is None:
+        return ""
+    if usage is not None:
+        body = fmt_bytes(usage)
+        if unreclaim is not None:
+            body += f" (回収不可 {fmt_bytes(unreclaim)})"
+    elif unreclaim is not None:
+        body = f"回収不可 {fmt_bytes(unreclaim)}"
+    else:
+        body = "—"
+    if limit is not None:
+        body += f" / {fmt_bytes(limit)}"
+    return f"、cgroup {body}"
+
+
 def overall_lines(d, st, before, delta, reqs, secs, restarted):
     """「全体」の表 (要求・転送・接続・スレッド・断った数・キャッシュ・RSS)。"""
     out = []
@@ -818,14 +840,20 @@ def overall_lines(d, st, before, delta, reqs, secs, restarted):
                f" / {num(delta(['evicted_idle']))} |")
     cache = st.get("cache") or {}
     sysinfo = cache.get("system") or {}
-    out.append(f"| キャッシュ | 命中率 {hit_ratio_text(cache, st.get('uptime_secs'))} "
-               f"(使用 {fmt_bytes((cache.get('memory') or {}).get('used_bytes'))}) |")
-    rss, rss_note = sysinfo.get("process_rss_bytes"), ""
+    mem = cache.get("memory") or {}
+    mem_used = fmt_bytes(mem.get("used_bytes"))
+    mem_limit = mem.get("limit_bytes")
+    mem_text = (f"使用 {mem_used} / 上限 {fmt_bytes(mem_limit)}"
+                if mem_limit is not None else f"使用 {mem_used}")
+    out.append(f"| キャッシュ | 命中率 {hit_ratio_text(cache, st.get('uptime_secs'))} ({mem_text}) |")
+    rss, rss_note, rss_sys = sysinfo.get("process_rss_bytes"), "", sysinfo
     if before:
-        early = ((before.get("cache") or {}).get("system") or {}).get("process_rss_bytes")
+        early_sys = (before.get("cache") or {}).get("system") or {}
+        early = early_sys.get("process_rss_bytes")
         if early is not None:
-            rss, rss_note = early, " (**RSS はスナップショットの前に取った `/status` の値**)"
-    out.append(f"| RSS | {fmt_bytes(rss)}{rss_note} |")
+            rss, rss_note, rss_sys = early, " (**RSS はスナップショットの前に取った `/status` の値**)", early_sys
+    cg_text = cgroup_mem_text(rss_sys) or cgroup_mem_text(sysinfo)
+    out.append(f"| RSS | {fmt_bytes(rss)}{cg_text}{rss_note} |")
     out.append("")
     return out
 
