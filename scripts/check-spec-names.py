@@ -37,8 +37,7 @@ SKIP = []
 
 def spec_text(root):
     """仕様の全文 (`SPECS.md` と `docs/specs/*.md`)。"""
-    spec_main = os.path.join(root, "docs", "SPECS.md") if os.path.exists(os.path.join(root, "docs", "SPECS.md")) else os.path.join(root, "SPECS.md")
-    paths = [spec_main] + (sorted(glob.glob(os.path.join(root, "docs", "specs", "*.md"))) or sorted(glob.glob(os.path.join(root, "specs", "*.md"))))
+    paths = [os.path.join(root, "SPECS.md")] + (sorted(glob.glob(os.path.join(root, "docs", "specs", "*.md"))) or sorted(glob.glob(os.path.join(root, "specs", "*.md"))))
     parts = []
     for p in paths:
         if os.path.exists(p):
@@ -84,7 +83,7 @@ def main(argv):
     root = argv[3] if len(argv) > 3 else ROOT
     envs, endpoints = read_list(argv[1]), read_list(argv[2])
     total, missing, unused = check(envs, endpoints, spec_text(root))
-    print("[仕様に載っているか] 環境変数 %d 件・エンドポイント %d 件を docs/SPECS.md・docs/specs/*.md で探した (除外 %d)"
+    print("[仕様に載っているか] 環境変数 %d 件・エンドポイント %d 件を SPECS.md・docs/specs/*.md で探した (除外 %d)"
           % (len(envs), len(endpoints), len(SKIP)))
     for name, why in SKIP:
         print("    除外: %s — %s" % (name, why))

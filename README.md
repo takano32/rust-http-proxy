@@ -29,7 +29,7 @@
   - [何かおかしいとき](#何かおかしいとき)
   - [止めるとき](#止めるとき)
   - [そのあと](#そのあと)
-- 振る舞いの決まり (仕様 S1〜S23): [`docs/SPECS.md`](docs/SPECS.md)・性能の測り方とデプロイ先の数字: [`docs/perf.md`](docs/perf.md)
+- 振る舞いの決まり (仕様 S1〜S23): [`SPECS.md`](SPECS.md)・性能の測り方とデプロイ先の数字: [`docs/perf.md`](docs/perf.md)
 
 ## クイックスタート
 
@@ -127,7 +127,7 @@ SERVER_PORT=8080 ./target/release/rust-http-proxy
 - **ヘルスチェック & メトリクス & 操作**: `/healthz`・`/status`・`/metrics` (Prometheus)・ダッシュボード・`/purge`・`/blocklist` など (一覧は「動作確認 (curl)」) (S11)
 - **タイムアウト制御**: 確立 (CONNECT は既定 3 秒)・ヘッダーの締め切り (408)・無通信の締め切り・転送中の最小の速さ (T29.34) (S2)
 
-それぞれの決まり (数字・既定・試した経緯) は [`docs/SPECS.md`](docs/SPECS.md) の仕様にあります (T37.4 で `docs/features.md` から移した)。
+それぞれの決まり (数字・既定・試した経緯) は [`SPECS.md`](SPECS.md) の仕様にあります (T37.4 で `docs/features.md` から移した)。
 
 ## コマンドライン引数
 
@@ -332,22 +332,22 @@ fmt に落ちるコミットを push しました)。`--only fmt,versions` / `--
 **[道具の実行ビット]** (この README が `scripts/<名前>.py` と書いている道具に実行ビットがあるか。そのまま叩ける道具か。
 README にあるのにファイルが無いものも NG。共通部品の `proxydata.py`、判定の部の `snapshot_criteria.py`、
 unittest が名前で読む `test_*.py` は、叩かないものとして除外表に理由つきで入れてあります。T24.7)、
-**[台帳]** (`docs/TASKS.md` の**未着手**、`docs/task-index.md` (タスクの見出しと索引だけ)、`docs/tasks/TNN.md` の
-3 つ。**移し忘れ** (`docs/TASKS.md` に `- [x]` が無いこと。済んだタスクは `docs/tasks/` へ移します)、
+**[台帳]** (`TASKS.md` の**未着手**、`docs/task-index.md` (タスクの見出しと索引だけ)、`docs/tasks/TNN.md` の
+3 つ。**移し忘れ** (`TASKS.md` に `- [x]` が無いこと。済んだタスクは `docs/tasks/` へ移します)、
 **リンク** (`docs/tasks/TNN.md` と `docs/task-index.md` の `## タスク NN (…)` の見出しが両方向で
 1 対 1)、**番号** (`T24.10` が台帳全体で 1 回だけ。番号のタスクが置き場所と合うこと)、
 **1 行目** (`# タスク NN — …`) などを見ます。中身は `scripts/check-ledger.py` で、台帳だけを回すなら
 これ 1 本です。T24.10 / T24.13)、
 **[判定表の既定]** (`collect-deployed.sh` の `CRITERIA` の既定と、文書の「既定は phaseNN」。T28.23)、
 **[-h の既定]** (`crates/base/src/cli.rs` の `-h` が括弧で書く既定と、仕様 S7 の環境変数の表の既定。T28.23)、
-**[上の・下の]** (README・`docs/*.md`・`docs/SPECS.md`・`docs/specs/*.md` で「上の」「下の」のあとにかぎ括弧で書いた名前が、同じファイルの見出し・太字・段落の頭にあって向きが合うか。
+**[上の・下の]** (README・`docs/*.md`・`SPECS.md`・`docs/specs/*.md` で「上の」「下の」のあとにかぎ括弧で書いた名前が、同じファイルの見出し・太字・段落の頭にあって向きが合うか。
 別のファイルを指すときはリンクで書きます。T32.28)、**[いまの数字の版]** (`docs/perf.md` の「いまの数字」の版が `docs/status.md` の
 「デプロイ先の現在地」の版と同じか。T32.28)、**[仕様に載っているか]** ([環境変数] と [エンドポイント] が集めたコードの環境変数とエンドポイントが、
-`docs/SPECS.md`・`docs/specs/*.md` のどれかの仕様に出てくるか。中身は `scripts/check-spec-names.py`。T38.5)、**[位置で指す識別]** (文書・コード・道具・CI に、このリポジトリの中を
+`SPECS.md`・`docs/specs/*.md` のどれかの仕様に出てくるか。中身は `scripts/check-spec-names.py`。T38.5)、**[位置で指す識別]** (文書・コード・道具・CI に、このリポジトリの中を
 `§` や付録の記号・章の番号・タスクの中の札・検査の記号で指す識別が戻っていないか。指すのはタスク・仕様・文書の名前だけ
 ([`AGENTS.md`](AGENTS.md) の「指し方」)。中身は `scripts/check-position-refs.py` で、済んだタスクの記録・外の規格の節
 (`RFC 9110 §7.6.3`)・凍結した判定表の文面などは除外表に理由つきで持ちます。T37.9)、**[言葉の決まり]** (道具・CI・README に、[`AGENTS.md`](AGENTS.md) の「言葉の決まり」で使わないと決めた言葉が戻っていないか。中身は `scripts/check-words.py` で、凍結した判定表の文面と `snapshot-diff.py` の出力の文面、それを確かめる試験の期待値は除外表に理由つきで持ちます。T39.10) です。
-[道具の実行ビット] と [判定表の既定] は README のほかに `docs/*.md` (性能の本文。T29.32) と仕様 (`docs/SPECS.md`・`docs/specs/*.md`。T37.4) も読みます。
+[道具の実行ビット] と [判定表の既定] は README のほかに `docs/*.md` (性能の本文。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も読みます。
 **意図的に外してあるものはスクリプトの中の除外表に理由つきで持ちます** (`/snapshot` に入れない 18 の口、
 ビルド時にしか無い `PROXY_VERSION`、`docs/tasks/README.md` = `docs/tasks/` の索引 など)。差分が 1 件でもあれば
 その名前を印字して終了コード 1 です。
@@ -619,7 +619,7 @@ CPU の絞りと PSI (`cgroup_cpu` / `cgroup_pressure`)・IPv6 (`ipv6_route`)・
 
 ### 起動直後 (0〜5 分)
 
-起動から **60 秒たってから** `scripts/collect-deployed.sh` で 1 枚 (0 時間のスナップショット) 撮り、`/status` の `version` と起動時刻 (UTC)、`boot.id` を `docs/TASKS.md` のそのタスクの `Tn.99` の前提に書きます (T17.19)。**すぐ撮ると `memory.baseline` が `null` のまま**なので、heap の判定が「判定できず」になります (T24.4。baseline は起動 60 秒で 1 回だけ書かれる)。
+起動から **60 秒たってから** `scripts/collect-deployed.sh` で 1 枚 (0 時間のスナップショット) 撮り、`/status` の `version` と起動時刻 (UTC)、`boot.id` を `TASKS.md` のそのタスクの `Tn.99` の前提に書きます (T17.19)。**すぐ撮ると `memory.baseline` が `null` のまま**なので、heap の判定が「判定できず」になります (T24.4。baseline は起動 60 秒で 1 回だけ書かれる)。
 同じ 60 秒に**プロキシ自身も `<UTC 時刻>-start.json` を 1 枚残す**ので (T28.20)、撮り忘れたら `--from-server` で取り寄せて `ZERO` に渡せます
 (`BEFORE=… ZERO=…` の 1 行が出ます。0 時間は**いまの版の最初の起動**の 1 枚。T29.26)。
 前提の 1 行 (版・ビルド・起動時刻・`boot.id`・前の版の停止時刻・窓の途中の起動・後の期間の始まり) は、下の 4 の `--closeout` が要約の頭に組んで出します。

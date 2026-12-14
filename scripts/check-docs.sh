@@ -241,7 +241,7 @@ test_*.py	unittest が名前で読む (`python3 -m unittest discover -s scripts`
 EOF
 # 同じ名前は説明の節と例の節の両方に出るので 1 つに畳む。
 # README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も同じ文書として読む
-grep -ohE 'scripts/[A-Za-z0-9_.-]+\.py' README.md docs/*.md docs/specs/*.md | sed 's|^scripts/||' | LC_ALL=C sort -u >"$W/py-readme"
+grep -ohE 'scripts/[A-Za-z0-9_.-]+\.py' README.md docs/*.md SPECS.md docs/specs/*.md | sed 's|^scripts/||' | LC_ALL=C sort -u >"$W/py-readme"
 WANT=0
 : >"$W/py-want"
 while read -r name; do
@@ -287,7 +287,7 @@ if not m:
 want = m.group(1)
 # README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も同じ文書として読む
 readme = ''.join(open(f, encoding='utf-8').read()
-                 for f in ['README.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')))
+                 for f in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')))
 bad = sorted(set(x for x in re.findall(r'(?:collect-deployed\.sh`? の既定は\s*|判定表の既定は \*\*`CRITERIA=)(phase\d+|T\d+)', readme)
                  if x != want))
 print("[判定表の既定] collect-deployed.sh は %s / README の「既定は」の書き方 %d か所"
@@ -325,7 +325,7 @@ python3 - <<'UPDOWNPY' || NG=1
 import glob, re, sys
 REF = re.compile(r"(上|下)の「(?:\*\*)?([^」]+?)(?:\*\*)?」")
 ng = total = 0
-for path in ['README.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')):
+for path in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')):
     lines = open(path, encoding='utf-8').read().split('\n')
     fence, body = False, []
     for i, line in enumerate(lines):
@@ -358,7 +358,7 @@ for path in ['README.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('d
                 print("  NG [上の・下の]: %s:%d の %sの「%s」は向きが逆 (%s 行目)"
                       % (path, i + 1, way, name, ",".join(str(j + 1) for j in hits[:3])))
                 ng = 1
-print("[上の・下の] README・docs/*.md・docs/specs/*.md の %d か所を見た" % total)
+print("[上の・下の] README・docs/*.md・SPECS.md・docs/specs/*.md の %d か所を見た" % total)
 sys.exit(ng)
 UPDOWNPY
 

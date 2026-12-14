@@ -1,6 +1,6 @@
 # docs/tasks/ — 済んだタスクの本文 (タスク 0〜44)
 
-`TASKS.md`・`TODO.md`・`docs/HISTORY.md` から、**済んだタスクのタスク本文をそのまま移した**置き場 (2026-10-22、T24.9 / T24.13 / T24.15)。**未着手のタスクは [`TASKS.md`](../TASKS.md)**、`TODO.md` は入り口の索引 (T37.5 で章を `docs/` の文書に分けた。済んだタスクの見出しと索引は [`docs/task-index.md`](../task-index.md))。**タスク 0〜14 の本文もここへ来たので、`docs/HISTORY.md` は 2026-10-22 に廃止した**。
+`TASKS.md`・`TODO.md`・`docs/HISTORY.md` から、**済んだタスクのタスク本文をそのまま移した**置き場 (2026-10-22、T24.9 / T24.13 / T24.15)。**未着手のタスクは [`TASKS.md`](../../TASKS.md)**、`TODO.md` は入り口の索引 (T37.5 で章を `docs/` の文書に分けた。済んだタスクの見出しと索引は [`docs/task-index.md`](../task-index.md))。**タスク 0〜14 の本文もここへ来たので、`docs/HISTORY.md` は 2026-10-22 に廃止した**。
 
 **移したときに 1 文字も変えていない**ことは、移す前の `TODO.md` と `docs/HISTORY.md` (`git show <移す直前のコミット>:TODO.md` / `:docs/HISTORY.md`) の各タスクの本文と突き合わせて確かめた。番号 (`T22.6` など) もそのまま。
 
