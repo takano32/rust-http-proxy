@@ -58,6 +58,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TID = re.compile(r"^T(\d+)\.(\d+)$")
 SECTION = re.compile(r"^### タスク (\d+) \((\d{4}-\d{2}-\d{2}) に起こした: (.*)\)$")
 TASKS_DIR = "docs/tasks"
+TASKS_DOC = "docs/TASKS.md"
+TODO_DOC = "docs/TODO.md"
 INDEX = "docs/task-index.md"    # 済んだタスクの見出しと索引 (T37.5 で TODO.md から移した。無い木では TODO.md)
 STATUS = "docs/status.md"       # 「デプロイ先の現在地」(同じく T37.5。無い木では TODO.md)
 LINK = re.compile(r"(\]\()([^)\s]+)(\))")
@@ -90,6 +92,16 @@ def place(root, rel):
 def tasks_rel(root):
     """済んだタスクの置き場 (`docs/tasks` があればそれ、古い木なら `tasks`)。"""
     return TASKS_DIR if os.path.isdir(os.path.join(root, TASKS_DIR)) else "tasks"
+
+
+def tasks_md_rel(root):
+    """未着手の台帳の置き場 (`docs/TASKS.md` があればそれ、古い木なら `TASKS.md`)。"""
+    return TASKS_DOC if os.path.isfile(os.path.join(root, TASKS_DOC)) else "TASKS.md"
+
+
+def todo_rel(root):
+    """入り口 `TODO.md` の置き場 (`docs/TODO.md` があればそれ、古い木なら `TODO.md`)。"""
+    return TODO_DOC if os.path.isfile(os.path.join(root, TODO_DOC)) else "TODO.md"
 
 
 def heading(index, line):
@@ -147,20 +159,21 @@ def done_ids(text, n):
     return sorted(set(re.findall(r"^- \[x\] \*\*(T%d\.\d+)" % n, text, re.M)), key=minor)
 
 
-def todo_line(n, done, span, index="TODO.md", tasks="tasks"):
+def todo_line(n, done, span, index="TODO.md", tasks="tasks", tasks_md="TASKS.md"):
     """索引の「済んだ N 本の本文は …」の行。相対リンクは索引の置き場 (`index`) から辿れる形にする。"""
     line = ("**済んだ %d 本の本文は [`%s/T%d.md`](%s/T%d.md) に移した** (%s。%s、1 文字も変えていない)。"
-            "未着手の残りは [`TASKS.md`](TASKS.md)。" % (len(done), tasks, n, tasks, n, span, "・".join(done)))
+            "未着手の残りは [`%s`](%s)。" % (len(done), tasks, n, tasks, n, span, "・".join(done), tasks_md, tasks_md))
     return rewrite_links(line, "", posixpath.dirname(index))
 
 
 def bump_ranges(root, n):
     """範囲の印 (`tasks/README.md` の「タスク 0〜N」と、あれば `TODO.md` 冒頭の「T15〜TN」) を N まで広げる。"""
-    if os.path.exists(os.path.join(root, "TODO.md")):
-        o = read(root, "TODO.md")
+    todo_path = todo_rel(root)
+    if os.path.exists(os.path.join(root, todo_path)):
+        o = read(root, todo_path)
         o2 = TODO_RANGE.sub(lambda m: m.group(1) + str(max(n, int(m.group(2)))) + m.group(3), o, count=1)
         if o2 != o:
-            write(root, "TODO.md", o2)
+            write(root, todo_path, o2)
     tdir = tasks_rel(root)
     r = read(root, tdir + "/README.md")
     r2 = README_HEAD.sub(lambda m: m.group(1) + str(max(n, int(m.group(2)))) + m.group(3), r, count=1)
@@ -175,7 +188,8 @@ def close(root, tid, result, title=None, index=None, date=None):
         raise Error("小タスクの番号は T<タスク>.<番号> の形で渡す (例: T32.5): %s" % tid)
     n = int(m.group(1))
     date = date or datetime.date.today().isoformat()
-    t = read(root, "TASKS.md").split("\n")
+    tmd = tasks_md_rel(root)
+    t = read(root, tmd).split("\n")
     sec = section_of(t, n)
     if sec is None:
         raise Error("TASKS.md に「### タスク %d (YYYY-MM-DD に起こした: …)」の節が無い" % n)
@@ -191,13 +205,13 @@ def close(root, tid, result, title=None, index=None, date=None):
     block = t[i:j]
     block[0] = block[0].replace("- [ ] ", "- [x] ", 1)
     tdir = tasks_rel(root)
-    block = rewrite_links("\n".join(block), "", tdir).split("\n")
+    block = rewrite_links("\n".join(block), posixpath.dirname(tmd), tdir).split("\n")
     block += result.rstrip("\n").split("\n")
     del t[i:j]
     # 抜いたところの空行が 2 つ続いたら 1 つに (後ろに何か続くときだけ)
     if 0 < i < len(t) - 1 and t[i - 1] == "" and t[i] == "":
         del t[i]
-    write(root, "TASKS.md", "\n".join(t))
+    write(root, tmd, "\n".join(t))
 
     rel = "%s/T%d.md" % (tdir, n)
     path = os.path.join(root, rel)
@@ -213,7 +227,7 @@ def close(root, tid, result, title=None, index=None, date=None):
     # 索引 (docs/task-index.md。古い木では TODO.md の章) の行
     where = place(root, INDEX)
     o = read(root, where)
-    line = todo_line(n, done, date_range(started, date), where, tdir)
+    line = todo_line(n, done, date_range(started, date), where, tdir, tmd)
     head = heading(where, head_line)
     if head in o.split("\n"):
         o = re.sub(re.escape(head) + r"\n\n[^\n]*\n", lambda _: head + "\n\n" + line + "\n", o, count=1)
@@ -246,7 +260,8 @@ def close(root, tid, result, title=None, index=None, date=None):
 def finish(root, n, deployed=None, hours=None, note=None, date=None, next_task=None):
     """全部済んだタスク n を締める。書き直しが手で要る場所の並びを返す。"""
     date = date or datetime.date.today().isoformat()
-    t = read(root, "TASKS.md").split("\n")
+    tmd = tasks_md_rel(root)
+    t = read(root, tmd).split("\n")
     sec = section_of(t, n)
     if sec is None:
         raise Error("TASKS.md に「### タスク %d (…)」の節が無い (もう締めたか、番号の誤り)" % n)
@@ -269,7 +284,7 @@ def finish(root, n, deployed=None, hours=None, note=None, date=None, next_task=N
     while pre and pre[-1] == "":
         pre.pop()
     pre[0] = "#" + pre[0]
-    text = rewrite_links("\n".join(pre), "", tdir)
+    text = rewrite_links("\n".join(pre), posixpath.dirname(tmd), tdir)
     u = read(root, rel).rstrip("\n")
     u += ("\n\n## タスク %d の前置きと判断の記録 (%s、全部済んだので TASKS.md から移した。1 文字も変えていない)\n\n"
           % (n, date)) + text + "\n"
@@ -286,7 +301,7 @@ def finish(root, n, deployed=None, hours=None, note=None, date=None, next_task=N
     else:
         while i < len(t) and i > 0 and t[i - 1] == "" and t[i] == "":
             del t[i]
-    write(root, "TASKS.md", "\n".join(t))
+    write(root, tmd, "\n".join(t))
 
     # 索引の行の末尾に「タスク N は全部済んだ」
     where = place(root, INDEX)

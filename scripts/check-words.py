@@ -34,7 +34,7 @@ GLOBS = ["scripts/*.py", "scripts/*/*.py", "scripts/*.sh", "scripts/*.js", "scri
          # T39.12 で本体・試験・仕様・docs にも広げた
          "crates/*/src/*.rs", "crates/*/src/*/*.rs", "crates/*/src/*/*/*.rs", "crates/*/src/*/*/*/*.rs",
          "crates/*/src/*.html", "crates/*/build.rs", "src/*.rs", "src/*/*.rs", "tests/*.rs", "tests/*/*.rs",
-         "SPECS.md", "docs/specs/*.md", "docs/*.md", "TODO.md", "TASKS.md", "AGENTS.md"]
+         "docs/specs/*.md", "docs/*.md", "AGENTS.md"]
 
 # (使わない, 使う)
 WORDS = [("雪像", "スナップショット")]

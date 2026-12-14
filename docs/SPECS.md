@@ -1,7 +1,7 @@
 # SPECS.md — 仕様
 
 `rust-http-proxy` が**どう振る舞うか**の決まりを、仕様 `S1`・`S2`… として番号で並べる (2026-11-13、利用者の指示)。
-やること・やったことは [`TASKS.md`](TASKS.md) のタスク、使い方の説明は [`README.md`](README.md) と `docs/` の文書に置き、
+やること・やったことは [`TASKS.md`](TASKS.md) のタスク、使い方の説明は [`README.md`](../README.md) と `docs/` の文書に置き、
 振る舞いの決まりはここに置く。文書とタスクは、決まりを書き写さずに `Sn` を指す。
 
 ## 決まり
@@ -9,14 +9,14 @@
 - **番号は `S1` から、付けた順に振る。使い回さない。並び替えても振り直さない** (タスクの番号と同じ)。
 - **1 つの仕様は 1 つのまとまった振る舞い** (例: CONNECT のトンネル、キャッシュの鮮度、環境変数の読み方)。
 - **仕様は生きている文書**。振る舞いを変えたタスクは、同じコミットで仕様を書き直し、どのタスクで変えたかを仕様の中に書く (`T36.8 で足した` のように)。済んだタスクの記録 (`docs/tasks/TNN.md`) と違い、書き直してよい。
-- **仕様はいまの振る舞いの決まりだけを現在形で書く** (T38.4)。前の版の振る舞い・変えた理由・そのとき測った数字は、決めたタスクの番号で指すだけにして、運用や読み方に要るものは [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の同じ仕様の見出しの下に置く。
+- **仕様はいまの振る舞いの決まりだけを現在形で書く** (T38.4)。前の版の振る舞い・変えた理由・そのとき測った数字は、決めたタスクの番号で指すだけにして、運用や読み方に要るものは [`docs/specs/HISTORY.md`](specs/HISTORY.md) の同じ仕様の見出しの下に置く。
 - **大きくなった仕様は `docs/specs/Sn.md` に分ける**。分けたら、この文書には番号・題・1 行の要約と `docs/specs/Sn.md` への参照だけを残す。
-- **指すときは `Sn`・タスク `Tn.m`・文書の名前だけを使う**。`§`・`(a)` のような記号や章の番号は使わない ([`AGENTS.md`](AGENTS.md) の「指し方」)。
+- **指すときは `Sn`・タスク `Tn.m`・文書の名前だけを使う**。`§`・`(a)` のような記号や章の番号は使わない ([`AGENTS.md`](../AGENTS.md) の「指し方」)。
 
 ## 仕様の一覧
 
 S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの振る舞いの決まりだけを現在形で書いた文にした。80 行を越える仕様は `docs/specs/Sn.md` に本文を置き、ここには題と 1 行の要約だけを置く。
-決まりを入れた・変えたタスクは仕様の中に番号で書き、そのときの経緯 (前の版の振る舞い・理由・測った数字) は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) に仕様ごとに置く。
+決まりを入れた・変えたタスクは仕様の中に番号で書き、そのときの経緯 (前の版の振る舞い・理由・測った数字) は [`docs/specs/HISTORY.md`](specs/HISTORY.md) に仕様ごとに置く。
 
 | 番号 | 題 | 本文 |
 |---|---|---|
@@ -24,23 +24,23 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
 | S2 | 接続・keep-alive・接続プール・IPv4 / IPv6・タイムアウト | この文書 |
 | S3 | スレッドと暇な接続の預かり | この文書 |
 | S4 | あて先と接続元の許可・拒否、ブロックリスト、`/proxy.pac`、外から使える口の守り | この文書 |
-| S5 | キャッシュ | [`docs/specs/S5.md`](docs/specs/S5.md) |
+| S5 | キャッシュ | [`docs/specs/S5.md`](specs/S5.md) |
 | S6 | 名前解決 | この文書 |
-| S7 | 環境変数と `.env` の読み直し | [`docs/specs/S7.md`](docs/specs/S7.md) |
-| S8 | コマンドライン引数と `--lite` | [`docs/specs/S8.md`](docs/specs/S8.md) |
+| S7 | 環境変数と `.env` の読み直し | [`docs/specs/S7.md`](specs/S7.md) |
+| S8 | コマンドライン引数と `--lite` | [`docs/specs/S8.md`](specs/S8.md) |
 | S9 | ログ | この文書 |
 | S10 | 状態ファイルと再起動をまたぐもの | この文書 |
-| S11 | 内部エンドポイントの共通の形、`/status`、`/metrics` | [`docs/specs/S11.md`](docs/specs/S11.md) |
-| S12 | 画面 (`/dashboard`・`/inspect`・`/probe.html`) | [`docs/specs/S12.md`](docs/specs/S12.md) |
+| S11 | 内部エンドポイントの共通の形、`/status`、`/metrics` | [`docs/specs/S11.md`](specs/S11.md) |
+| S12 | 画面 (`/dashboard`・`/inspect`・`/probe.html`) | [`docs/specs/S12.md`](specs/S12.md) |
 | S13 | `/healthz` と `capabilities` | この文書 |
-| S14 | 個票 | [`docs/specs/S14.md`](docs/specs/S14.md) |
+| S14 | 個票 | [`docs/specs/S14.md`](specs/S14.md) |
 | S15 | 出来事と異常の自動検知 (`/events`) | この文書 |
 | S16 | `/snapshot` と日次のスナップショット | この文書 |
 | S17 | canary | この文書 |
 | S18 | カーネルと cgroup の窓 | この文書 |
 | S19 | ホスト別の時系列と 1 相手の説明 (`/hosts/series`・`/explain`) | この文書 |
-| S20 | 日次の要約と SLO (`/daily`・`/slo`) | [`docs/specs/S20.md`](docs/specs/S20.md) |
-| S21 | `/history` | [`docs/specs/S21.md`](docs/specs/S21.md) |
+| S20 | 日次の要約と SLO (`/daily`・`/slo`) | [`docs/specs/S20.md`](specs/S20.md) |
+| S21 | `/history` | [`docs/specs/S21.md`](specs/S21.md) |
 | S22 | `/profile` | この文書 |
 | S23 | 配布物とビルドの設定 | この文書 |
 | S24 | 完了の定義 (速さの約束) | この文書 |
@@ -50,7 +50,7 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
 
 認証なしで受ける HTTP / CONNECT の要求、RFC に沿った枠組みの検査、自分宛ての判定と `Via` によるループの検知、読めない要求を断る理由。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S1 受け付ける要求と断るもの」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S1 受け付ける要求と断るもの」。
 
 - **認証は無い**: 事前の設定なしで、届いた人は誰でも使える (S25)。
 - **外部クレートに依存しない** (S25)。バイナリは小さく、配布物は `dist` プロファイル (fat LTO) で作る (S23。測った大きさは `docs/specs/HISTORY.md`)。
@@ -117,7 +117,7 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
 
 クライアント側の持続接続、オリジン側の接続プールと生存確認、デュアルスタックと Happy Eyeballs、確立・ヘッダー・無通信・転送の速さの締め切り。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S2 接続・keep-alive・接続プール・IPv4 / IPv6・タイムアウト」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S2 接続・keep-alive・接続プール・IPv4 / IPv6・タイムアウト」。
 
 ### keep-alive と接続プール
 
@@ -181,7 +181,7 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
 
 起動直後のスレッドの本数、接続スレッドの使い回しと上限、暇な keep-alive 接続とトンネルを監視スレッドに預ける仕組み。
 
-経緯と測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S3 スレッドと暇な接続の預かり」。
+経緯と測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S3 スレッドと暇な接続の預かり」。
 
 ### 起動直後のスレッド
 
@@ -246,7 +246,7 @@ S1〜S23 は T37.4 で、S24・S25 は T37.5 で起こし、T38.4 でいまの�
 
 ACL・接続元ごとの上限・ブロックリスト・自動設定スクリプト、書き換える口を誰でも使えることと `PROXY_ENDPOINTS_READONLY`、重い口を同時に 1 本だけ組むこと。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S4 あて先と接続元の許可・拒否、ブロックリスト、`/proxy.pac`、外から使える口の守り」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S4 あて先と接続元の許可・拒否、ブロックリスト、`/proxy.pac`、外から使える口の守り」。
 
 ### 許可と拒否
 
@@ -305,13 +305,13 @@ CPU と統計の鍵の時間を食う。そこで**大きい応答を組む口�
 
 ## S5 キャッシュ
 
-2 段キャッシュの保存の条件、HTTPS のオリジン、鮮度と再検証 (RFC 9111)、自動モードの予算と動的マージン、先行確保 (バラスト)、Pterodactyl での割当、キャッシュの操作。 本文は [`docs/specs/S5.md`](docs/specs/S5.md)。
+2 段キャッシュの保存の条件、HTTPS のオリジン、鮮度と再検証 (RFC 9111)、自動モードの予算と動的マージン、先行確保 (バラスト)、Pterodactyl での割当、キャッシュの操作。 本文は [`docs/specs/S5.md`](specs/S5.md)。
 
 ## S6 名前解決
 
 DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale、失敗の記憶、1 要求 1 回の解決、答えが変わった回数。
 
-経緯と見積もりの道具の読み方は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S6 名前解決」。
+経緯と見積もりの道具の読み方は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S6 名前解決」。
 
 - **DNS キャッシュ**: 名前解決の結果を 60 秒保持し (`PROXY_DNS_TTL_SECS`)、CONNECT ごとの解決をなくす。解決に失敗したときは古い結果で凌ぐ。
   **直近 60 秒に使われた名前は期限の 3/4 (45 秒) で裏で引き直す**ので、使い続けているホストは
@@ -350,17 +350,17 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 ## S7 環境変数と `.env` の読み直し
 
-全 `PROXY_*` / `SERVER_*` の既定と意味、`$HOME/.env` の優先と再読込、読めない値・知らない名前の扱い、`/config`、キャッシュの置き場の選び方。 本文は [`docs/specs/S7.md`](docs/specs/S7.md)。
+全 `PROXY_*` / `SERVER_*` の既定と意味、`$HOME/.env` の優先と再読込、読めない値・知らない名前の扱い、`/config`、キャッシュの置き場の選び方。 本文は [`docs/specs/S7.md`](specs/S7.md)。
 
 ## S8 コマンドライン引数と `--lite`
 
-引数と環境変数の優先、`--check` の出すものと終了コード、`-V` の版とビルドの種類、`--lite` で止めるものと残るもの。 本文は [`docs/specs/S8.md`](docs/specs/S8.md)。
+引数と環境変数の優先、`--check` の出すものと終了コード、`-V` の版とビルドの種類、`--lite` で止めるものと残るもの。 本文は [`docs/specs/S8.md`](specs/S8.md)。
 
 ## S9 ログ
 
 標準出力への 1 要求 1 行のアクセスログ、レベルごとの中身、`/log` に残す行、WARN を理由ごとに 1 分 1 行に抑えること、`cache=` の値。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S9 ログ」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S9 ログ」。
 
 - 既定 (INFO) で 1 リクエスト 1 行のアクセスログ (キャッシュ HIT/MISS/REVALIDATED/STALE 付き) を標準出力へ出す
 - `PROXY_LOG_LEVEL` で `error` / `warn` / `info` / `debug` / `trace` を切り替える
@@ -415,7 +415,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 統計と履歴の状態ファイル (`.rrd`) の大きさと版、日次の要約、日次のスナップショット、個票のファイル。
 
-経緯と測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S10 状態ファイルと再起動をまたぐもの」。
+経緯と測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S10 状態ファイルと再起動をまたぐもの」。
 
 - **統計と履歴の永続化**: 固定サイズ (**8 MiB**) の状態ファイルに、履歴 3 解像度 (5 秒 × 1 時間、1 分 × 1 日、
   1 時間 × 30 日) を環状に、ホスト別・接続元別の上位 1000 を固定スロットに書く。ファイルは伸びず、再起動後も表とグラフが残る。
@@ -455,17 +455,17 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 ## S11 内部エンドポイントの共通の形、`/status`、`/metrics`
 
-`/` の案内、応答の形の版 `schema`、`/status` の窓と欄 (上限・ホスト別・接続元別・名前解決・RSS の内訳・直近の分位点・自己ベンチ・転送速度)、`/metrics` の系列。 本文は [`docs/specs/S11.md`](docs/specs/S11.md)。
+`/` の案内、応答の形の版 `schema`、`/status` の窓と欄 (上限・ホスト別・接続元別・名前解決・RSS の内訳・直近の分位点・自己ベンチ・転送速度)、`/metrics` の系列。 本文は [`docs/specs/S11.md`](specs/S11.md)。
 
 ## S12 画面 (`/dashboard`・`/inspect`・`/probe.html`)
 
-ブラウザで開く 3 枚のページが何を何秒ごとに引いて何を描くか、大きさの上限、欄を持たない版での振る舞い。 本文は [`docs/specs/S12.md`](docs/specs/S12.md)。
+ブラウザで開く 3 枚のページが何を何秒ごとに引いて何を描くか、大きさの上限、欄を持たない版での振る舞い。 本文は [`docs/specs/S12.md`](specs/S12.md)。
 
 ## S13 `/healthz` と `capabilities`
 
 健康診断の検査と状態コード、この環境で何が読めるかの項目。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S13 `/healthz` と `capabilities`」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S13 `/healthz` と `capabilities`」。
 
 ### `/healthz`
 
@@ -513,13 +513,13 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 ## S14 個票
 
-`/errors`・`/clients`・`/readers`・`/recent`・RTT と再送・SNI・SYN の再送・中継の詰まりの向き・`/bursts`・`/trace`、再起動をまたぐか、応答の大きさの上限、`PROXY_RECORDS`。 本文は [`docs/specs/S14.md`](docs/specs/S14.md)。
+`/errors`・`/clients`・`/readers`・`/recent`・RTT と再送・SNI・SYN の再送・中継の詰まりの向き・`/bursts`・`/trace`、再起動をまたぐか、応答の大きさの上限、`PROXY_RECORDS`。 本文は [`docs/specs/S14.md`](specs/S14.md)。
 
 ## S15 出来事と異常の自動検知 (`/events`)
 
 `/events` に積む出来事の種類、異常の自動検知の規則、初めて見た接続元。
 
-経緯と測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S15 出来事と異常の自動検知 (`/events`)」。
+経緯と測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S15 出来事と異常の自動検知 (`/events`)」。
 
 ### 起きたことの時系列
 
@@ -596,7 +596,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 1 要求で全部を取る `/snapshot` の形と上限、日次・起動・停止のスナップショットを残す規則。
 
-経緯と測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S16 `/snapshot` と日次のスナップショット」。
+経緯と測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S16 `/snapshot` と日次のスナップショット」。
 
 ### 1 要求で全部取る (`/snapshot`)
 
@@ -666,7 +666,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 利用者の要求が無い時間帯も待ちを測る canary の宛先・周期・IPv6 側。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S17 canary」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S17 canary」。
 
 ### canary
 
@@ -760,7 +760,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 上位ホストの 5 分 × 24 時間の時系列と、1 宛先・1 接続元を 1 枚に組む口。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S19 ホスト別の時系列と 1 相手の説明 (`/hosts/series`・`/explain`)」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S19 ホスト別の時系列と 1 相手の説明 (`/hosts/series`・`/explain`)」。
 
 ### ホスト別の時系列 (`/hosts/series`)
 
@@ -810,17 +810,17 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 ## S20 日次の要約と SLO (`/daily`・`/slo`)
 
-1 日 1 行の要約を永久に残す規則と、SLO の閾の達成率の出し方。 本文は [`docs/specs/S20.md`](docs/specs/S20.md)。
+1 日 1 行の要約を永久に残す規則と、SLO の閾の達成率の出し方。 本文は [`docs/specs/S20.md`](specs/S20.md)。
 
 ## S21 `/history`
 
-3 解像度の履歴の列、末尾に足した列、期間を畳んだ 1 行 (`summary=1`)。 本文は [`docs/specs/S21.md`](docs/specs/S21.md)。
+3 解像度の履歴の列、末尾に足した列、期間を畳んだ 1 行 (`summary=1`)。 本文は [`docs/specs/S21.md`](specs/S21.md)。
 
 ## S22 `/profile`
 
 1 要求の時間がどの段階に消えたか、CPU がどの役割のスレッドに使われたか、ロックの取り合い。
 
-測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S22 `/profile`」。
+測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S22 `/profile`」。
 
 - **`/profile?res=5|60`** は「**1 要求の時間がどの段階に消えたか**」「**CPU がどの役割のスレッドで何をして使われたか**」
   「**ロックの取り合いと待ち行列の待ち**」を 1 枚で返す (5 秒 × 720 = 1 時間 と 60 秒 × 1,440 = 1 日 の窓。
@@ -896,7 +896,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 配布に musl 静的リンクを採らない理由と、`release` / `dist` のプロファイルの設定。
 
-決めたときに測った数字は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S23 配布物とビルドの設定」。
+決めたときに測った数字は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S23 配布物とビルドの設定」。
 
 ### musl 静的リンクを採らない
 
@@ -936,7 +936,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 ゴール (「バイナリを 1 つ置いて起動するだけで使える、認証なしの HTTP/HTTPS(CONNECT) プロキシ」を、同じ条件でこれ以上速くならないところまで速くする。`docs/goals.md`) に対して、満たしたことを確かめた約束。数字は手元の loopback で、測り方は `docs/measuring.md`、いまの表は `docs/status.md`。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S24 完了の定義 (速さの約束)」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S24 完了の定義 (速さの約束)」。
 
 - [x] タスク 0〜1 と T2.1・T2.2・T3.1・T3.2・T3.4 が完了、README の性能節に Rust ベンチの値がある
 - [x] forward 8 並列 p50 が 1 ms 台 (loopback) — 実際は **0.18 ms**
@@ -951,7 +951,7 @@ DNS キャッシュの TTL、期限前の引き直し、keep-warm、serve-stale�
 
 このプロキシとそのビルドが守る約束 (非目標も含む)。作業の決まり (1 ファイルの行数・文体・`$HOME` に書かない・権限を上げない) は `docs/goals.md` にある。
 
-経緯は [`docs/specs/HISTORY.md`](docs/specs/HISTORY.md) の「S25 守ること (認証なし・外部クレートなし・ビルドのメモリ・動作環境)」。
+経緯は [`docs/specs/HISTORY.md`](specs/HISTORY.md) の「S25 守ること (認証なし・外部クレートなし・ビルドのメモリ・動作環境)」。
 
 - **認証は入れない**。`Proxy-Authorization` を要求するコードは書かない (履歴上 `dad8984 refactor: remove authentication` で意図的に外した)。
 - **外部クレートは追加しない**。依存してよいのはこのリポジトリのコードだけ (`crates/` のワークスペースメンバー)。
