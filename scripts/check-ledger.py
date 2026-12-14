@@ -55,19 +55,20 @@ ROOT = os.path.dirname(HERE)
 TODO = "TODO.md"
 TASKS_MD = "TASKS.md"
 TASKS = "tasks"
+TASKS_DIR = "docs/tasks"
 INDEX = "docs/task-index.md"    # 済んだタスクの見出しと索引 (T37.5 で TODO.md から移した)
 STATUS = "docs/status.md"       # 「デプロイ先の現在地」の見出し (同じく T37.5)
 DOCS = "docs"
 
 # 除外表: `tasks/` の中でタスクの本文ではないもの (黙って無視しない)
 SKIP_FILES = {
-    "README.md": "索引 (`tasks/` の引き方と、どの番号がどのファイルかの表)。タスクの本文ではない",
+    "README.md": "索引 (`docs/tasks/` の引き方と、どの番号がどのファイルかの表)。タスクの本文ではない",
 }
 
 # 索引のタスクの見出しは `## タスク NN (日付…` (`TASKS.md` と古い `TODO.md` は `###`) の形だけを台帳の節として扱う
 # (`### タスク 15 の渡し方 (…)` のような指示文の節と分けるため、`(` までを形で縛る)。
 PHASE_SECTION = re.compile(r"^#{2,3} タスク (\d+) \(")
-LINK = re.compile(r"tasks/T(\d+)\.md")
+LINK = re.compile(r"(?:docs/)?tasks/T(\d+)\.md")
 LINK_COUNT = re.compile(r"済んだ (\d+) 本の本文は")
 TASK_LINE = re.compile(r"^- \[([ x])\] \*\*(T(\d+)\.(\d+)[A-Za-z]?)\b(.*)$")
 FILE_HEAD = re.compile(r"^# タスク (\d+) — ")
@@ -78,7 +79,7 @@ BULLET = re.compile(r"^\s+- ([^\s(:：]{1,12})")
 NOTE_ONLY = {"結果"}
 MISSING_HEAD = "`# タスク NN — …`"
 # [索引と範囲]・[済んだ節]・[現在地の版]・[未着手の参照] の形 (T28.21)
-README_HEAD = re.compile(r"^# tasks/ — 済んだタスクの本文 \(タスク 0〜(\d+)\)", re.M)
+README_HEAD = re.compile(r"^# (?:docs/)?tasks/ — 済んだタスクの本文 \(タスク 0〜(\d+)\)", re.M)
 TODO_RANGE = re.compile(r"済んだタスクのタスク本文 \(T15〜T(\d+)。")
 CURRENT_HEAD = re.compile(r"^#{2,3} デプロイ先の現在地 \((.*)\)\s*$", re.M)
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)\+[0-9a-f]{7}")
@@ -119,6 +120,7 @@ class Ledger:
 
     def __init__(self):
         self.sections = 0     # 索引の `## タスク NN (…)` の数
+        self.tasks = TASKS    # 済んだタスクの置き場 (docs/tasks または古い木の tasks)
         self.files = 0        # tasks/TNN.md の数
         self.filed = 0        # tasks/ 側のタスクの本数
         self.inline = 0       # 索引に残るタスクの本数
@@ -235,7 +237,8 @@ def read_ledger(led, root):
     t.bodies = {num: body for num, _, body in sections}
 
     # --- tasks/ のファイル ---------------------------------------------------
-    t.tdir = tdir = os.path.join(root, TASKS)
+    t.tasks = led.tasks = TASKS_DIR if os.path.isdir(os.path.join(root, TASKS_DIR)) else TASKS
+    t.tdir = tdir = os.path.join(root, t.tasks)
     t.names = names = {}
     for name in sorted(os.listdir(tdir)):
         if not name.endswith(".md"):
@@ -246,7 +249,7 @@ def read_ledger(led, root):
         elif name in SKIP_FILES:
             led.skipped.append((name, SKIP_FILES[name]))
         else:
-            led.ngs.append("tasks/%s が台帳の型 `TNN.md` に合わない (索引なら除外表に理由を書く)" % name)
+            led.ngs.append("%s/%s が台帳の型 `TNN.md` に合わない (索引なら除外表に理由を書く)" % (t.tasks, name))
     led.files = len(names)
 
     t.filed = filed = {}
@@ -255,11 +258,11 @@ def read_ledger(led, root):
         head = lines[0] if lines else ""
         m = FILE_HEAD.match(head)
         if not m:
-            led.ngs.append("tasks/%s の 1 行目が %s でない: %s" % (name, MISSING_HEAD, head or "(空)"))
+            led.ngs.append("%s/%s の 1 行目が %s でない: %s" % (t.tasks, name, MISSING_HEAD, head or "(空)"))
         elif int(m.group(1)) != num:
-            led.ngs.append("tasks/%s の 1 行目がタスク %s になっている (ファイル名は %d)"
-                           % (name, m.group(1), num))
-        filed[num] = tasks_in(list(enumerate(lines)), "tasks/" + name)
+            led.ngs.append("%s/%s の 1 行目がタスク %s になっている (ファイル名は %d)"
+                           % (t.tasks, name, m.group(1), num))
+        filed[num] = tasks_in(list(enumerate(lines)), t.tasks + "/" + name)
         led.filed += len(filed[num])
         for task in filed[num]:
             if task.phase != num:
@@ -304,13 +307,13 @@ def check_moves_and_links(led, t):
         for num in sorted(open_tasks):
             done = [task for task in open_tasks[num] if task.done]
             if done:
-                led.ngs.append("%s のタスク %d に [x] が %d 本ある (済んだタスクは tasks/T%d.md へ移す)"
-                               % (TASKS_MD, num, len(done), num))
+                led.ngs.append("%s のタスク %d に [x] が %d 本ある (済んだタスクは %s/T%d.md へ移す)"
+                               % (TASKS_MD, num, len(done), t.tasks, num))
             if num in names:
                 # 同じタスクに「済み (tasks/TNN.md)」と「未着手 (TASKS.md)」が並ぶのは
                 # 正しい形 (タスクの途中で締めの 1 本だけ残る)。印字だけする。
-                led.notes.append("タスク %d は tasks/%s (済み %d 本) と %s (未着手 %d 本) に分かれている"
-                                 % (num, names[num], len(filed.get(num, [])), TASKS_MD,
+                led.notes.append("タスク %d は %s/%s (済み %d 本) と %s (未着手 %d 本) に分かれている"
+                                 % (num, t.tasks, names[num], len(filed.get(num, [])), TASKS_MD,
                                     len(open_tasks[num])))
     else:
         led.notes.append("%s が無い木 (未着手のタスクは %s にある形として見る)" % (TASKS_MD, led.index))
@@ -320,14 +323,14 @@ def check_moves_and_links(led, t):
             continue
         done = sum(1 for task in inline[num] if task.done)
         if num in names:
-            led.ngs.append("タスク %d は tasks/%s へ移したのに %s にタスクの行が %d 本 (うち [x] %d 本) 残っている"
-                           % (num, names[num], led.index, len(inline[num]), done))
+            led.ngs.append("タスク %d は %s/%s へ移したのに %s にタスクの行が %d 本 (うち [x] %d 本) 残っている"
+                           % (num, t.tasks, names[num], led.index, len(inline[num]), done))
         elif done == len(inline[num]):
-            led.ngs.append("タスク %d のタスク %d 本が全部 [x] なのに %s に残っている (tasks/T%d.md へ移す)"
-                           % (num, len(inline[num]), led.index, num))
+            led.ngs.append("タスク %d のタスク %d 本が全部 [x] なのに %s に残っている (%s/T%d.md へ移す)"
+                           % (num, len(inline[num]), led.index, t.tasks, num))
     rest = sorted(num for num in inline if inline[num] and num not in names)
     if rest:
-        led.notes.append("まだ tasks/ へ移していないタスク: " + " / ".join(
+        led.notes.append("まだ %s/ へ移していないタスク: " % t.tasks + " / ".join(
             "タスク %d (タスク %d 本、[x] %d 本)"
             % (num, len(inline[num]), sum(1 for task in inline[num] if task.done)) for num in rest))
 
@@ -335,16 +338,16 @@ def check_moves_and_links(led, t):
     for num in sorted(links):
         for linked in links[num]:
             if linked != num:
-                led.ngs.append("%s のタスク %d の見出しが tasks/T%d.md を指している" % (led.index, num, linked))
+                led.ngs.append("%s のタスク %d の見出しが %s/T%d.md を指している" % (led.index, num, t.tasks, linked))
             if linked not in names:
-                led.ngs.append("%s のタスク %d の見出しが指す tasks/T%d.md が無い" % (led.index, num, linked))
+                led.ngs.append("%s のタスク %d の見出しが指す %s/T%d.md が無い" % (led.index, num, t.tasks, linked))
         if num in names and num not in links[num]:
-            led.ngs.append("tasks/%s が %s のタスク %d の見出しからリンクされていない"
-                           % (names[num], led.index, num))
+            led.ngs.append("%s/%s が %s のタスク %d の見出しからリンクされていない"
+                           % (t.tasks, names[num], led.index, num))
     for num in sorted(names):
         if num not in links:
-            led.ngs.append("tasks/%s を指す「タスク %d (…)」の見出しが %s に無い"
-                           % (names[num], num, led.index))
+            led.ngs.append("%s/%s を指す「タスク %d (…)」の見出しが %s に無い"
+                           % (t.tasks, names[num], num, led.index))
 
 
 def check_numbers(led, t):
@@ -389,8 +392,8 @@ def check_numbers(led, t):
         if not m:
             led.ngs.append("%s のタスク %d の見出しに「済んだ N 本の本文は …」の行が無い" % (led.index, num))
         elif int(m.group(1)) != len(filed.get(num, [])):
-            led.ngs.append("%s のタスク %d の「済んだ %s 本」が tasks/%s の %d 本と合わない"
-                           % (led.index, num, m.group(1), names[num], len(filed.get(num, []))))
+            led.ngs.append("%s のタスク %d の「済んだ %s 本」が %s/%s の %d 本と合わない"
+                           % (led.index, num, m.group(1), t.tasks, names[num], len(filed.get(num, []))))
 
 
 def check_index_and_refs(led, t):
@@ -403,11 +406,11 @@ def check_index_and_refs(led, t):
         text = "\n".join(read_lines(readme))
         for num, name in sorted(names.items()):
             if "](%s)" % name not in text:
-                led.ngs.append("tasks/README.md の表に tasks/%s の行が無い" % name)
+                led.ngs.append("%s/README.md の表に %s/%s の行が無い" % (t.tasks, t.tasks, name))
         m = README_HEAD.search(text)
         if m and int(m.group(1)) != top:
-            led.ngs.append("tasks/README.md の見出しが「タスク 0〜%s」(いちばん大きいのは %d)"
-                           % (m.group(1), top))
+            led.ngs.append("%s/README.md の見出しが「タスク 0〜%s」(いちばん大きいのは %d)"
+                           % (t.tasks, m.group(1), top))
     todo_text = "\n".join(todo)
     m = TODO_RANGE.search(todo_text)
     if m and top is not None and int(m.group(1)) != top:
@@ -432,14 +435,14 @@ def check_index_and_refs(led, t):
         hv = HEAD_VERSION.findall(m.group(1))
         have = tuple(int(x) for x in hv[-1]) if hv else None
         if have != deployed:
-            led.ngs.append("%s の「デプロイ先の現在地」の版が %s (tasks/ のいちばん新しい"
+            led.ngs.append("%s の「デプロイ先の現在地」の版が %s (%s/ のいちばん新しい"
                            "「デプロイ済み」は %s)"
-                           % (t.status_name, ".".join(map(str, have)) if have else "(無い)",
+                           % (t.status_name, ".".join(map(str, have)) if have else "(無い)", t.tasks,
                               ".".join(map(str, deployed))))
 
     # --- [未着手の参照] 「未着手の Tn.m は …」の参照先 (T28.21) -------------------------------
     open_ids = {task.ident for num in open_tasks for task in open_tasks[num] if not task.done}
-    sources = [(TODO, todo)] + doc_sources(root) + [("tasks/" + name, read_lines(os.path.join(tdir, name)))
+    sources = [(TODO, todo)] + doc_sources(root) + [(t.tasks + "/" + name, read_lines(os.path.join(tdir, name)))
                                                     for name in names.values()]
     for where, lines in sources:
         for i, line in enumerate(lines):
@@ -450,7 +453,7 @@ def check_index_and_refs(led, t):
                     led.ngs.append("%s:%d の「未着手の %s」が %s に無い" % (where, i + 1, m.group(1), TASKS_MD))
 
     # --- [相対リンク] が置き場所から辿れる (T32.38) ---------------------------------
-    sources = [(TODO, todo)] + doc_sources(root) + [("tasks/" + name, read_lines(os.path.join(tdir, name)))
+    sources = [(TODO, todo)] + doc_sources(root) + [(t.tasks + "/" + name, read_lines(os.path.join(tdir, name)))
                                                     for name in sorted(os.listdir(tdir)) if name.endswith(".md")]
     if os.path.exists(os.path.join(root, TASKS_MD)):
         sources.insert(0, (TASKS_MD, read_lines(os.path.join(root, TASKS_MD))))
@@ -500,12 +503,12 @@ def main(argv):
         print("  NG [台帳]: 台帳が読めない: %s" % exc)
         return 1
     print("[台帳] %s の未着手 %d 本 (うち [x] %d 本) / %s のタスク見出し %d 節 / "
-          "tasks/TNN.md %d 本 (タスク %d 本) / 索引に残るタスク %d 本"
-          % (TASKS_MD, led.open, led.open_done, led.index, led.sections, led.files, led.filed, led.inline))
+          "%s/TNN.md %d 本 (タスク %d 本) / 索引に残るタスク %d 本"
+          % (TASKS_MD, led.open, led.open_done, led.index, led.sections, led.tasks, led.files, led.filed, led.inline))
     for message in led.ngs:
         print("  NG [台帳]: " + message)
     for name, why in led.skipped:
-        print("    除外: tasks/%s — %s" % (name, why))
+        print("    除外: %s/%s — %s" % (led.tasks, name, why))
     for note in led.notes:
         print("    注: " + note)
     return 1 if led.ngs else 0

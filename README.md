@@ -144,7 +144,7 @@ SERVER_PORT=8080 ./target/release/rust-http-proxy
   -V, --version        版を出して終了
 ```
 
-`--port=3128` の形も使えます。知らない引数、`--check` の出すものと終了コード、`-V` の版とビルドの種類の決まりは仕様 S8 ([`specs/S8.md`](specs/S8.md)) にあります。
+`--port=3128` の形も使えます。知らない引数、`--check` の出すものと終了コード、`-V` の版とビルドの種類の決まりは仕様 S8 ([`docs/specs/S8.md`](docs/specs/S8.md)) にあります。
 
 
 ## プロファイル
@@ -159,7 +159,7 @@ SERVER_PORT=8080 ./target/release/rust-http-proxy
 ## 環境変数
 
 すべての環境変数の既定と意味、`$HOME/.env` の読み直し、読めない値と知らない名前の扱い、`/config` の形、キャッシュの置き場の選び方は
-仕様 S7 ([`specs/S7.md`](specs/S7.md)) にあります (表の並びは `/config` と `--check` が出す順)。
+仕様 S7 ([`docs/specs/S7.md`](docs/specs/S7.md)) にあります (表の並びは `/config` と `--check` が出す順)。
 
 環境変数を設定できない環境 (Pterodactyl で egg 変数を追加する権限が無い等) では、`$HOME/.env` に `KEY=VALUE` を
 1 行ずつ書きます。Pterodactyl ならファイルマネージャで `/home/container/.env` を置くだけです。
@@ -172,7 +172,7 @@ SERVER_PORT=8080 ./target/release/rust-http-proxy
 ## キャッシュ
 
 保存の条件、HTTPS のオリジン (`curl http://127.0.0.1:8080/https/example.com/file.zip -o file.zip` の形)、鮮度と再検証、
-自動モードの予算と動的マージン、先行確保 (バラスト)、Pterodactyl での割当は仕様 S5 ([`specs/S5.md`](specs/S5.md)) にあります。
+自動モードの予算と動的マージン、先行確保 (バラスト)、Pterodactyl での割当は仕様 S5 ([`docs/specs/S5.md`](docs/specs/S5.md)) にあります。
 
 
 ## クレート構成
@@ -326,30 +326,30 @@ fmt に落ちるコミットを push しました)。`--only fmt,versions` / `--
 突き合わせるのは 13 で、検査は何を見るかの名前で呼びます (出力の行の頭と NG の行に `[エンドポイント]` のように出ます。T37.7)。
 **[エンドポイント]** (`crates/endpoints/src/endpoints/dispatch.rs` の経路表と
 下の「動作確認 (curl)」の一覧と `/` の案内 (`endpoint_list`))、**[環境変数]** (コードの `"PROXY_…"` / `"SERVER_…"` の
-文字列と仕様 S7 ([`specs/S7.md`](specs/S7.md)) の環境変数の表の鍵の欄)、**[スナップショットの部]** (`/snapshot` の `parts` と個票のエンドポイント)、
+文字列と仕様 S7 ([`docs/specs/S7.md`](docs/specs/S7.md)) の環境変数の表の鍵の欄)、**[スナップショットの部]** (`/snapshot` の `parts` と個票のエンドポイント)、
 **[画面の関数]** (`scripts/check-dashboard.js` が画面の HTML から切り出す関数名と、そこで実際に呼んでいる名前)、
 **[クレート]** (上の「クレート構成」の表と `crates/*/Cargo.toml` の `[package] name`。表の前の「(41 + 本体)」の数も見ます)、
 **[道具の実行ビット]** (この README が `scripts/<名前>.py` と書いている道具に実行ビットがあるか。そのまま叩ける道具か。
 README にあるのにファイルが無いものも NG。共通部品の `proxydata.py`、判定の部の `snapshot_criteria.py`、
 unittest が名前で読む `test_*.py` は、叩かないものとして除外表に理由つきで入れてあります。T24.7)、
-**[台帳]** (`TASKS.md` の**未着手**、`docs/task-index.md` (タスクの見出しと索引だけ)、`tasks/TNN.md` の
-3 つ。**移し忘れ** (`TASKS.md` に `- [x]` が無いこと。済んだタスクは `tasks/` へ移します)、
-**リンク** (`tasks/TNN.md` と `docs/task-index.md` の `## タスク NN (…)` の見出しが両方向で
+**[台帳]** (`TASKS.md` の**未着手**、`docs/task-index.md` (タスクの見出しと索引だけ)、`docs/tasks/TNN.md` の
+3 つ。**移し忘れ** (`TASKS.md` に `- [x]` が無いこと。済んだタスクは `docs/tasks/` へ移します)、
+**リンク** (`docs/tasks/TNN.md` と `docs/task-index.md` の `## タスク NN (…)` の見出しが両方向で
 1 対 1)、**番号** (`T24.10` が台帳全体で 1 回だけ。番号のタスクが置き場所と合うこと)、
 **1 行目** (`# タスク NN — …`) などを見ます。中身は `scripts/check-ledger.py` で、台帳だけを回すなら
 これ 1 本です。T24.10 / T24.13)、
 **[判定表の既定]** (`collect-deployed.sh` の `CRITERIA` の既定と、文書の「既定は phaseNN」。T28.23)、
 **[-h の既定]** (`crates/base/src/cli.rs` の `-h` が括弧で書く既定と、仕様 S7 の環境変数の表の既定。T28.23)、
-**[上の・下の]** (README・`docs/*.md`・`SPECS.md`・`specs/*.md` で「上の」「下の」のあとにかぎ括弧で書いた名前が、同じファイルの見出し・太字・段落の頭にあって向きが合うか。
+**[上の・下の]** (README・`docs/*.md`・`SPECS.md`・`docs/specs/*.md` で「上の」「下の」のあとにかぎ括弧で書いた名前が、同じファイルの見出し・太字・段落の頭にあって向きが合うか。
 別のファイルを指すときはリンクで書きます。T32.28)、**[いまの数字の版]** (`docs/perf.md` の「いまの数字」の版が `docs/status.md` の
 「デプロイ先の現在地」の版と同じか。T32.28)、**[仕様に載っているか]** ([環境変数] と [エンドポイント] が集めたコードの環境変数とエンドポイントが、
-`SPECS.md`・`specs/*.md` のどれかの仕様に出てくるか。中身は `scripts/check-spec-names.py`。T38.5)、**[位置で指す識別]** (文書・コード・道具・CI に、このリポジトリの中を
+`SPECS.md`・`docs/specs/*.md` のどれかの仕様に出てくるか。中身は `scripts/check-spec-names.py`。T38.5)、**[位置で指す識別]** (文書・コード・道具・CI に、このリポジトリの中を
 `§` や付録の記号・章の番号・タスクの中の札・検査の記号で指す識別が戻っていないか。指すのはタスク・仕様・文書の名前だけ
 ([`AGENTS.md`](AGENTS.md) の「指し方」)。中身は `scripts/check-position-refs.py` で、済んだタスクの記録・外の規格の節
 (`RFC 9110 §7.6.3`)・凍結した判定表の文面などは除外表に理由つきで持ちます。T37.9)、**[言葉の決まり]** (道具・CI・README に、[`AGENTS.md`](AGENTS.md) の「言葉の決まり」で使わないと決めた言葉が戻っていないか。中身は `scripts/check-words.py` で、凍結した判定表の文面と `snapshot-diff.py` の出力の文面、それを確かめる試験の期待値は除外表に理由つきで持ちます。T39.10) です。
-[道具の実行ビット] と [判定表の既定] は README のほかに `docs/*.md` (性能の本文。T29.32) と仕様 (`SPECS.md`・`specs/*.md`。T37.4) も読みます。
+[道具の実行ビット] と [判定表の既定] は README のほかに `docs/*.md` (性能の本文。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も読みます。
 **意図的に外してあるものはスクリプトの中の除外表に理由つきで持ちます** (`/snapshot` に入れない 18 の口、
-ビルド時にしか無い `PROXY_VERSION`、`tasks/README.md` = `tasks/` の索引 など)。差分が 1 件でもあれば
+ビルド時にしか無い `PROXY_VERSION`、`docs/tasks/README.md` = `docs/tasks/` の索引 など)。差分が 1 件でもあれば
 その名前を印字して終了コード 1 です。
 bash と grep / sed / awk / python3 の標準ライブラリだけで動くので、`cargo` も Node も要りません
 (`scripts/check-docs.sh` を引数なしで回すだけ。CI の `check` が毎回回します)。
@@ -521,24 +521,24 @@ curl "http://127.0.0.1:8080/lookup?url=http://example.com/file.zip"    # 保存�
 |---|---|
 | 自分宛ての判定、読めない要求を断る理由 | S1 |
 | `/blocklist`・`/proxy.pac`・書き換える口と重い口の守り | S4 |
-| `PURGE`・`/purge`・`/lookup` | S5 ([`specs/S5.md`](specs/S5.md)) |
-| `/config` | S7 ([`specs/S7.md`](specs/S7.md)) |
+| `PURGE`・`/purge`・`/lookup` | S5 ([`docs/specs/S5.md`](docs/specs/S5.md)) |
+| `/config` | S7 ([`docs/specs/S7.md`](docs/specs/S7.md)) |
 | `/log` | S9 |
-| `/`・応答の形の版 `schema`・`/status`・`/metrics` | S11 ([`specs/S11.md`](specs/S11.md)) |
-| `/dashboard`・`/inspect`・`/probe.html` | S12 ([`specs/S12.md`](specs/S12.md)) |
+| `/`・応答の形の版 `schema`・`/status`・`/metrics` | S11 ([`docs/specs/S11.md`](docs/specs/S11.md)) |
+| `/dashboard`・`/inspect`・`/probe.html` | S12 ([`docs/specs/S12.md`](docs/specs/S12.md)) |
 | `/healthz` | S13 |
-| `/errors`・`/clients`・`/readers`・`/recent`・`/connections`・`/bursts`・`/trace` | S14 ([`specs/S14.md`](specs/S14.md)) |
+| `/errors`・`/clients`・`/readers`・`/recent`・`/connections`・`/bursts`・`/trace` | S14 ([`docs/specs/S14.md`](docs/specs/S14.md)) |
 | `/events` | S15 |
 | `/snapshot`・`/snapshots` | S16 |
 | `/hosts/series`・`/explain` | S19 |
-| `/daily`・`/slo` | S20 ([`specs/S20.md`](specs/S20.md)) |
-| `/history` | S21 ([`specs/S21.md`](specs/S21.md)) |
+| `/daily`・`/slo` | S20 ([`docs/specs/S20.md`](docs/specs/S20.md)) |
+| `/history` | S21 ([`docs/specs/S21.md`](docs/specs/S21.md)) |
 | `/profile` | S22 |
 
 ## 運用 (置いた先での手順と、そのあと見るもの)
 
 新しい版を置いたあと**いつ何を見ればよいか**を 1 か所にまとめたものです。
-手順の決まりは [`docs/goals.md`](docs/goals.md) の「作業の進め方」の、再デプロイの直前と直後にスナップショットを撮る項と `docs/ledger.md` (台帳の決まり)(版・タグ・締め)、数字の出どころと期待値は締め (`tasks/TNN.md` の `Tn.99`) の結果にあります。
+手順の決まりは [`docs/goals.md`](docs/goals.md) の「作業の進め方」の、再デプロイの直前と直後にスナップショットを撮る項と `docs/ledger.md` (台帳の決まり)(版・タグ・締め)、数字の出どころと期待値は締め (`docs/tasks/TNN.md` の `Tn.99`) の結果にあります。
 
 ### リリース (版をそろえてタグを打つ)
 
@@ -766,11 +766,11 @@ curl "http://127.0.0.1:8080/slo?days=7"   # しきい (PROXY_SLO) を満たし�
 **締めの結果を台帳に移すのは `scripts/ledger-close.py`** です (T32.26。前は写しのスクリプトを毎回書き換えていました):
 
 ```bash
-scripts/ledger-close.py T32.5 結果.txt    # TASKS.md の T32.5 を [x] にし、結果を足して tasks/T32.md へ。docs/task-index.md・索引・範囲の印も直す
+scripts/ledger-close.py T32.5 結果.txt    # TASKS.md の T32.5 を [x] にし、結果を足して docs/tasks/T32.md へ。docs/task-index.md・索引・範囲の印も直す
 scripts/ledger-close.py --finish 32 --deployed 0.32.9+abc1234 --hours 48.2   # 全部済んだら前置きを移して節を消す
 ```
 
-`結果.txt` には `  - 結果 (日付、`ハッシュ`): …` の行を、移した先 (`tasks/`) に置く文として書きます。本文は 1 文字も
+`結果.txt` には `  - 結果 (日付、`ハッシュ`): …` の行を、移した先 (`docs/tasks/`) に置く文として書きます。本文は 1 文字も
 変えずに移し、**相対リンクだけは移した先から辿れる形に書き換えます** (T32.38)。`--deployed` は `docs/status.md` の「デプロイ先の現在地」の
 見出しの版と日付と参照先を直し、要点の数字は手で書く場所として出します。最後に `scripts/check-ledger.py` を回します。
 **続けてクレートの版の決まり (`scripts/crate-versions.py --check`) も回し、合わなければその場で知らせて 1 で抜けます**

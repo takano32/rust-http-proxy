@@ -13,7 +13,7 @@
 | 既知の小物 | どう片付けたか |
 |---|---|
 | `conn_split` の標本取り (`ConnTable::tid_states`) が、接続の表の鍵を持ったまま `HashMap` に詰める (T40.2 の計測: 最悪の形 = 240 行すべてにスレッドで 38.2 us、鍵の外で詰めれば 9.6 us) | T41.2 で直した (利用者の指示「次に本体を変えるタスクで入れる」、2026-11-26)。鍵の内側では `(tid, state)` を `Vec` に写すだけにし、`HashMap` に詰めるのは鍵を放してから。仕様 S22 |
-| 役割ごとの CPU (`/profile` の `cpu_us`・`conn_split`) は、スレッドごとの `stat` の 10 ms 刻みの差で数えている (T40.1・T40.2。短い間に少しずつ CPU を使うスレッドは 0 と数えられる) | T41.2 で、スレッドごとの `schedstat` の 1 番目 (走った ns) の差で数える形に替えた。読めないスレッドは tick のまま。頭の `cpu_source` で数え方が分かる。ユーザー空間 (`user_us`) は `stat` にしか無いので tick のまま。仕様 S22、測った数字は `specs/HISTORY.md` の「S22 `/profile`」 |
+| 役割ごとの CPU (`/profile` の `cpu_us`・`conn_split`) は、スレッドごとの `stat` の 10 ms 刻みの差で数えている (T40.1・T40.2。短い間に少しずつ CPU を使うスレッドは 0 と数えられる) | T41.2 で、スレッドごとの `schedstat` の 1 番目 (走った ns) の差で数える形に替えた。読めないスレッドは tick のまま。頭の `cpu_source` で数え方が分かる。ユーザー空間 (`user_us`) は `stat` にしか無いので tick のまま。仕様 S22、測った数字は `docs/specs/HISTORY.md` の「S22 `/profile`」 |
 | keep-alive の HTTP 接続が `/connections` でバイト数を出さない | T24.5 で直した (応答を書き終えて次の要求を待つ直前に 1 回だけ `set_bytes`。要求ごとには書かない。仕様 S11)。表の書き換えが漏れていたのを T38.3 で閉じた |
 | 「束縛してすぐ手放したポート」を死んだ宛先に使う試験 (`crates/net-conn` の 4 か所と `tests/tunnel_test.rs` の 1 か所) | T38.3 で、束縛したまま `listen` しない番号 (`RefusedPort`) に替えた |
 | `crates/metrics-window/src/history.rs` の `summary::of` のコメント | T22.6 で直した |

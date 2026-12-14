@@ -49,8 +49,8 @@ class Main(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "SPECS.md"), "w", encoding="utf-8") as f:
                 f.write(spec)
-            os.mkdir(os.path.join(root, "specs"))
-            with open(os.path.join(root, "specs", "S7.md"), "w", encoding="utf-8") as f:
+            os.makedirs(os.path.join(root, "docs", "specs"))
+            with open(os.path.join(root, "docs", "specs", "S7.md"), "w", encoding="utf-8") as f:
                 f.write(specs_sn)
             env_file = os.path.join(root, "env")
             ep_file = os.path.join(root, "ep")

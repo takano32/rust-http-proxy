@@ -1,6 +1,6 @@
 #!/bin/bash
 # README・`/` の案内・`/snapshot`・画面の関数名が**コードと同じ集合**か、README が叩く道具に
-# 実行ビットがあるかを機械で見る (T14.56・T24.7)。台帳 (`docs/task-index.md` の索引と `tasks/TNN.md`) の
+# 実行ビットがあるかを機械で見る (T14.56・T24.7)。台帳 (`docs/task-index.md` の索引と `docs/tasks/TNN.md`) の
 # 1 対 1 も一緒に見る (T24.10)。
 #
 # 今日の版はエンドポイントが 10 本以上増え、環境変数も増えた。増やしたのは別々のエージェントで、
@@ -10,20 +10,20 @@
 #
 #   [エンドポイント]   … `crates/endpoints/src/endpoints/dispatch.rs` の経路表 (match の腕)
 #                        vs README の「動作確認 (curl)」の一覧 vs `/` の案内 (`endpoint_list`)
-#   [環境変数]         … コードの `"PROXY_…"` / `"SERVER_…"` vs 仕様 S7 (`specs/S7.md`) の環境変数の表の鍵の欄 (T37.4 で README から移した)
+#   [環境変数]         … コードの `"PROXY_…"` / `"SERVER_…"` vs 仕様 S7 (`docs/specs/S7.md`) の環境変数の表の鍵の欄 (T37.4 で README から移した)
 #   [スナップショットの部] … `recent::snapshot` の `parts` vs 個票のエンドポイント
 #   [画面の関数]       … `check-dashboard.js` が `pick()` で切り出す名前 vs HTML の `function` と、呼び出し
 #   [クレート]         … README の「クレート構成」の表 vs `crates/*/Cargo.toml` の `[package] name`
-#   [道具の実行ビット] … README・`docs/*.md`・仕様 (`SPECS.md`・`specs/*.md`) が `scripts/<名前>.py` と書いている道具 vs 実ファイルの実行ビット
+#   [道具の実行ビット] … README・`docs/*.md`・仕様 (`SPECS.md`・`docs/specs/*.md`) が `scripts/<名前>.py` と書いている道具 vs 実ファイルの実行ビット
 #                        (直接叩かないもの = 共通部品・割った部・unittest が読むものは除外表)
-#   [台帳]             … `TASKS.md` (未着手)・`docs/task-index.md` (索引。T37.5 で `TODO.md` から移した)・`tasks/TNN.md` の
+#   [台帳]             … `TASKS.md` (未着手)・`docs/task-index.md` (索引。T37.5 で `TODO.md` から移した)・`docs/tasks/TNN.md` の
 #                        1 対 1 (移し忘れ・リンク・番号・1 行目)、相対リンクがその置き場所から辿れること (T32.38)。
 #                        中身は `scripts/check-ledger.py` (試験は `scripts/test_check_ledger.py`)
 #   [判定表の既定]     … `collect-deployed.sh` の `CRITERIA` の既定 vs README・`docs/*.md`・仕様の「既定は phaseNN」(T28.23)
-#   [-h の既定]        … `crates/base/src/cli.rs` の `-h` の括弧の数 vs 仕様 S7 (`specs/S7.md`) の環境変数の表の既定 (T28.23)
-#   [上の・下の]       … README・`docs/*.md`・仕様 (`SPECS.md`・`specs/*.md`) の「上の「X」」「下の「X」」 vs 同じファイルの見出し・太字・段落の頭と向き (T32.28)
+#   [-h の既定]        … `crates/base/src/cli.rs` の `-h` の括弧の数 vs 仕様 S7 (`docs/specs/S7.md`) の環境変数の表の既定 (T28.23)
+#   [上の・下の]       … README・`docs/*.md`・仕様 (`SPECS.md`・`docs/specs/*.md`) の「上の「X」」「下の「X」」 vs 同じファイルの見出し・太字・段落の頭と向き (T32.28)
 #   [いまの数字の版]   … `docs/perf.md` の「いまの数字」の版 vs `docs/status.md` の「デプロイ先の現在地」の版 (T32.28)
-#   [仕様に載っているか] … [環境変数] と [エンドポイント] が集めたコードの名前 vs 仕様 (`SPECS.md`・`specs/*.md`) の
+#   [仕様に載っているか] … [環境変数] と [エンドポイント] が集めたコードの名前 vs 仕様 (`SPECS.md`・`docs/specs/*.md`) の
 #                        どこかに出てくること (T38.5。[環境変数] は S7 の表だけを見る)。
 #                        中身は `scripts/check-spec-names.py` (試験は `scripts/test_check_spec_names.py`)
 #   [位置で指す識別]   … 文書・コード・道具・CI に、このリポジトリの中を位置や記号で指す識別 (`§`・付録の記号・章の番号・
@@ -110,8 +110,8 @@ grep -rhoE '"(PROXY|SERVER)_[A-Z0-9]+[A-Z0-9_]*"' --include='*.rs' crates/ src/ 
 cut -f1 "$W/env-skip" | LC_ALL=C sort -u >"$W/env-skip-names"
 comm -23 "$W/env-all" "$W/env-skip-names" >"$W/env-code"
 
-# 表は T37.4 で README の「環境変数」から仕様 S7 (`specs/S7.md`) へ移した。表は「変数ごとの説明」の前まで
-ENVSPEC=specs/S7.md
+# 表は T37.4 で README の「環境変数」から仕様 S7 (`docs/specs/S7.md`) へ移した。表は「変数ごとの説明」の前まで
+ENVSPEC=docs/specs/S7.md
 sed -n '1,/^### 変数ごとの説明/p' "$ENVSPEC" |
   sed -n 's/^| \(`[^|]*`[^|]*\) |.*/\1/p' |
   grep -oE '`(PROXY|SERVER)_[A-Z0-9_]+`' | tr -d '`' | LC_ALL=C sort -u >"$W/env-readme"
@@ -240,8 +240,8 @@ snapshot_criteria.py	判定の部。入口は `snapshot-diff.py` (単体では�
 test_*.py	unittest が名前で読む (`python3 -m unittest discover -s scripts`)
 EOF
 # 同じ名前は説明の節と例の節の両方に出るので 1 つに畳む。
-# README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`specs/*.md`。T37.4) も同じ文書として読む
-grep -ohE 'scripts/[A-Za-z0-9_.-]+\.py' README.md docs/*.md SPECS.md specs/*.md | sed 's|^scripts/||' | LC_ALL=C sort -u >"$W/py-readme"
+# README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も同じ文書として読む
+grep -ohE 'scripts/[A-Za-z0-9_.-]+\.py' README.md docs/*.md SPECS.md docs/specs/*.md | sed 's|^scripts/||' | LC_ALL=C sort -u >"$W/py-readme"
 WANT=0
 : >"$W/py-want"
 while read -r name; do
@@ -269,9 +269,9 @@ while read -r name; do
 done <"$W/py-want"
 
 # --- [台帳] (TASKS.md の未着手・docs/task-index.md の索引・tasks/TNN.md) ---------
-# 済んだ Phase の本文を `tasks/TNN.md` へ移したので (T24.9)、**移し忘れ・リンク切れ・番号の重複**を
+# 済んだ Phase の本文を `docs/tasks/TNN.md` へ移したので (T24.9)、**移し忘れ・リンク切れ・番号の重複**を
 # 見る (T24.10)。見る中身 (名前つきの小さな検査) は `scripts/check-ledger.py` の頭に書いてある (試験は
-# `scripts/test_check_ledger.py`)。**`TODO.md`・`docs/*.md`・`tasks/*.md` は読むだけで、1 文字も変えない。**
+# `scripts/test_check_ledger.py`)。**`TODO.md`・`docs/*.md`・`docs/tasks/*.md` は読むだけで、1 文字も変えない。**
 python3 scripts/check-ledger.py || NG=1
 
 # --- [判定表の既定] (T28.23) -------------------------------------------------
@@ -285,9 +285,9 @@ if not m:
     print("  NG [判定表の既定]: scripts/collect-deployed.sh に CRITERIA の既定が見つからない")
     sys.exit(1)
 want = m.group(1)
-# README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`specs/*.md`。T37.4) も同じ文書として読む
+# README から分けた本文 (`docs/*.md`。T29.32) と仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) も同じ文書として読む
 readme = ''.join(open(f, encoding='utf-8').read()
-                 for f in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('specs/*.md')))
+                 for f in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')))
 bad = sorted(set(x for x in re.findall(r'(?:collect-deployed\.sh`? の既定は\s*|判定表の既定は \*\*`CRITERIA=)(phase\d+|T\d+)', readme)
                  if x != want))
 print("[判定表の既定] collect-deployed.sh は %s / README の「既定は」の書き方 %d か所"
@@ -298,26 +298,26 @@ sys.exit(1 if bad else 0)
 CRITPY
 
 # --- [-h の既定] (T28.23) ----------------------------------------------------
-# `crates/base/src/cli.rs` の `-h` が括弧で書く既定 (`(5, 0 = unlimited)` の 5) と、仕様 S7 (`specs/S7.md`。T37.4 で README から移した) の環境変数の表の
+# `crates/base/src/cli.rs` の `-h` が括弧で書く既定 (`(5, 0 = unlimited)` の 5) と、仕様 S7 (`docs/specs/S7.md`。T37.4 で README から移した) の環境変数の表の
 # 既定の欄がそろっているか。T23.3 で CONNECT の締め切りを 5 秒にしたのに `-h` は 10 のままだった
 python3 - <<'HELPPY' || NG=1
 import re, sys
 cli = open('crates/base/src/cli.rs', encoding='utf-8').read()
-readme = open('specs/S7.md', encoding='utf-8').read()
+readme = open('docs/specs/S7.md', encoding='utf-8').read()
 table = dict(re.findall(r'^\| `((?:PROXY|SERVER)_[A-Z0-9_]+)` \| `([^`]*)` \|', readme, re.M))
 pairs = re.findall(r'^\s+((?:PROXY|SERVER)_[A-Z0-9_]+)\s*\n?\s+[^\n(]*\((\d+)[,)]', cli, re.M)
 ng = 0
 for name, num in pairs:
     have = table.get(name)
     if have is not None and have.isdigit() and have != num:
-        print("  NG [-h の既定]: `-h` の %s の既定が %s、specs/S7.md の表は %s" % (name, num, have))
+        print("  NG [-h の既定]: `-h` の %s の既定が %s、docs/specs/S7.md の表は %s" % (name, num, have))
         ng = 1
-print("[-h の既定] 数で書いた %d 個を specs/S7.md の表と比べた" % len(pairs))
+print("[-h の既定] 数で書いた %d 個を docs/specs/S7.md の表と比べた" % len(pairs))
 sys.exit(ng)
 HELPPY
 
 # --- [上の・下の] 「上の」「下の」の指す先 (T32.28) ------------------------------------------
-# README・`docs/*.md`・仕様 (`SPECS.md`・`specs/*.md`。T37.4) の「上の「X」」「下の「X」」が、**同じファイルの**見出し・太字 (`**…X…**`)・段落の頭 (`X…`) に
+# README・`docs/*.md`・仕様 (`SPECS.md`・`docs/specs/*.md`。T37.4) の「上の「X」」「下の「X」」が、**同じファイルの**見出し・太字 (`**…X…**`)・段落の頭 (`X…`) に
 # 実在し、向きが合うか。README を `docs/` に分けたとき (T29.32) に指す先が別のファイルへ移って切れた所と、
 # 下にあるのに「上の」と書いた所があった。別のファイルを指すときは「上の」ではなくリンクで書く。
 # コードの囲みの中は見ない
@@ -325,7 +325,7 @@ python3 - <<'UPDOWNPY' || NG=1
 import glob, re, sys
 REF = re.compile(r"(上|下)の「(?:\*\*)?([^」]+?)(?:\*\*)?」")
 ng = total = 0
-for path in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('specs/*.md')):
+for path in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(glob.glob('docs/specs/*.md')):
     lines = open(path, encoding='utf-8').read().split('\n')
     fence, body = False, []
     for i, line in enumerate(lines):
@@ -358,7 +358,7 @@ for path in ['README.md', 'SPECS.md'] + sorted(glob.glob('docs/*.md')) + sorted(
                 print("  NG [上の・下の]: %s:%d の %sの「%s」は向きが逆 (%s 行目)"
                       % (path, i + 1, way, name, ",".join(str(j + 1) for j in hits[:3])))
                 ng = 1
-print("[上の・下の] README・docs/*.md・SPECS.md・specs/*.md の %d か所を見た" % total)
+print("[上の・下の] README・docs/*.md・SPECS.md・docs/specs/*.md の %d か所を見た" % total)
 sys.exit(ng)
 UPDOWNPY
 
@@ -390,7 +390,7 @@ python3 scripts/check-spec-names.py "$W/env-code" "$W/ep-code" || NG=1
 # --- [位置で指す識別] (T37.9) -------------------------------------------------------
 # 利用者の指示 (2026-11-13)「タスクと仕様、それからドキュメントのみで表現しよう」で消した識別が戻っていないか。
 # 指すのはタスク (`T37.9`)・仕様 (`S7`)・文書の名前 (中の場所は見出しの名前) だけ (`AGENTS.md` の「指し方」)。
-# 済んだタスクの記録 (`tasks/TNN.md`)・外の規格の節 (`RFC 9110 §7.6.3`)・凍結した判定表の文面・`TODO.md` の
+# 済んだタスクの記録 (`docs/tasks/TNN.md`)・外の規格の節 (`RFC 9110 §7.6.3`)・凍結した判定表の文面・`TODO.md` の
 # 古い章の対応表などは、`scripts/check-position-refs.py` の除外表に理由つきで持つ
 python3 scripts/check-position-refs.py || NG=1
 
@@ -404,5 +404,5 @@ if [ "$NG" = 0 ]; then
   echo "14 を突き合わせて 差分 0 件。"
   exit 0
 fi
-echo "差分あり。README / \`/\` の案内 / \`/snapshot\` / 環境変数の表 / 台帳 (\`docs/task-index.md\` と \`tasks/\`) / 判定表の既定 / \`-h\` の既定 / 上の・下の / いまの数字 / 仕様に載っているか / 位置で指す識別 / 言葉の決まり を直すか、理由を除外表に書くこと。"
+echo "差分あり。README / \`/\` の案内 / \`/snapshot\` / 環境変数の表 / 台帳 (\`docs/task-index.md\` と \`docs/tasks/\`) / 判定表の既定 / \`-h\` の既定 / 上の・下の / いまの数字 / 仕様に載っているか / 位置で指す識別 / 言葉の決まり を直すか、理由を除外表に書くこと。"
 exit 1

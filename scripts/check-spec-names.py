@@ -3,7 +3,7 @@
 
 `scripts/check-docs.sh` の [仕様に載っているか] として毎回回す。[環境変数] の検査が集めたコードの
 `"PROXY_…"` / `"SERVER_…"` の名前と、[エンドポイント] の検査が集めた経路表 (`dispatch.rs` の match の腕。
-別名は代表の綴りに寄せたもの) を受け取り、どの名前も仕様 (`SPECS.md` と `specs/*.md`) のどこかに
+別名は代表の綴りに寄せたもの) を受け取り、どの名前も仕様 (`SPECS.md` と `docs/specs/*.md`) のどこかに
 出てくるかを突き合わせる。[環境変数] は仕様 S7 の表の鍵だけを見るので、こちらは**ほかの仕様の本文も含めて**
 どこかで振る舞いが決めてあるかを見る。
 
@@ -36,8 +36,8 @@ SKIP = []
 
 
 def spec_text(root):
-    """仕様の全文 (`SPECS.md` と `specs/*.md`)。"""
-    paths = [os.path.join(root, "SPECS.md")] + sorted(glob.glob(os.path.join(root, "specs", "*.md")))
+    """仕様の全文 (`SPECS.md` と `docs/specs/*.md`)。"""
+    paths = [os.path.join(root, "SPECS.md")] + (sorted(glob.glob(os.path.join(root, "docs", "specs", "*.md"))) or sorted(glob.glob(os.path.join(root, "specs", "*.md"))))
     parts = []
     for p in paths:
         if os.path.exists(p):
@@ -83,7 +83,7 @@ def main(argv):
     root = argv[3] if len(argv) > 3 else ROOT
     envs, endpoints = read_list(argv[1]), read_list(argv[2])
     total, missing, unused = check(envs, endpoints, spec_text(root))
-    print("[仕様に載っているか] 環境変数 %d 件・エンドポイント %d 件を SPECS.md・specs/*.md で探した (除外 %d)"
+    print("[仕様に載っているか] 環境変数 %d 件・エンドポイント %d 件を SPECS.md・docs/specs/*.md で探した (除外 %d)"
           % (len(envs), len(endpoints), len(SKIP)))
     for name, why in SKIP:
         print("    除外: %s — %s" % (name, why))

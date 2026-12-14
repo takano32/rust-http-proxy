@@ -8,7 +8,7 @@ T39.10 で、道具 (`scripts/` の `*.py`・`*.sh`・`*.js`・`mx`)・CI (`.git
 
 見るのはその範囲だけ。文書 (`docs/`)・本体 (Rust と `crates/web/src/*.html`) は T39.10 では置き換えていない
 (`AGENTS.md` の「当てはめ方」: 既にある文をまとめて置き換えるのは、利用者が頼んだときだけ)。
-済んだタスクの記録 (`tasks/TNN.md`) は 1 文字も変えない決まりなので、もとから見ない。
+済んだタスクの記録 (`docs/tasks/TNN.md`) は 1 文字も変えない決まりなので、もとから見ない。
 
 **意図的に残すものは下の除外表 (`SKIP`) に理由つきで持つ** (黙って無視しない)。除外は 3 つの粒で書く:
 ファイルごと、Python の文字列 (`"文字列"`。docstring とコメントは見る。凍結した判定表の行と出力の文面)、
@@ -34,7 +34,7 @@ GLOBS = ["scripts/*.py", "scripts/*/*.py", "scripts/*.sh", "scripts/*.js", "scri
          # T39.12 で本体・試験・仕様・docs にも広げた
          "crates/*/src/*.rs", "crates/*/src/*/*.rs", "crates/*/src/*/*/*.rs", "crates/*/src/*/*/*/*.rs",
          "crates/*/src/*.html", "crates/*/build.rs", "src/*.rs", "src/*/*.rs", "tests/*.rs", "tests/*/*.rs",
-         "SPECS.md", "specs/*.md", "docs/*.md", "TODO.md", "TASKS.md", "AGENTS.md"]
+         "SPECS.md", "docs/specs/*.md", "docs/*.md", "TODO.md", "TASKS.md", "AGENTS.md"]
 
 # (使わない, 使う)
 WORDS = [("雪像", "スナップショット")]
@@ -50,6 +50,7 @@ SKIP = [
      "コメントだけ。このセッションの push の鍵は workflow のファイルを書き換えられない (GitHub が `workflow` の権限の無い鍵を断る。T39.10)。"
      "GitHub のツール (API) での書き込みも同じ権限が無くて断られた (T40.3)。"
      "利用者が手元から置き換えたら、この行を外す"),
+    ("docs/tasks/T*.md", None, "済んだタスクの記録。1 文字も変えない決まり (`AGENTS.md` の「言葉の決まり」)"),
     ("docs/measurements.md", None,
      "「デプロイ先の現在地の古い版」以下は、`TODO.md` の現在地から 1 文字も変えずに移した昔の記録 (T39.12 で残した 44 行はどれもこの節)"),
     ("AGENTS.md", "| 雪像 | スナップショット |", "言葉の決まりの表そのもの (使わない言葉を書いている)"),
