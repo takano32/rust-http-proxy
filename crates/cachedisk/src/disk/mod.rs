@@ -85,7 +85,7 @@ pub struct DiskTier {
     /// 直近のバラスト伸長が (ENOSPC / EDQUOT で) 失敗した
     fill_failed: AtomicBool,
     /// 書き込み中の一時ファイルのために確保している容量 (確定・中止で戻す)。
-    /// 増減は [`DiskWriter`] が [`Self::reserve_in_flight`] / [`Self::release_in_flight`] で行う
+    /// 増減は [`DiskWriter`] が [`Self::try_reserve_room`] / [`Self::release_in_flight`] で行う
     in_flight: AtomicU64,
     /// 索引に保持するエントリ数の上限 (メモリを食い潰さないため)
     max_entries: usize,

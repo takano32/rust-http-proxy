@@ -81,7 +81,7 @@ pub(super) struct Ipv6Policy {
     pub(super) canary_ok: AtomicBool,
     /// `v4_first` の間に**利用者の経路で** IPv6 を探った回数 (T18.1)。
     ///
-    /// 数えるのは [`Ipv6Policy::first_for_new_host`] が `v4_first` のときに `true` を返した回
+    /// 数えるのは [`Ipv6Policy::try_request_probe`] が `v4_first` のときに `true` を返した回
     /// (= 600 秒に 1 回の探りを予約から取り出した回) だけ。`attempts` とは別物で、
     /// あちらは「IPv6 の候補を起動した回数」なので、IPv4 を先頭に置いた接続が `stagger()` を
     /// 過ぎて IPv6 の候補を追い掛けで起動した回 (探りではない) でも増える。

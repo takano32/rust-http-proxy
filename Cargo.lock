@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-cachedisk"
-version = "0.44.11"
+version = "0.44.12"
 dependencies = [
  "proxy-base",
  "proxy-cachecfg",
@@ -201,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-metrics-types"
-version = "0.44.11"
+version = "0.44.12"
 dependencies = [
  "proxy-base",
  "proxy-net",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-net-conn"
-version = "0.44.11"
+version = "0.44.12"
 dependencies = [
  "proxy-base",
  "proxy-net-dns",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-server"
-version = "0.44.11"
+version = "0.44.12"
 dependencies = [
  "proxy-base",
  "proxy-blocklist",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "rust-http-proxy"
-version = "0.44.11"
+version = "0.44.12"
 dependencies = [
  "proxy-endpoints",
  "proxy-run",

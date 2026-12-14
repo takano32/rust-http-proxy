@@ -1,5 +1,5 @@
 //! カーネルの標本の**窓そのもの** (I/O は無い): 前の生の値との差 ([`diff`])、5 秒の環と
-//! 1 分への畳み ([`State`] / [`push`] / [`Sample::downsample`])、直近 5 分の値 ([`Health::of`])。
+//! 1 分への畳み ([`State`] / [`push`] / [`Sample::downsample_iter`])、直近 5 分の値 ([`Health::of`])。
 //! 源を読むのは `read`、JSON にするのは `json`。
 
 use std::collections::VecDeque;
