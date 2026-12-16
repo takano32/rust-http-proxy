@@ -3,9 +3,9 @@
 use std::io;
 use std::net::{TcpListener, TcpStream};
 
+use crate::{config, log_error};
 #[cfg(target_os = "linux")]
-use crate::sys;
-use crate::{config, log_debug, log_error};
+use crate::{log_debug, sys};
 use config::Config;
 
 /// 待ち受けソケットに「accept した接続へ引き継がせるオプション」を当てる。
