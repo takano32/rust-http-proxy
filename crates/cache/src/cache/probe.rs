@@ -45,8 +45,10 @@ const DISK_FLOOR: u64 = 256 * MIB;
 const BACKOFF_PERCENT: u8 = 5;
 /// 段階化した先行確保が「実使用量の何倍まで」抱えてよいか (T12.5)。
 const STAGED_MULTIPLIER: u64 = 2;
-/// メモリ層が空でメモリ圧迫も無いときのプローブ間隔 (T44.7)。
+/// メモリ層が低使用率でメモリ圧迫も無いときのプローブ間隔 (T44.7・T45.0)。
 const IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
+/// 圧迫が無いときに [`IDLE_PROBE_INTERVAL`] へ緩めるメモリキャッシュ使用率の上限 (%。T45.0)。
+const IDLE_MEM_UTIL_PERCENT: u64 = 10;
 
 pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
     let interval = cache.config().probe_interval;
@@ -68,19 +70,23 @@ pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
         .ok()
 }
 
-/// 次のプローブまでの待ち時間を決める (T44.7)。
+/// 次のプローブまでの待ち時間を決める (T44.7・T45.0)。
 ///
-/// メモリ層が空 (`mem_used == 0` かつバラストも 0) で、メモリ圧迫もディスクの割当探索も
-/// 無いときは [`IDLE_PROBE_INTERVAL`] (30 秒、設定がそれより長ければ設定値) まで緩め、
-/// メモリを使い始めるか圧迫を検知したら `base` (既定 5 秒) へ即座に戻す。
+/// メモリ層が低使用率 (`mem_used == 0` または予算の [`IDLE_MEM_UTIL_PERCENT`]% 以下、かつバラスト 0)
+/// で、メモリ圧迫もディスクの割当探索も無いときは [`IDLE_PROBE_INTERVAL`] (30 秒、設定がそれより
+/// 長ければ設定値) まで緩め、使用率が閾値を超えるか圧迫を検知したら `base` (既定 5 秒) へ即座に戻す。
 fn next_probe_interval(
     base: Duration,
     mem_used: u64,
+    mem_limit: u64,
     mem_ballast: u64,
     under_pressure: bool,
     disk_probing: bool,
 ) -> Duration {
-    if mem_used == 0 && mem_ballast == 0 && !under_pressure && !disk_probing {
+    let low_usage = mem_used == 0
+        || (mem_limit > 0
+            && mem_used.saturating_mul(100) <= mem_limit.saturating_mul(IDLE_MEM_UTIL_PERCENT));
+    if low_usage && mem_ballast == 0 && !under_pressure && !disk_probing {
         base.max(IDLE_PROBE_INTERVAL)
     } else {
         base
@@ -289,6 +295,7 @@ impl Cache {
         next_probe_interval(
             self.cfg.probe_interval,
             self.mem.usage().0,
+            self.mem.capacity(),
             self.mem.ballast_bytes(),
             pressure || enospc,
             self.disk_probing(),
@@ -853,25 +860,40 @@ mod tests {
         assert_eq!(b.keep_free, alone.keep_free);
     }
 
-    /// メモリ層が空で圧迫も無いときは 30 秒へ緩め、使用開始や圧迫で即座に 5 秒へ戻す (T44.7)。
+    /// メモリ層が低使用率 (予算の 10% 以下) で圧迫も無いときは 30 秒へ緩め、超過や圧迫で 5 秒へ戻す (T44.7・T45.0)。
     #[test]
     fn adaptive_probe_interval_backs_off_when_idle_and_snaps_back() {
         let base = Duration::from_secs(5);
+        let cap = 100 * MIB;
         // 空・バラスト 0・圧迫なし・探索なし → 30 秒へ緩める
         assert_eq!(
-            next_probe_interval(base, 0, 0, false, false),
+            next_probe_interval(base, 0, cap, 0, false, false),
             IDLE_PROBE_INTERVAL
         );
-        // メモリを使い始めたら即座に 5 秒へ戻す
-        assert_eq!(next_probe_interval(base, 1024, 0, false, false), base);
+        // 予算の 10% 以下 (例: 540 KiB / 100 MiB やちょうど 10%) は 30 秒のまま
+        assert_eq!(
+            next_probe_interval(base, 540 * 1024, cap, 0, false, false),
+            IDLE_PROBE_INTERVAL
+        );
+        assert_eq!(
+            next_probe_interval(base, 10 * MIB, cap, 0, false, false),
+            IDLE_PROBE_INTERVAL
+        );
+        // 10% を 1 バイトでも超えたら即座に 5 秒へ戻す
+        assert_eq!(
+            next_probe_interval(base, 10 * MIB + 1, cap, 0, false, false),
+            base
+        );
+        // 予算 0 で使用中なら 5 秒へ戻す
+        assert_eq!(next_probe_interval(base, 1024, 0, 0, false, false), base);
         // バラストを抱えている間も 5 秒のまま
-        assert_eq!(next_probe_interval(base, 0, MIB, false, false), base);
+        assert_eq!(next_probe_interval(base, 0, cap, MIB, false, false), base);
         // 圧迫があれば空でも 5 秒へ戻す
-        assert_eq!(next_probe_interval(base, 0, 0, true, false), base);
+        assert_eq!(next_probe_interval(base, 0, cap, 0, true, false), base);
         // 割当の探索中も 5 秒のまま
-        assert_eq!(next_probe_interval(base, 0, 0, false, true), base);
+        assert_eq!(next_probe_interval(base, 0, cap, 0, false, true), base);
         // 設定値が 30 秒より長ければ縮めない
         let slow = Duration::from_secs(60);
-        assert_eq!(next_probe_interval(slow, 0, 0, false, false), slow);
+        assert_eq!(next_probe_interval(slow, 0, cap, 0, false, false), slow);
     }
 }
