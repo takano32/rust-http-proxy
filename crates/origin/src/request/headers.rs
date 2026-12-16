@@ -178,7 +178,15 @@ impl RequestHeaders {
             if !self.cache_control.is_empty() {
                 self.cache_control.push(',');
             }
-            self.cache_control.push_str(&v_trim.to_ascii_lowercase());
+            // T45.38: 一時 String を確保せず、ASCII 大文字が無いときはそのまま追記する
+            if v_trim.bytes().any(|b| b.is_ascii_uppercase()) {
+                self.cache_control.reserve(v_trim.len());
+                for ch in v_trim.chars() {
+                    self.cache_control.push(ch.to_ascii_lowercase());
+                }
+            } else {
+                self.cache_control.push_str(v_trim);
+            }
         } else if is("if-none-match") {
             self.if_none_match = Some(v_trim.to_string());
         } else if is("if-modified-since") {

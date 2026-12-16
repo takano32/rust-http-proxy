@@ -288,7 +288,43 @@ fn forward(
                     "Max-Forwards: 0 on {}, answering here",
                     method
                 );
-                let _ = write_max_forwards_zero(client, trace, request_line, raw_headers);
+                // 書き込み失敗を握りつぶさず伝播し、成功時は統計とアクセスログを計上する (T45.25)
+                let bytes = write_max_forwards_zero(client, trace, request_line, raw_headers)?;
+                metrics.add_bytes(bytes);
+                let located = parse_origin(target, req.host.as_deref())
+                    .ok()
+                    .map(|o| o.locate());
+                let (url, pool_key) = match located.as_ref() {
+                    Some(l) => (l.url(), l.pool_key()),
+                    None => (target, req.host.as_deref().unwrap_or("-")),
+                };
+                let ctx = Ctx {
+                    client_ip: client_ip.unwrap_or("-"),
+                    method,
+                    url,
+                    version,
+                    started,
+                    conn_id,
+                    metrics,
+                    req,
+                    keep_client: false,
+                    head_only: false,
+                    mapped: false,
+                    pool_key,
+                    detail: Detail {
+                        stages: StageMs {
+                            client_read: shared.read_started.map_or(0, |t| {
+                                crate::profile::ms_u32(started.saturating_duration_since(t))
+                            }),
+                            ..shared.stages
+                        },
+                        ..Detail::default()
+                    },
+                    up_bytes: 0,
+                    tally: shared.tally,
+                    traced: shared.traced,
+                };
+                ctx.log(200, bytes, "BYPASS");
                 return done(false);
             }
             Some((i, Some(n))) => {

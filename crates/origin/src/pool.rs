@@ -10,7 +10,7 @@ use std::net::TcpStream;
 
 use crate::origin::OriginStream;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 struct Idle {
@@ -27,6 +27,62 @@ struct Idle {
 /// ホスト別統計に足す (このクレートは統計を知らないままでいられる)。
 pub type OnDiscard = Box<dyn Fn(&str, &TcpStream) + Send + Sync>;
 
+/// 接続プールの再利用・破棄の理由別内訳 (T45.14)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    /// 再利用に成功した回数 (`get` ヒット)
+    pub hits: u64,
+    /// 使えるアイドル接続が無く新規接続が必要だった回数 (`get` ミス)
+    pub misses: u64,
+    /// アイドル期限切れで破棄した本数 (`get` / `put` / `sweep`)
+    pub discard_expired: u64,
+    /// オリジン側が先に閉じていた (EOF) ため破棄した本数 (`get`)
+    pub discard_peer_closed: u64,
+    /// 読み残しバイトがあったため破棄した本数 (`get` / `put`)
+    pub discard_stray_bytes: u64,
+    /// 生存確認やタイムアウト設定の I/O エラーで破棄した本数 (`get`)
+    pub discard_io_error: u64,
+    /// 上限超過で押し出した / 格納を見送った本数 (`put`)
+    pub discard_evicted: u64,
+}
+
+impl PoolStats {
+    /// プールヒット率 (`hits / (hits + misses)`)。試行が 0 回なら `0.0`。
+    pub fn hit_ratio(&self) -> f64 {
+        let total = self.hits.saturating_add(self.misses);
+        if total == 0 {
+            0.0
+        } else {
+            self.hits as f64 / total as f64
+        }
+    }
+}
+
+#[derive(Default)]
+struct AtomicStats {
+    hits: AtomicU64,
+    misses: AtomicU64,
+    discard_expired: AtomicU64,
+    discard_peer_closed: AtomicU64,
+    discard_stray_bytes: AtomicU64,
+    discard_io_error: AtomicU64,
+    discard_evicted: AtomicU64,
+}
+
+impl AtomicStats {
+    fn snapshot(&self) -> PoolStats {
+        PoolStats {
+            hits: self.hits.load(Ordering::Relaxed),
+            misses: self.misses.load(Ordering::Relaxed),
+            discard_expired: self.discard_expired.load(Ordering::Relaxed),
+            discard_peer_closed: self.discard_peer_closed.load(Ordering::Relaxed),
+            discard_stray_bytes: self.discard_stray_bytes.load(Ordering::Relaxed),
+            discard_io_error: self.discard_io_error.load(Ordering::Relaxed),
+            discard_evicted: self.discard_evicted.load(Ordering::Relaxed),
+        }
+    }
+}
+
 pub struct Pool {
     idle: Mutex<HashMap<String, VecDeque<Idle>>>,
     max_per_host: usize,
@@ -38,6 +94,8 @@ pub struct Pool {
     idle_timeout: Duration,
     /// 捨てる接続の行き先 (T14.5)。挿すのは起動時の 1 回だけで、`None` なら何もしない
     discard: Option<OnDiscard>,
+    /// 再利用・破棄の理由別カウンタ (T45.14)
+    stats: AtomicStats,
 }
 
 impl Pool {
@@ -57,6 +115,7 @@ impl Pool {
             total: AtomicUsize::new(0),
             idle_timeout,
             discard: None,
+            stats: AtomicStats::default(),
         }
     }
 
@@ -92,14 +151,35 @@ impl Pool {
             return None;
         }
         loop {
+            let mut expired_batch: Vec<Idle> = Vec::new();
             let candidate = {
                 let mut idle = self.idle.locked();
                 let rows = idle.len();
-                let queue = idle.get_mut(host)?;
-                let c = queue.pop_back();
-                if c.is_some() {
-                    self.total.fetch_sub(1, Ordering::Relaxed);
-                }
+                let Some(queue) = idle.get_mut(host) else {
+                    drop(idle);
+                    self.stats.misses.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                };
+                // LIFO で末尾が最新なので、末尾が期限切れならそのホストのキュー全体が期限切れ (T45.14)
+                let now = Instant::now();
+                let c = match queue.back() {
+                    None => None,
+                    Some(back) if now.duration_since(back.since) >= self.idle_timeout => {
+                        expired_batch.extend(queue.drain(..));
+                        self.total.fetch_sub(expired_batch.len(), Ordering::Relaxed);
+                        self.stats
+                            .discard_expired
+                            .fetch_add(expired_batch.len() as u64, Ordering::Relaxed);
+                        None
+                    }
+                    Some(_) => {
+                        let c = queue.pop_back();
+                        if c.is_some() {
+                            self.total.fetch_sub(1, Ordering::Relaxed);
+                        }
+                        c
+                    }
+                };
                 // **行が空になってもエントリは残す** (T9.5 のやり残し)。消すと次の `put` が
                 // 鍵の `String` を作り直すことになる (実測で要求あたり 0.2 回の確保)。
                 // 空になったエントリは `sweep()` が掃除する。
@@ -111,17 +191,52 @@ impl Pool {
                 if empty && rows > self.max_total {
                     idle.remove(host);
                 }
-                c?
+                c
             };
-            if candidate.since.elapsed() < self.idle_timeout
-                && is_alive(candidate.stream.get_ref().tcp())
-            {
-                if candidate.timeout != want {
-                    candidate.stream.get_ref().set_timeouts(want).ok()?;
+            if !expired_batch.is_empty() {
+                for item in &expired_batch {
+                    self.note_discard(host, item);
                 }
-                return Some(candidate.stream);
+                drop(expired_batch);
+                self.stats.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
             }
-            // 捨てる 1 本 (期限切れか、相手が閉じていた)。閉じる前に
+            let Some(candidate) = candidate else {
+                self.stats.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
+            };
+            if candidate.since.elapsed() >= self.idle_timeout {
+                self.stats.discard_expired.fetch_add(1, Ordering::Relaxed);
+                self.note_discard(host, &candidate);
+                continue;
+            }
+            match check_alive(candidate.stream.get_ref().tcp()) {
+                Liveness::Alive => {
+                    if candidate.timeout != want
+                        && candidate.stream.get_ref().set_timeouts(want).is_err()
+                    {
+                        self.stats.discard_io_error.fetch_add(1, Ordering::Relaxed);
+                        self.note_discard(host, &candidate);
+                        continue;
+                    }
+                    self.stats.hits.fetch_add(1, Ordering::Relaxed);
+                    return Some(candidate.stream);
+                }
+                Liveness::PeerClosed => {
+                    self.stats
+                        .discard_peer_closed
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Liveness::StrayBytes => {
+                    self.stats
+                        .discard_stray_bytes
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Liveness::Error => {
+                    self.stats.discard_io_error.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            // 捨てる 1 本 (相手が閉じていた・読み残し・I/O エラー)。閉じる前に
             // カーネルの RTT を見せる (使い回せた接続はここを通らない。T14.5)
             self.note_discard(host, &candidate);
         }
@@ -130,52 +245,102 @@ impl Pool {
     /// 応答を読み切った接続を戻す。読み残しがあるものは捨てる。
     /// `timeout` は今このソケットに設定してある値。
     pub fn put(&self, host: &str, stream: BufReader<OriginStream>, timeout: Duration) {
-        if !self.enabled() || !stream.buffer().is_empty() {
+        if !self.enabled() {
             return;
         }
-        // 全体の上限に達していたら、この接続はプールに入れずに閉じる (ロック前の速い弾き)
-        if self.total.load(Ordering::Relaxed) >= self.max_total {
+        if !stream.buffer().is_empty() {
+            self.stats
+                .discard_stray_bytes
+                .fetch_add(1, Ordering::Relaxed);
             return;
         }
-        let now = Instant::now();
         let mut evicted = Vec::new();
+        let mut expired = Vec::new();
+        let mut rejected_stream = None;
         {
             let mut idle = self.idle.locked();
-            // ロック前に確認した直後に他スレッドが上限まで埋めた場合もここで弾く
-            let current = self.total.load(Ordering::Relaxed);
+            // `since` がキュー内で常に単調非減少になるよう、ロック取得後に時刻を採る (T45.36)
+            let now = Instant::now();
+            let mut current = self.total.load(Ordering::Relaxed);
+            // 全体上限に達しているとき、`sweep()` 未実行で期限切れが枠を塞いでいれば先頭から回収する (T45.14)
             if current >= self.max_total {
-                drop(idle);
-                drop(stream);
-                return;
-            }
-            // ロックを持つ時間を短くする: 既にある行はキーを作り直さず、期限切れの掃除は
-            // sweep() に任せて上限だけ見る (このロックは全接続スレッドが 1 要求に 2 回取る)
-            let queue = match idle.get_mut(host) {
-                Some(q) => q,
-                None => idle.entry(host.to_string()).or_default(),
-            };
-            while queue.len() >= self.max_per_host {
-                if let Some(old) = queue.pop_front() {
-                    evicted.push(old);
+                idle.retain(|h, q| {
+                    while let Some(front) = q.front() {
+                        if now.duration_since(front.since) >= self.idle_timeout {
+                            if let Some(item) = q.pop_front() {
+                                expired.push((h.clone(), item));
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    !q.is_empty()
+                });
+                if !expired.is_empty() {
+                    current -= expired.len();
+                    self.total.store(current, Ordering::Relaxed);
+                    self.stats
+                        .discard_expired
+                        .fetch_add(expired.len() as u64, Ordering::Relaxed);
                 }
             }
-            queue.push_back(Idle {
-                stream,
-                since: now,
-                timeout,
-            });
-            // ロックの中で total を更新する (`get` / `sweep` と競合してアンダーフローさせない。T44.1)
-            self.total
-                .store(current - evicted.len() + 1, Ordering::Relaxed);
+            if current >= self.max_total {
+                self.stats.discard_evicted.fetch_add(1, Ordering::Relaxed);
+                rejected_stream = Some(stream);
+            } else {
+                // ロックを持つ時間を短くする: 既にある行はキーを作り直さず、上限だけ見る
+                let queue = match idle.get_mut(host) {
+                    Some(q) => q,
+                    None => idle.entry(host.to_string()).or_default(),
+                };
+                let mut host_expired = 0u64;
+                let mut host_evicted = 0u64;
+                while queue.len() >= self.max_per_host {
+                    if let Some(old) = queue.pop_front() {
+                        if now.duration_since(old.since) >= self.idle_timeout {
+                            host_expired += 1;
+                        } else {
+                            host_evicted += 1;
+                        }
+                        evicted.push(old);
+                    }
+                }
+                if host_expired > 0 {
+                    self.stats
+                        .discard_expired
+                        .fetch_add(host_expired, Ordering::Relaxed);
+                }
+                if host_evicted > 0 {
+                    self.stats
+                        .discard_evicted
+                        .fetch_add(host_evicted, Ordering::Relaxed);
+                }
+                queue.push_back(Idle {
+                    stream,
+                    since: now,
+                    timeout,
+                });
+                // ロックの中で total を更新する (`get` / `sweep` と競合してアンダーフローさせない。T44.1)
+                self.total
+                    .store(current - evicted.len() + 1, Ordering::Relaxed);
+            }
         }
-        // 押し出した接続の RTT 回収と close(2) はロックの外で行う (T44.1)
+        // 押し出した接続・期限切れの RTT 回収と close(2) はロックの外で行う (T44.1)
+        for (h, item) in &expired {
+            self.note_discard(h, item);
+        }
+        drop(expired);
         for old in &evicted {
             self.note_discard(host, old);
         }
         drop(evicted);
+        drop(rejected_stream);
     }
 
     /// 期限切れを捨てる (`env-reload` スレッドが 30 秒ごとに呼ぶ)。戻り値は捨てた本数。
+    ///
+    /// キューは `put` が末尾に積むため先頭 (`front`) から `since` の古い順に並んでいる。
+    /// 先頭から `pop_front` で期限切れだけを切り出し、期限内に到達した時点で即座に抜ける (T45.36)。
     ///
     /// **空になった行 (エントリ) もここで消す。** `get` は行を空にしてもエントリを残すので
     /// (鍵の `String` を作り直さないため)、掃除しないとホストが増え続けたときに溜まる。
@@ -185,14 +350,13 @@ impl Pool {
         {
             let mut idle = self.idle.locked();
             idle.retain(|host, q| {
-                let mut i = 0;
-                while i < q.len() {
-                    if now.duration_since(q[i].since) >= self.idle_timeout {
-                        if let Some(item) = q.remove(i) {
+                while let Some(front) = q.front() {
+                    if now.duration_since(front.since) >= self.idle_timeout {
+                        if let Some(item) = q.pop_front() {
                             expired.push((host.clone(), item));
                         }
                     } else {
-                        i += 1;
+                        break;
                     }
                 }
                 !q.is_empty()
@@ -200,6 +364,9 @@ impl Pool {
             // ロックの中で total を更新する (`put` / `get` と競合してアンダーフローさせない。T44.1)
             if !expired.is_empty() {
                 self.total.fetch_sub(expired.len(), Ordering::Relaxed);
+                self.stats
+                    .discard_expired
+                    .fetch_add(expired.len() as u64, Ordering::Relaxed);
             }
         }
         // 期限切れの RTT 回収と close(2) はロックの外で行う (T44.1)
@@ -215,6 +382,16 @@ impl Pool {
         self.total.load(Ordering::Relaxed)
     }
 
+    /// アイドル保持時間の上限を返す。
+    pub fn idle_timeout(&self) -> Duration {
+        self.idle_timeout
+    }
+
+    /// 再利用ヒット・ミス・破棄理由の累計スナップショットを返す (T45.14)。
+    pub fn stats(&self) -> PoolStats {
+        self.stats.snapshot()
+    }
+
     /// ホスト別の行の数 (空の行を含む)。掃除が効いているかを見るためのテスト用。
     #[cfg(test)]
     fn host_rows(&self) -> usize {
@@ -228,378 +405,48 @@ impl Pool {
     }
 }
 
+/// 生存確認の結果 (T45.14: 相手 EOF と読み残しを分けて数える)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Liveness {
+    Alive,
+    PeerClosed,
+    StrayBytes,
+    Error,
+}
+
 /// 相手が閉じていないか、読み残しが無いかを確かめる。
 ///
 /// Linux では `recv(MSG_PEEK | MSG_DONTWAIT)` の 1 回で済ませる
 /// (`set_nonblocking` → `peek` → `set_nonblocking` は 3 システムコールだった)。
 #[cfg(target_os = "linux")]
-fn is_alive(stream: &TcpStream) -> bool {
+fn check_alive(stream: &TcpStream) -> Liveness {
     use std::os::fd::AsRawFd;
     let mut byte = [0u8; 1];
     match crate::sys::peek(stream.as_raw_fd(), &mut byte) {
-        // 読めるものがある = 前の応答の読み残し、0 = 相手が閉じた。どちらも使えない
-        Ok(_) => false,
-        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+        Ok(0) => Liveness::PeerClosed,
+        Ok(_) => Liveness::StrayBytes,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Liveness::Alive,
+        Err(_) => Liveness::Error,
     }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn is_alive(stream: &TcpStream) -> bool {
+fn check_alive(stream: &TcpStream) -> Liveness {
     if stream.set_nonblocking(true).is_err() {
-        return false;
+        return Liveness::Error;
     }
     let mut byte = [0u8; 1];
-    let alive = match stream.peek(&mut byte) {
-        Ok(_) => false,
-        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    let state = match stream.peek(&mut byte) {
+        Ok(0) => Liveness::PeerClosed,
+        Ok(_) => Liveness::StrayBytes,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Liveness::Alive,
+        Err(_) => Liveness::Error,
     };
-    alive && stream.set_nonblocking(false).is_ok()
+    if stream.set_nonblocking(false).is_err() {
+        return Liveness::Error;
+    }
+    state
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-    use std::net::TcpListener;
-    use std::sync::{Arc, OnceLock, Weak};
-
-    fn pair() -> (TcpStream, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (server, _) = listener.accept().unwrap();
-        (client, server)
-    }
-
-    #[test]
-    fn reuses_live_connections_and_drops_dead_ones() {
-        let pool = Pool::new(2, Duration::from_secs(5));
-        let (c1, s1) = pair();
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c1)),
-            Duration::from_secs(5),
-        );
-        assert_eq!(pool.idle_count(), 1);
-        assert!(pool.get("h", Duration::from_secs(5)).is_some());
-        assert!(pool.get("h", Duration::from_secs(5)).is_none());
-        drop(s1);
-
-        let (c2, s2) = pair();
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c2)),
-            Duration::from_secs(5),
-        );
-        drop(s2); // 相手が閉じた
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(
-            pool.get("h", Duration::from_secs(5)).is_none(),
-            "dead connection is discarded"
-        );
-    }
-
-    #[test]
-    fn stray_bytes_make_a_connection_unusable() {
-        let pool = Pool::new(2, Duration::from_secs(5));
-        let (c, mut s) = pair();
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c)),
-            Duration::from_secs(5),
-        );
-        s.write_all(b"junk").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(pool.get("h", Duration::from_secs(5)).is_none());
-    }
-
-    #[test]
-    fn counts_stay_accurate_and_the_global_cap_holds() {
-        // 全体上限 3、ホストあたり 2
-        let pool = Pool::with_total(2, 3, Duration::from_secs(5));
-        let mut keep = Vec::new();
-        for host in ["a", "b"] {
-            for _ in 0..2 {
-                let (c, s) = pair();
-                keep.push(s);
-                pool.put(
-                    host,
-                    BufReader::new(OriginStream::Plain(c)),
-                    Duration::from_secs(5),
-                );
-            }
-        }
-        // a に 2 本、b は 1 本目まで入って上限 3 に達し、2 本目は入らない
-        assert_eq!(pool.idle_count(), 3, "全体上限で頭打ちになる");
-
-        // 取り出すと減る
-        assert!(pool.get("a", Duration::from_secs(5)).is_some());
-        assert_eq!(pool.idle_count(), 2);
-        assert!(pool.get("a", Duration::from_secs(5)).is_some());
-        assert_eq!(pool.idle_count(), 1);
-        assert!(pool.get("a", Duration::from_secs(5)).is_none());
-        assert_eq!(pool.idle_count(), 1, "空振りでは減らない");
-
-        // ホストあたりの上限で押し出されたぶんも数え違えない
-        let pool = Pool::with_total(1, 10, Duration::from_secs(5));
-        let mut keep = Vec::new();
-        for _ in 0..3 {
-            let (c, s) = pair();
-            keep.push(s);
-            pool.put(
-                "h",
-                BufReader::new(OriginStream::Plain(c)),
-                Duration::from_secs(5),
-            );
-        }
-        assert_eq!(pool.idle_count(), 1, "ホストあたり 1 本");
-
-        // 期限切れの掃除でも数え違えない
-        let pool = Pool::with_total(4, 10, Duration::from_millis(30));
-        let mut keep = Vec::new();
-        for _ in 0..3 {
-            let (c, s) = pair();
-            keep.push(s);
-            pool.put(
-                "h",
-                BufReader::new(OriginStream::Plain(c)),
-                Duration::from_secs(5),
-            );
-        }
-        assert_eq!(pool.idle_count(), 3);
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(pool.sweep(), 3, "3 本とも期限切れ");
-        assert_eq!(pool.idle_count(), 0);
-        assert_eq!(pool.sweep(), 0, "空なら何も捨てない");
-    }
-
-    /// 行を空にしてもエントリは残り、`sweep()` が掃除すること (T10.7 / T9.5 のやり残し)。
-    ///
-    /// 残すのは、消すと次の `put` が鍵の `String` を作り直すため
-    /// (キープアライブが効いている素通しの経路で要求あたり 0.2 回の確保)。
-    #[test]
-    fn draining_a_row_keeps_the_entry_and_sweep_removes_it() {
-        let pool = Pool::new(2, Duration::from_secs(5));
-        let (c1, s1) = pair();
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c1)),
-            Duration::from_secs(5),
-        );
-        assert_eq!(pool.host_rows(), 1);
-        assert!(pool.get("h", Duration::from_secs(5)).is_some());
-        assert_eq!(pool.idle_count(), 0, "接続は出ていった");
-        assert_eq!(
-            pool.host_rows(),
-            1,
-            "行が空になってもエントリは残る (次の put が鍵を作り直さない)"
-        );
-        drop(s1);
-
-        // 空振りの get でもエントリは消えない (`?` で抜けるだけ)
-        assert!(pool.get("h", Duration::from_secs(5)).is_none());
-        assert_eq!(pool.host_rows(), 1);
-
-        // 掃除が空のエントリを片づける
-        assert_eq!(pool.sweep(), 0, "捨てた接続は 0 本 (空の行しか無い)");
-        assert_eq!(pool.host_rows(), 0, "空のエントリは sweep で消える");
-    }
-
-    /// 掃除が来なくても行は溜まり続けないこと (行数 > 持てる本数 なら空行をその場で消す)。
-    #[test]
-    fn empty_rows_do_not_pile_up_without_a_sweep() {
-        // 全体で 1 本しか持てない = 行が 2 つ以上あれば必ずどれかは空
-        let pool = Pool::with_total(1, 1, Duration::from_secs(5));
-        let mut keep = Vec::new();
-        for host in ["a", "b", "c", "d"] {
-            let (c, s) = pair();
-            keep.push(s);
-            pool.put(
-                host,
-                BufReader::new(OriginStream::Plain(c)),
-                Duration::from_secs(5),
-            );
-            assert!(pool.get(host, Duration::from_secs(5)).is_some());
-            assert!(
-                pool.host_rows() <= 2,
-                "行は max_total + 1 で頭打ち: {}",
-                pool.host_rows()
-            );
-        }
-    }
-
-    #[test]
-    fn respects_limits_and_expiry() {
-        let pool = Pool::new(1, Duration::from_millis(30));
-        let (c1, _s1) = pair();
-        let (c2, _s2) = pair();
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c1)),
-            Duration::from_secs(5),
-        );
-        pool.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c2)),
-            Duration::from_secs(5),
-        );
-        assert_eq!(pool.idle_count(), 1, "max per host");
-        std::thread::sleep(Duration::from_millis(60));
-        pool.sweep();
-        assert_eq!(pool.idle_count(), 0);
-        let disabled = Pool::new(0, Duration::from_secs(1));
-        let (c3, _s3) = pair();
-        disabled.put(
-            "h",
-            BufReader::new(OriginStream::Plain(c3)),
-            Duration::from_secs(1),
-        );
-        assert!(!disabled.enabled() && disabled.get("h", Duration::from_secs(1)).is_none());
-    }
-
-    /// `on_discard` が `self.idle` ロックの外で呼ばれることを確かめる (T44.1)。
-    ///
-    /// ロックを持ったまま呼ぶと、コールバック内からの `pool.get()` で即デッドロックする。
-    /// `put` の押し出し・`sweep` の期限切れ・`get` の死んだ接続の 3 経路すべてを検証する。
-    #[test]
-    fn on_discard_runs_outside_lock_without_deadlock() {
-        let pool_ref: Arc<OnceLock<Weak<Pool>>> = Arc::new(OnceLock::new());
-        let discarded = Arc::new(Mutex::new(Vec::<String>::new()));
-
-        let mut raw = Pool::with_total(1, 4, Duration::from_millis(30));
-        let ref_cb = Arc::clone(&pool_ref);
-        let disc_cb = Arc::clone(&discarded);
-        raw.on_discard(Box::new(move |host, _tcp| {
-            // ロックの外で呼ばれていれば `get()` (`self.idle.locked()`) はデッドロックしない
-            if let Some(p) = ref_cb.get().and_then(Weak::upgrade) {
-                let _ = p.idle_count();
-                let _ = p.get("nonexistent", Duration::from_secs(1));
-            }
-            disc_cb.locked().push(host.to_string());
-        }));
-        let pool = Arc::new(raw);
-        let _ = pool_ref.set(Arc::downgrade(&pool));
-
-        // 1. put() のホスト上限による押し出し
-        let (c1, _s1) = pair();
-        let (c2, _s2) = pair();
-        pool.put(
-            "evict",
-            BufReader::new(OriginStream::Plain(c1)),
-            Duration::from_secs(5),
-        );
-        pool.put(
-            "evict",
-            BufReader::new(OriginStream::Plain(c2)),
-            Duration::from_secs(5),
-        );
-        assert_eq!(pool.idle_count(), 1);
-        assert_eq!(pool.actual_idle_count(), 1);
-        assert_eq!(discarded.locked().as_slice(), ["evict"]);
-
-        // 2. sweep() の期限切れ
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(pool.sweep(), 1);
-        assert_eq!(pool.idle_count(), 0);
-        assert_eq!(pool.actual_idle_count(), 0);
-        assert_eq!(discarded.locked().as_slice(), ["evict", "evict"]);
-
-        // 3. get() で相手が閉じた接続を拾ったとき
-        let (c3, s3) = pair();
-        pool.put(
-            "dead",
-            BufReader::new(OriginStream::Plain(c3)),
-            Duration::from_secs(5),
-        );
-        drop(s3);
-        std::thread::sleep(Duration::from_millis(10));
-        assert!(pool.get("dead", Duration::from_secs(5)).is_none());
-        assert_eq!(pool.idle_count(), 0);
-        assert_eq!(pool.actual_idle_count(), 0);
-        assert_eq!(discarded.locked().as_slice(), ["evict", "evict", "dead"]);
-    }
-
-    /// 複数スレッドから `put` / `get` / `sweep` を同時に叩いても `total` が
-    /// アンダーフローせず、実エントリ数と一致し続けることを確かめる (T44.1)。
-    #[test]
-    fn concurrent_put_get_sweep_never_underflows_total() {
-        const MAX_PER_HOST: usize = 2;
-        const MAX_TOTAL: usize = 6;
-        let pool = Arc::new(Pool::with_total(
-            MAX_PER_HOST,
-            MAX_TOTAL,
-            Duration::from_millis(3),
-        ));
-        let hosts = ["h0", "h1", "h2", "h3"];
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
-        // 掃除スレッドを 2 本走らせ、put / get と同時に total を減らす競合を作る
-        let mut sweepers = Vec::new();
-        for _ in 0..2 {
-            let p = Arc::clone(&pool);
-            let d = Arc::clone(&done);
-            sweepers.push(std::thread::spawn(move || {
-                while !d.load(Ordering::Relaxed) {
-                    let _ = p.sweep();
-                    let n = p.idle_count();
-                    assert!(
-                        n <= MAX_TOTAL,
-                        "total underflowed or exceeded cap during sweep: {n}"
-                    );
-                    std::thread::yield_now();
-                }
-            }));
-        }
-
-        // ワーカー 4 本が put / get を繰り返す
-        let mut workers = Vec::new();
-        for tid in 0..4 {
-            let p = Arc::clone(&pool);
-            workers.push(std::thread::spawn(move || {
-                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-                let addr = listener.local_addr().unwrap();
-                let mut peers = Vec::new();
-                for iter in 0..80 {
-                    let host = hosts[(tid + iter) % hosts.len()];
-                    let stream = match p.get(host, Duration::from_secs(5)) {
-                        Some(s) => s,
-                        None => {
-                            let client = TcpStream::connect(addr).unwrap();
-                            let (server, _) = listener.accept().unwrap();
-                            // ソケット数を抑えるため古い相手側を適宜捨てる
-                            if peers.len() >= 16 {
-                                peers.clear();
-                            }
-                            peers.push(server);
-                            BufReader::new(OriginStream::Plain(client))
-                        }
-                    };
-                    p.put(host, stream, Duration::from_secs(5));
-                    let n = p.idle_count();
-                    assert!(
-                        n <= MAX_TOTAL,
-                        "total underflowed or exceeded cap during put/get: {n}"
-                    );
-                }
-            }));
-        }
-
-        for w in workers {
-            w.join().unwrap();
-        }
-        done.store(true, Ordering::Relaxed);
-        for s in sweepers {
-            s.join().unwrap();
-        }
-
-        assert_eq!(
-            pool.idle_count(),
-            pool.actual_idle_count(),
-            "idle_count must match actual entries after stress"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-        let _ = pool.sweep();
-        assert_eq!(pool.idle_count(), 0);
-        assert_eq!(pool.actual_idle_count(), 0);
-        assert_eq!(pool.host_rows(), 0);
-    }
-}
+mod tests;

@@ -115,6 +115,11 @@ impl<E: LruEntry> Store<E> {
         }
     }
 
+    /// 全エントリのイテレータ (T45.13・T45.56)。
+    pub fn iter(&self) -> impl Iterator<Item = (&CacheKey, &E)> {
+        self.entries.iter()
+    }
+
     /// 条件に合うキーを集める (期限切れ掃除用)。
     pub fn keys_where(&self, pred: impl Fn(&E) -> bool) -> Vec<CacheKey> {
         self.entries

@@ -93,6 +93,13 @@ pub(super) fn client_metrics(out: &mut String, clients: &[(String, HostStats)]) 
     }
 }
 
+/// [`crate::metrics::LATENCY_BOUNDS_MS`] に対応する秒文字列表記 (`+Inf` 含む。T45.67)。
+pub(super) const LATENCY_LE_LABELS: [&str; crate::metrics::LATENCY_BOUNDS_MS.len() + 1] = [
+    "0.001", "0.002", "0.003", "0.004", "0.006", "0.009", "0.013", "0.02", "0.03", "0.045",
+    "0.065", "0.095", "0.14", "0.21", "0.315", "0.47", "0.7", "1", "1.5", "2.2", "3.3", "5", "7.5",
+    "10", "+Inf",
+];
+
 /// ホスト別の応答時間のヒストグラム (上位 50。`host_request_duration_seconds`)。
 pub(super) fn host_duration_metrics(out: &mut String, hosts: &[(String, HostStats)]) {
     header(
@@ -111,12 +118,8 @@ pub(super) fn host_duration_metrics(out: &mut String, hosts: &[(String, HostStat
         }
         let h = escape(host);
         let mut cum = 0u64;
-        for (i, n) in s.buckets.iter().enumerate() {
+        for (&le, n) in LATENCY_LE_LABELS.iter().zip(s.buckets.iter()) {
             cum += n;
-            let le = match crate::metrics::LATENCY_BOUNDS_MS.get(i) {
-                Some(b) => format!("{}", *b as f64 / 1000.0),
-                None => "+Inf".to_string(),
-            };
             let _ = writeln!(
                 out,
                 "sorahost_host_request_duration_seconds_bucket{{host=\"{}\",le=\"{}\"}} {}",

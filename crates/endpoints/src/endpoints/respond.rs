@@ -1,6 +1,8 @@
 //! 口 1 つが返すもの ([`Reply`]) と、それを 1 本の HTTP 応答のバイト列に組むところ。
 //! ソケットは持たない (書くのは `super::handle`) ので、応答のバイト列をそのまま試験で縛れる。
 
+use std::io::{self, Write};
+
 use crate::metrics;
 
 /// 口 1 つが返すもの (状態・`Content-Type`・本文)。
@@ -57,37 +59,72 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-/// 応答 1 本のバイト列。常に `Cache-Control: no-store` と `Connection: close`。
-///
-/// `heavy_busy` は重い口を断った 503 (T14.51)、`head` は HEAD (GET と同じヘッダーで本文だけ書かない)。
-pub(super) fn render(reply: &Reply, heavy_busy: bool, head: bool) -> String {
+/// 状態行とヘッダー群だけを書き出す。常に `Cache-Control: no-store` と `Connection: close`。
+fn write_headers(out: &mut impl Write, reply: &Reply, heavy_busy: bool) -> io::Result<()> {
+    write!(
+        out,
+        "HTTP/1.1 {} {}\r\n",
+        reply.status,
+        reason_phrase(reply.status)
+    )?;
     // 204 は `Content-Type` も `Content-Length` も送らない (RFC 9110 §8.6・§15.3.5)
-    let framing = if reply.status == 204 {
-        String::new()
-    } else {
-        format!(
+    if reply.status != 204 {
+        write!(
+            out,
             "Content-Type: {}\r\nContent-Length: {}\r\n",
             reply.content_type,
             reply.body.len()
-        )
-    };
-    format!(
-        "HTTP/1.1 {} {}\r\n{}{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n{}",
-        reply.status,
-        reason_phrase(reply.status),
-        framing,
-        reply.allow,
-        // 重い口を断ったときだけ「1 秒後に」 (T14.51)。`/healthz` の 503 には付けない
-        // (あちらは「治るまで待て」ではなく「この検査が偽」なので、目安の秒が出せない)
-        if heavy_busy { "Retry-After: 1\r\n" } else { "" },
-        // HEAD は GET と同じヘッダー (`Content-Length` も GET の本文の長さ) で本文だけ書かない
-        if head { "" } else { reply.body.as_str() }
-    )
+        )?;
+    }
+    if !reply.allow.is_empty() {
+        out.write_all(reply.allow.as_bytes())?;
+    }
+    // 重い口を断ったときだけ「1 秒後に」 (T14.51)。`/healthz` の 503 には付けない
+    // (あちらは「治るまで待て」ではなく「この検査が偽」なので、目安の秒が出せない)
+    if heavy_busy {
+        out.write_all(b"Retry-After: 1\r\n")?;
+    }
+    out.write_all(b"Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+}
+
+/// 応答 1 本を `out` へ直接書き出す (T45.59)。
+///
+/// 状態行とヘッダー群だけを小さいスタックバッファへ組んで書き、`head` でない場合だけ
+/// `reply.body.as_bytes()` を直接書き出す (`/snapshot` 最大 8 MiB 等での `String` 全コピーを廃止)。
+pub(super) fn write_to(
+    out: &mut impl Write,
+    reply: &Reply,
+    heavy_busy: bool,
+    head: bool,
+) -> io::Result<()> {
+    let mut stack = [0u8; 512];
+    let mut cur = io::Cursor::new(&mut stack[..]);
+    if write_headers(&mut cur, reply, heavy_busy).is_ok() {
+        let len = cur.position() as usize;
+        out.write_all(&stack[..len])?;
+    } else {
+        let mut buf = Vec::with_capacity(512);
+        write_headers(&mut buf, reply, heavy_busy)?;
+        out.write_all(&buf)?;
+    }
+    // HEAD は GET と同じヘッダー (`Content-Length` も GET の本文の長さ) で本文だけ書かない
+    if !head && !reply.body.is_empty() {
+        out.write_all(reply.body.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// 応答 1 本のバイト列 (試験用: [`write_to`] と 1 バイト違わない出力を返す)。
+#[cfg(test)]
+pub(super) fn render(reply: &Reply, heavy_busy: bool, head: bool) -> String {
+    let mut buf = Vec::with_capacity(256 + if head { 0 } else { reply.body.len() });
+    write_to(&mut buf, reply, heavy_busy, head).expect("Vec への書き出しは失敗しない");
+    String::from_utf8(buf).expect("応答は常に UTF-8")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Reply, reason_phrase, render};
+    use super::{Reply, reason_phrase, render, write_to};
     use crate::metrics::SCHEMA_HEAD;
 
     fn reply(status: u16, content_type: &'static str, body: &str) -> Reply {
@@ -108,7 +145,9 @@ mod tests {
             false,
             false,
         );
-        assert!(out.starts_with("HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 11\r\n"));
+        assert!(out.starts_with(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 11\r\n"
+        ));
         assert!(out.ends_with("\r\n\r\nnot found.\n"));
     }
 
@@ -166,6 +205,51 @@ mod tests {
         // 読み取り専用で断った 405 (T14.18) は何も足さない
         let plain = render(&Reply::json_error(405, "read-only"), false, false);
         assert!(!plain.contains("Allow:"));
+    }
+
+    /// `write_to` はヘッダーと本文を分けて直接書き出し、大きな本文でもヘッダーを 1 回で書く (T45.59)。
+    #[test]
+    fn write_to_streams_headers_and_large_body_in_two_writes() {
+        struct CountingWriter {
+            writes: usize,
+            buf: Vec<u8>,
+        }
+        impl std::io::Write for CountingWriter {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.buf.extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let body = "x".repeat(256 * 1024);
+        let r = reply(200, "application/json", &body);
+        let mut w = CountingWriter {
+            writes: 0,
+            buf: Vec::new(),
+        };
+        write_to(&mut w, &r, false, false).unwrap();
+        assert_eq!(w.writes, 2, "ヘッダー 1 回 + 本文 1 回");
+        let text = String::from_utf8(w.buf).unwrap();
+        assert!(text.starts_with(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 262144\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        ));
+        assert!(text.ends_with(&body));
+
+        // HEAD は本文を書き出さず 1 回で終わる
+        let mut head_w = CountingWriter {
+            writes: 0,
+            buf: Vec::new(),
+        };
+        write_to(&mut head_w, &r, false, true).unwrap();
+        assert_eq!(head_w.writes, 1);
+        assert!(
+            String::from_utf8(head_w.buf)
+                .unwrap()
+                .ends_with("Connection: close\r\n\r\n")
+        );
     }
 
     /// 理由句の表 (知らない状態は `OK` のまま = 今までどおり)。

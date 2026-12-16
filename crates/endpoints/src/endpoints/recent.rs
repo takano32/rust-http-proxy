@@ -20,7 +20,12 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use super::{Endpoint, next_offset, num_param, offset_param, param, parse_query, str_param};
+use super::{
+    Endpoint, next_offset, num_param, num_param_in, offset_param_in, param, parse_query,
+    str_param_in,
+};
+#[cfg(test)]
+use super::{offset_param, str_param};
 use crate::events::MAX_EVENTS;
 use crate::metrics::SCHEMA_HEAD;
 use crate::recent::{BurstShot, MAX_BURSTS, MAX_ERRORS};
@@ -42,21 +47,31 @@ pub(super) const MAX_BODY: usize = 256 * 1024;
 /// 末尾 (`],"truncated":true,...}`) のために空けておくぶん。
 const TRAILER: usize = 512;
 
-/// 要素を上限のバイト数まで `[...]` に並べる。入り切らなかったらそこで止める。
+/// 要素を `out` へ直接書き出しながら上限のバイト数まで `[...]` に並べる (T45.62)。
 /// 返すのは (書けた件数, 打ち切ったか)。
-fn array_within(out: &mut String, items: impl IntoIterator<Item = String>) -> (usize, bool) {
-    array_within_budget(out, items, MAX_BODY)
+fn array_within_fn<T>(
+    out: &mut String,
+    items: impl IntoIterator<Item = T>,
+    write_item: impl FnMut(&mut String, T),
+) -> (usize, bool) {
+    array_within_budget_fn(out, items, MAX_BODY, write_item)
 }
 
-/// [`array_within`] の上限を `limit` にした版 (ディスクに書くスナップショットの `recent`・`dns`・`hosts`
-/// が使う。T28.20・T38.7)。
-fn array_within_budget(
+/// [`array_within_fn`] の上限を `limit` にした版 (ディスクに書くスナップショットの `recent`・`dns`・`hosts`
+/// が使う。T28.20・T38.7・T45.62)。
+fn array_within_budget_fn<T>(
     out: &mut String,
-    items: impl IntoIterator<Item = String>,
+    items: impl IntoIterator<Item = T>,
     limit: usize,
+    write_item: impl FnMut(&mut String, T),
 ) -> (usize, bool) {
-    // 並べ方は `/explain` と 1 つ (T34.94)
-    proxy_endpoints_core::array_within(out, items, limit - TRAILER)
+    proxy_endpoints_core::array_within_fn(out, items, limit - TRAILER, write_item)
+}
+
+/// 要素を上限のバイト数まで `[...]` に並べる (既存試験向け互換ラッパ)。
+#[cfg(test)]
+fn array_within(out: &mut String, items: impl IntoIterator<Item = String>) -> (usize, bool) {
+    proxy_endpoints_core::array_within(out, items, MAX_BODY - TRAILER)
 }
 
 /// 個票を状態ファイルに残しているか (`$HOME/.rust-http-proxy.recent`。T14.9)。
@@ -80,7 +95,7 @@ pub(super) fn errors(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static s
     let mut out = String::with_capacity(4096);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"errors\":");
-    let (shown, cut) = array_within(&mut out, entries.iter().map(|e| e.to_json()));
+    let (shown, cut) = array_within_fn(&mut out, entries.iter(), |o, e| o.push_str(&e.to_json()));
     let _ = write!(
         out,
         ",\"count\":{},\"kept\":{},\"capacity\":{},\"recorded\":{},\"persisted\":{},\"restored\":{},\"truncated\":{}}}",
@@ -106,7 +121,7 @@ pub(super) fn connections(ep: &Endpoint<'_>) -> (u16, &'static str, String) {
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"connections\":");
-    let (shown, cut) = array_within(&mut out, all.iter().map(|c| c.to_json(now)));
+    let (shown, cut) = array_within_fn(&mut out, all.iter(), |o, c| o.push_str(&c.to_json(now)));
     let _ = write!(
         out,
         ",\"count\":{},\"shown\":{},\"truncated\":{},\"lite\":{}}}",
@@ -130,18 +145,20 @@ pub(super) fn dns(query: Option<&str>) -> (u16, &'static str, String) {
 /// [`dns`] の本体。`limit_bytes` は応答の上限 (ふだんは [`MAX_BODY`]、ディスクに書くスナップショットだけ
 /// 全体の上限。T38.7)。
 fn dns_within(query: Option<&str>, limit_bytes: usize) -> (u16, &'static str, String) {
-    let sort = crate::dns::DnsSort::from_param(&str_param(query, "sort"));
-    let limit = num_param(query, "limit", 300, 4096);
-    let offset = offset_param(query, 4096);
+    let params = parse_query(query.unwrap_or(""));
+    let sort = crate::dns::DnsSort::from_param(str_param_in(&params, "sort"));
+    let limit = num_param_in(&params, "limit", 300, 4096);
+    let offset = offset_param_in(&params, 4096);
     let rows = crate::dns::table(sort);
     let count = rows.len();
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"entries\":");
-    let (shown, cut) = array_within_budget(
+    let (shown, cut) = array_within_budget_fn(
         &mut out,
-        rows.iter().skip(offset).take(limit).map(|r| r.to_json()),
+        rows.iter().skip(offset).take(limit),
         limit_bytes,
+        |o, r| o.push_str(&r.to_json()),
     );
     // 新しい欄は**末尾**に足す (既存の鍵の順は変えない)
     let _ = write!(
@@ -169,7 +186,7 @@ pub(super) fn log(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str,
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"lines\":");
-    let (shown, cut) = array_within(&mut out, lines.iter().map(log_line_json));
+    let (shown, cut) = array_within_fn(&mut out, lines.iter(), push_log_line_json);
     let _ = write!(
         out,
         ",\"count\":{},\"kept\":{},\"capacity\":{},\"recorded\":{},\"level\":\"{}\",\"persisted\":{},\"restored\":{},\"truncated\":{}}}",
@@ -206,7 +223,7 @@ pub(super) fn daily(query: Option<&str>) -> (u16, &'static str, String) {
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"days\":");
-    let (shown, cut) = array_within(&mut out, d.lines);
+    let (shown, cut) = array_within_fn(&mut out, d.lines, |o, line| o.push_str(&line));
     let _ = write!(
         out,
         ",\"count\":{},\"shown\":{},\"bytes\":{},\"max_bytes\":{},\"max_line\":{},\"path\":{},\"truncated\":{}}}",
@@ -240,18 +257,27 @@ pub(super) fn slo(query: Option<&str>) -> (u16, &'static str, String) {
     (200, "application/json", body)
 }
 
-/// `/log` の 1 要素。`conn` は `[conn#N]` の N (`[main]` なら `null`)。
+/// `/log` の 1 要素を `out` へ直接書く (`conn` は `[conn#N]` の N、`[main]` なら `null`。T45.62)。
+fn push_log_line_json(out: &mut String, line: &crate::log::Line) {
+    let _ = write!(out, "{{\"at\":{},\"level\":\"", line.at);
+    for b in line.level.as_str().trim().bytes() {
+        out.push(b.to_ascii_lowercase() as char);
+    }
+    out.push_str("\",\"conn\":");
+    match line.conn {
+        Some(id) => {
+            let _ = write!(out, "{}", id);
+        }
+        None => out.push_str("null"),
+    }
+    let _ = write!(out, ",\"msg\":\"{}\"}}", crate::json::escape(&line.msg));
+}
+
+#[cfg(test)]
 fn log_line_json(line: &crate::log::Line) -> String {
-    format!(
-        "{{\"at\":{},\"level\":\"{}\",\"conn\":{},\"msg\":\"{}\"}}",
-        line.at,
-        line.level.as_str().trim().to_ascii_lowercase(),
-        match line.conn {
-            Some(id) => id.to_string(),
-            None => "null".to_string(),
-        },
-        crate::json::escape(&line.msg)
-    )
+    let mut out = String::new();
+    push_log_line_json(&mut out, line);
+    out
 }
 
 /// `/hosts?sort=requests|errors|dns|slow&limit=200&offset=0` — `.rrd` にある**全ホスト**を
@@ -276,9 +302,10 @@ fn hosts_within(
     query: Option<&str>,
     limit_bytes: usize,
 ) -> (u16, &'static str, String) {
-    let sort = crate::metrics::HostSort::from_param(&str_param(query, "sort"));
-    let limit = num_param(query, "limit", 200, crate::metrics::MAX_HOSTS);
-    let offset = offset_param(query, crate::metrics::MAX_HOSTS);
+    let params = parse_query(query.unwrap_or(""));
+    let sort = crate::metrics::HostSort::from_param(str_param_in(&params, "sort"));
+    let limit = num_param_in(&params, "limit", 200, crate::metrics::MAX_HOSTS);
+    let offset = offset_param_in(&params, crate::metrics::MAX_HOSTS);
     let all = ep.metrics.hosts_sorted_by(sort);
     let count = all.len();
     // `hosts[]` は `.rrd` の通算なので、いつからの通算かも一緒に出す (`/status` と同じ)
@@ -291,16 +318,18 @@ fn hosts_within(
     let mut out = String::with_capacity(16384);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"hosts\":");
-    let (shown, cut) = array_within_budget(
+    let (shown, cut) = array_within_budget_fn(
         &mut out,
-        all.iter().skip(offset).take(limit).map(|(h, s)| {
-            format!(
+        all.iter().skip(offset).take(limit),
+        limit_bytes,
+        |o, (h, s)| {
+            let _ = write!(
+                o,
                 "{{\"host\":\"{}\",{}}}",
                 crate::json::escape(h),
                 crate::metrics::stats_json(s, true)
-            )
-        }),
-        limit_bytes,
+            );
+        },
     );
     // 新しい欄は**末尾**に足す (既存の鍵の順は変えない)
     let _ = write!(
@@ -333,28 +362,28 @@ fn hosts_within(
 /// 並べると応答が 50 KB 太るので置いていない)。上位に居ないホストは系列を持たない
 /// (空の一覧になる) ので、`tracked` で「いま何本あるか」が分かる。
 pub(super) fn host_series(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    let host = str_param(query, "host");
-    let top = num_param(
-        query,
+    let params = parse_query(query.unwrap_or(""));
+    let host = str_param_in(&params, "host");
+    let top = num_param_in(
+        &params,
         "top",
         crate::hostseries::SLOTS,
         crate::hostseries::SLOTS,
     );
-    let want = (!host.is_empty()).then_some(host.as_str());
+    let want = (!host.is_empty()).then_some(host);
     let view = ep.metrics.host_series(want, top);
     let count = view.series.len();
     let mut out = String::with_capacity(64 * 1024);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"series\":");
-    let (shown, cut) = array_within(&mut out, view.series.iter().map(series_json));
+    let (shown, cut) = array_within_fn(&mut out, view.series.iter(), push_series_json);
+    out.push_str(",\"keys\":[");
+    for (i, k) in crate::hostseries::FIELD_NAMES.iter().enumerate() {
+        let _ = write!(out, "{}\"{}\"", if i == 0 { "" } else { "," }, k);
+    }
     let _ = write!(
         out,
-        ",\"keys\":[{}],\"window_secs\":{},\"samples\":{},\"slots\":{},\"t0\":{},\"tracked\":{},\"rotations\":{},\"count\":{},\"shown\":{},\"host\":\"{}\",\"top\":{},\"truncated\":{}}}",
-        crate::hostseries::FIELD_NAMES
-            .iter()
-            .map(|k| format!("\"{}\"", k))
-            .collect::<Vec<_>>()
-            .join(","),
+        "],\"window_secs\":{},\"samples\":{},\"slots\":{},\"t0\":{},\"tracked\":{},\"rotations\":{},\"count\":{},\"shown\":{},\"host\":\"{}\",\"top\":{},\"truncated\":{}}}",
         view.window_secs,
         crate::hostseries::SAMPLES,
         crate::hostseries::SLOTS,
@@ -363,17 +392,16 @@ pub(super) fn host_series(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'sta
         view.rotations,
         count,
         shown,
-        crate::json::escape(&host),
+        crate::json::escape(host),
         top,
         cut
     );
     (200, "application/json", out)
 }
 
-/// `/hosts/series` の 1 ホストぶん (標本は古い順の配列の配列。`/history` と同じ作法)。
-fn series_json(s: &crate::hostseries::Series) -> String {
+/// `/hosts/series` の 1 ホストぶんを `out` へ直接書く (標本は古い順の配列の配列。T45.62)。
+fn push_series_json(out: &mut String, s: &crate::hostseries::Series) {
     let t = s.totals();
-    let mut out = String::with_capacity(8192);
     let _ = write!(
         out,
         "{{\"host\":\"{}\",\"hour_requests\":{},\"total\":[{},{},{},{},{}],\"samples\":[",
@@ -392,6 +420,12 @@ fn series_json(s: &crate::hostseries::Series) -> String {
         let _ = write!(out, "[{},{},{},{},{}]", r[0], r[1], r[2], r[3], r[4]);
     }
     out.push_str("]}");
+}
+
+#[cfg(test)]
+fn series_json(s: &crate::hostseries::Series) -> String {
+    let mut out = String::with_capacity(8192);
+    push_series_json(&mut out, s);
     out
 }
 
@@ -405,8 +439,9 @@ fn series_json(s: &crate::hostseries::Series) -> String {
 /// `"persisted":false` は「この行の新しい欄は状態ファイルに残らない (再起動で消える)」の意味。
 /// `.rrd` のスロットに余白が無いので**版を上げずにメモリだけで持つ**と決めた ([`crate::metrics::ClientStats`])。
 pub(super) fn clients(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    let sort = crate::metrics::ClientSort::from_param(&str_param(query, "sort"));
-    let limit = num_param(query, "limit", 200, crate::metrics::MAX_CLIENTS);
+    let params = parse_query(query.unwrap_or(""));
+    let sort = crate::metrics::ClientSort::from_param(str_param_in(&params, "sort"));
+    let limit = num_param_in(&params, "limit", 200, crate::metrics::MAX_CLIENTS);
     let all = ep.metrics.clients_sorted_by(sort);
     let count = all.len();
     // `clients[]` は `.rrd` の通算なので、いつからの通算かも一緒に出す (`/hosts` と同じ)
@@ -419,7 +454,9 @@ pub(super) fn clients(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static 
     let mut out = String::with_capacity(16384);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"clients\":");
-    let (shown, cut) = array_within(&mut out, all.iter().take(limit).map(|(c, s)| s.to_json(c)));
+    let (shown, cut) = array_within_fn(&mut out, all.iter().take(limit), |o, (c, s)| {
+        o.push_str(&s.to_json(c));
+    });
     let _ = write!(
         out,
         ",\"count\":{},\"shown\":{},\"sort\":\"{}\",\"limit\":{},\"truncated\":{},\"persisted\":false,\"max_targets\":{},\"uptime_secs\":{},\"total_requests\":{},\"restored_since\":{}}}",
@@ -451,16 +488,17 @@ pub(super) fn clients(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static 
 /// **メモリだけ**なので再起動で消える (T14.9 の永続化の対象ではない)。
 /// `--lite` は枠 (`ConnSlot`) を作らないので旗も立たず、1 行も残らない。
 pub(super) fn trace(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    let n = num_param(query, "n", 200, MAX_TRACE);
+    let params = parse_query(query.unwrap_or(""));
+    let n = num_param_in(&params, "n", 200, MAX_TRACE);
     // `?since=` は `/recent` `/events` と同じ扱い (「その時刻以降に書いたもの」)
-    let since = param(&parse_query(query.unwrap_or("")), "since")
+    let since = param(&params, "since")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     let (rows, total) = crate::trace::select(since, n);
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"trace\":");
-    let (shown, cut) = array_within(&mut out, rows.iter().map(crate::trace::TraceLine::to_json));
+    let (shown, cut) = array_within_fn(&mut out, rows.iter(), |o, r| o.push_str(&r.to_json()));
     let _ = write!(
         out,
         ",\"count\":{},\"kept\":{},\"capacity\":{},\"recorded\":{},\"since\":{},\"max_path\":{},\"persisted\":false,\"truncated\":{},\"lite\":{}}}",
@@ -492,7 +530,9 @@ pub(super) fn bursts(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static s
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"bursts\":");
-    let (shown, cut) = array_within(&mut out, shots.iter().map(BurstShot::to_json));
+    let (shown, cut) = array_within_fn(&mut out, shots.iter(), |o, s: &BurstShot| {
+        o.push_str(&s.to_json());
+    });
     let _ = write!(
         out,
         ",\"count\":{},\"shown\":{},\"kept\":{},\"capacity\":{},\"recorded\":{},\"threshold\":{},\"max_conns\":{},\"active\":{},\"armed\":{},\"pending\":{},\"persisted\":{},\"restored\":{},\"truncated\":{},\"lite\":{}}}",
@@ -526,16 +566,17 @@ pub(super) fn bursts(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static s
 /// (11 種目は異常の自動検知 `anomaly` (T14.23)、12 種目は初めて見た接続元
 /// `new_client` (T14.54 の規則 6))。
 pub(super) fn events(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    let n = num_param(query, "n", 200, MAX_EVENTS);
+    let params = parse_query(query.unwrap_or(""));
+    let n = num_param_in(&params, "n", 200, MAX_EVENTS);
     // `?since=` は `/recent` と同じ扱い (「その時刻以降に起きたもの」。無ければ 0 = 全部)
-    let since = param(&parse_query(query.unwrap_or("")), "since")
+    let since = param(&params, "since")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     let (events, total) = crate::events::select(since, n);
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"events\":");
-    let (shown, cut) = array_within(&mut out, events.iter().map(crate::events::Event::to_json));
+    let (shown, cut) = array_within_fn(&mut out, events.iter(), |o, e| o.push_str(&e.to_json()));
     let _ = write!(
         out,
         ",\"count\":{},\"kept\":{},\"capacity\":{},\"recorded\":{},\"since\":{},\"kinds\":{},\"persisted\":{},\"restored\":{},\"truncated\":{}}}",

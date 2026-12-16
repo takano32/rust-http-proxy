@@ -1,9 +1,26 @@
 //! `/proc/<pid>/stat` の読みと解析。
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// `/proc/self/stat` をスタック上で読むための既定バッファ長 (通常 200〜350 B)。
+const SELF_STAT_STACK: usize = 512;
+
+/// `/proc/self/stat` を読み、スタック収容できればヒープ確保なしで `f` に渡す (T45.4)。
+fn with_self_stat<T>(f: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/proc/self/stat").ok()?;
+    let mut buf = [0u8; SELF_STAT_STACK];
+    let n = file.read(&mut buf).ok()?;
+    if n < buf.len() {
+        return std::str::from_utf8(&buf[..n]).ok().and_then(f);
+    }
+    let text = crate::sysinfo::proc::read_small(std::path::Path::new("/proc/self/stat"))?;
+    f(&text)
+}
+
 /// `/proc/self/stat` の utime + stime (us)。読めなければ `None`。
 pub fn process_cpu_us() -> Option<u64> {
-    let text = crate::sysinfo::proc::read_small(std::path::Path::new("/proc/self/stat"))?;
-    parse_stat_cpu_us(&text)
+    with_self_stat(parse_stat_cpu_us)
 }
 
 /// `/proc/<pid>/stat` の utime (14) + stime (15) を us で返す。
@@ -16,8 +33,7 @@ pub(crate) fn parse_stat_cpu_us(text: &str) -> Option<u64> {
 
 /// `/proc/self/stat` の (utime + stime, utime) (us)。読めなければ `None` (T16.0)。
 pub(crate) fn process_cpu_split_us() -> Option<(u64, u64)> {
-    let text = crate::sysinfo::proc::read_small(std::path::Path::new("/proc/self/stat"))?;
-    parse_stat_cpu_split_us(&text)
+    with_self_stat(parse_stat_cpu_split_us)
 }
 
 /// `/proc/<pid>/stat` の (スレッド数 (項目 20), utime + stime (tick)) (T32.37)。
@@ -44,8 +60,19 @@ pub(crate) fn parse_stat_cpu_split_us(text: &str) -> Option<(u64, u64)> {
     Some(((utime + stime) * tick_us, utime * tick_us))
 }
 
-/// `sysconf(_SC_CLK_TCK)`。Linux では実質いつも 100。
+/// `sysconf(_SC_CLK_TCK)` をキャッシュして返す (T45.4)。Linux では実質いつも 100。
 pub(super) fn clock_tick() -> u64 {
+    static CACHED: AtomicU64 = AtomicU64::new(0);
+    let v = CACHED.load(Ordering::Relaxed);
+    if v != 0 {
+        return v;
+    }
+    let resolved = query_clock_tick();
+    CACHED.store(resolved, Ordering::Relaxed);
+    resolved
+}
+
+fn query_clock_tick() -> u64 {
     #[cfg(target_os = "linux")]
     {
         const SC_CLK_TCK: i32 = 2;

@@ -141,24 +141,29 @@ impl TrimStats {
 ///
 /// 起動直後は見ない (最初の呼び出しは時刻を覚えるだけ)。`malloc_trim` が無い環境
 /// (musl / Linux 以外) では何もしない。
-pub fn trim_if_due(now_secs: u64) -> Option<Trimmed> {
+/// 適応的トリムの点検間隔 (秒。T45.9)。定期 1 時間より短く見て空き 4 MiB 超の滞留を防ぐ。
+pub(crate) const ADAPTIVE_CHECK_SECS: u64 = 300;
+/// 適応的トリムを前倒し発火する `heap_free` の絶対閾値 (4 MiB。T45.9)。
+pub(crate) const ADAPTIVE_FREE_BYTES: u64 = 4 << 20;
+/// 前回トリム時点から `heap_free` がさらにこの量 (1 MiB) 以上増えたときに再発火する (T45.9)。
+/// `malloc_trim(0)` 後も `fordblks` 自体は下がらない場合があるため、無意味な連打を防ぐ。
+pub(crate) const ADAPTIVE_GROWTH_BYTES: u64 = 1 << 20;
+
+static LAST_ADAPTIVE_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_TRIMMED_FREE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 適応的前倒しトリムを発火すべきかの純粋判定 (T45.9)。
+pub(crate) fn should_trim_early(m: MallocInfo, last_trimmed_free: u64) -> bool {
+    if m.free < ADAPTIVE_FREE_BYTES && m.free <= m.used {
+        return false;
+    }
+    last_trimmed_free == 0 || m.free >= last_trimmed_free.saturating_add(ADAPTIVE_GROWTH_BYTES)
+}
+
+fn execute_and_record_trim(now_secs: u64, m: MallocInfo) -> Option<Trimmed> {
     use std::sync::atomic::Ordering;
-    let last = LAST_TRIM_CHECK.load(Ordering::Relaxed);
-    if last == 0 {
-        LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
-        return None;
-    }
-    if now_secs.saturating_sub(last) < trim_every_secs() {
-        return None;
-    }
-    LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
-    let m = malloc_info()?;
-    if m.free <= m.used {
-        // 呼ばなかった回も数える (返すものが無かったのか、見ていないのかを分ける。T30.1)
-        TRIM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-        return None;
-    }
     let t = trim()?;
+    LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
     // 通算は `history` スレッドだけが書く (T30.1)。`last_at` を最後に書くのは、
     // `/status` が `count` を読んでから `last_*` を読むとき、0 時刻を拾わないため
     TRIM_LAST_RETURNED.store(t.released(), Ordering::Relaxed);
@@ -181,6 +186,70 @@ pub fn trim_if_due(now_secs: u64) -> Option<Trimmed> {
         crate::log_debug!(None, "{}", msg);
     }
     Some(t)
+}
+
+pub fn trim_if_due(now_secs: u64) -> Option<Trimmed> {
+    use std::sync::atomic::Ordering;
+    let last = LAST_TRIM_CHECK.load(Ordering::Relaxed);
+    if last == 0 {
+        LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
+        return None;
+    }
+    if now_secs.saturating_sub(last) < trim_every_secs() {
+        return None;
+    }
+    LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
+    let m = malloc_info()?;
+    if m.free <= m.used {
+        // 呼ばなかった回も数える (返すものが無かったのか、見ていないのかを分ける。T30.1)
+        TRIM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    execute_and_record_trim(now_secs, m)
+}
+
+/// 定期周期 ([`TRIM_EVERY_SECS`]) に加え、[`ADAPTIVE_CHECK_SECS`] (5 分) ごとに `heap_free` を点検し、
+/// `heap_free >= 4 MiB` または `heap_free > heap_used` で空き滞留が増えている場合に前倒しで
+/// `malloc_trim(0)` を実行する適応版 (T45.9)。
+pub fn trim_adaptive_if_due(now_secs: u64) -> Option<Trimmed> {
+    use std::sync::atomic::Ordering;
+    let last = LAST_TRIM_CHECK.load(Ordering::Relaxed);
+    if last == 0 {
+        LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
+        LAST_ADAPTIVE_CHECK.store(now_secs, Ordering::Relaxed);
+        return None;
+    }
+    let every = trim_every_secs();
+    if now_secs.saturating_sub(last) >= every {
+        LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
+        LAST_ADAPTIVE_CHECK.store(now_secs, Ordering::Relaxed);
+        let m = malloc_info()?;
+        if m.free <= m.used && m.free < ADAPTIVE_FREE_BYTES {
+            TRIM_SKIPPED.fetch_add(1, Ordering::Relaxed);
+            let prev = LAST_TRIMMED_FREE.load(Ordering::Relaxed);
+            if m.free < prev {
+                LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
+            }
+            return None;
+        }
+        return execute_and_record_trim(now_secs, m);
+    }
+    let check_every = ADAPTIVE_CHECK_SECS.min(every);
+    let last_check = LAST_ADAPTIVE_CHECK.load(Ordering::Relaxed);
+    if now_secs.saturating_sub(last_check) < check_every {
+        return None;
+    }
+    LAST_ADAPTIVE_CHECK.store(now_secs, Ordering::Relaxed);
+    let m = malloc_info()?;
+    let prev_free = LAST_TRIMMED_FREE.load(Ordering::Relaxed);
+    if m.free < prev_free {
+        LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
+    }
+    if should_trim_early(m, prev_free) {
+        LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
+        return execute_and_record_trim(now_secs, m);
+    }
+    None
 }
 
 /// [`trim`] の前後の RSS (バイト) と、`malloc_trim` にかかった時間。
@@ -399,5 +468,47 @@ mod tests {
         set_arena_max(8);
         assert_eq!(arena_max(), 8);
         set_arena_max(0);
+    }
+
+    /// `heap_free` が 4 MiB または `heap_used` を超えたときに適応的前倒しトリムが発火し、
+    /// 同一残高では連打しないこと (T45.9)。
+    #[test]
+    fn adaptive_trim_triggers_on_high_free_heap_without_thrashing() {
+        let low = MallocInfo {
+            arena: 8 << 20,
+            used: 6 << 20,
+            free: 2 << 20,
+            mmap: 0,
+            mmap_blocks: 0,
+        };
+        assert!(!should_trim_early(low, 0));
+
+        // 4 MiB 超え (used より小さくても前倒し発火)
+        let over_4m = MallocInfo {
+            arena: 12 << 20,
+            used: 6 << 20,
+            free: 5 << 20,
+            mmap: 0,
+            mmap_blocks: 0,
+        };
+        assert!(should_trim_early(over_4m, 0));
+        // 直前に 5 MiB でトリム済みなら、増分が 1 MiB 未満の間は連打しない
+        assert!(!should_trim_early(over_4m, 5 << 20));
+        // さらに 1 MiB 増えたら再発火する
+        let grew = MallocInfo {
+            free: 6 << 20,
+            ..over_4m
+        };
+        assert!(should_trim_early(grew, 5 << 20));
+
+        // 4 MiB 未満でも free > used (断片化率 > 50%) なら前倒し発火
+        let fragmented = MallocInfo {
+            arena: 5 << 20,
+            used: 2 << 20,
+            free: 3 << 20,
+            mmap: 0,
+            mmap_blocks: 0,
+        };
+        assert!(should_trim_early(fragmented, 0));
     }
 }

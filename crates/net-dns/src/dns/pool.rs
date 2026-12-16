@@ -14,7 +14,10 @@
 //!   裏の引き直し (`dns-refresh`) もここを通すことで、詰まった 1 件が待ち行列全体を止めないようにする (T44.6)。
 //!   canary (`resolve_uncached`) は通さない。
 
-use super::{Entry, MAX_ENTRIES, TABLE, evict_oldest, system_resolve};
+use super::{
+    CHANGES, Entry, MAX_ENTRIES, OVERLAP_BACKOFF_CAP, TABLE, addrs_changed, addrs_overlap,
+    evict_oldest, lowercase_host, system_resolve,
+};
 use crate::log_warn;
 use crate::sync::LockExt;
 use std::collections::{HashMap, VecDeque};
@@ -28,6 +31,11 @@ use std::time::{Duration, Instant};
 
 /// `PROXY_DNS_TIMEOUT_SECS` の既定 (`PROXY_HEADER_TIMEOUT_SECS` の既定と同じ 10 秒)。
 pub const TIMEOUT_DEFAULT: Duration = Duration::from_secs(10);
+/// 裏の引き直し (`dns-refresh`) 用タイムアウトの既定 (4 秒。T45.12)。
+///
+/// 裏の引き直しは既に古い答えで接続を進められるため、要求経路の 10 秒より短く打ち切り、
+/// 遅いリゾルバ応答で `dns-resolve` 枠が長期滞留して要求経路が `resolver_busy` になるのを防ぐ。
+pub const REFRESH_TIMEOUT_DEFAULT: Duration = Duration::from_secs(4);
 /// 同時に走らせる `getaddrinfo` の上限の既定 (起動時に `PROXY_MAX_THREADS` の 1/4 に当て直す)。
 pub(crate) const LIMIT_DEFAULT: usize = 16;
 /// 締め切り・上限で諦めたエラーの文言の頭 (`/errors` と `/log` に出る。`dns_temp` に数える)。
@@ -38,6 +46,7 @@ const IDLE_EXIT: Duration = Duration::from_secs(30);
 const STACK_SIZE: usize = 256 * 1024;
 
 static TIMEOUT_SECS: AtomicU64 = AtomicU64::new(TIMEOUT_DEFAULT.as_secs());
+static REFRESH_TIMEOUT_MS: AtomicU64 = AtomicU64::new(REFRESH_TIMEOUT_DEFAULT.as_millis() as u64);
 static LIMIT: AtomicUsize = AtomicUsize::new(LIMIT_DEFAULT);
 /// いま走っている (または待ち行列にいる) 問い合わせの数。
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -55,6 +64,19 @@ pub fn set_timeout(d: Duration) {
 
 pub fn timeout() -> Duration {
     Duration::from_secs(TIMEOUT_SECS.load(Ordering::Relaxed))
+}
+
+/// 裏の引き直し (`dns-refresh`) が名前解決を待つ締め切り (T45.12)。
+/// `0` のときは要求経路の [`timeout`] をそのまま使う。
+pub fn set_refresh_timeout(d: Duration) {
+    REFRESH_TIMEOUT_MS.store(
+        d.as_millis().min(u64::MAX as u128) as u64,
+        Ordering::Relaxed,
+    );
+}
+
+pub fn refresh_timeout() -> Duration {
+    Duration::from_millis(REFRESH_TIMEOUT_MS.load(Ordering::Relaxed))
 }
 
 /// 同時に走らせる `getaddrinfo` の上限 (1 以上)。下げても走っているものは止めない。
@@ -134,16 +156,49 @@ static POOL: Mutex<Pool> = Mutex::new(Pool {
 });
 static WORK: Condvar = Condvar::new();
 
-/// 要求の経路・裏の引き直しの名前解決。締め切りが `0` なら今までどおり自分のスレッドで引く。
+/// 要求の経路の名前解決。締め切りが `0` なら今までどおり自分のスレッドで引く。
 pub(super) fn resolve(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
     let secs = TIMEOUT_SECS.load(Ordering::Relaxed);
     if secs == 0 {
         return system_resolve(host, port);
     }
+    resolve_with_timeout(host, port, Duration::from_secs(secs), false)
+}
+
+/// 裏の引き直し (`dns-refresh`) の名前解決 (T45.12)。
+///
+/// 要求経路のタイムアウトより短い [`refresh_timeout`] (既定 4 秒、上限は要求経路の [`timeout`])
+/// で打ち切り、プール上限 (`cap >= 2`) の最後の 1 枠は要求経路のために残すことで
+/// `dns-refresh` が要求経路の `resolver_busy` を引き起こすのを防ぐ。
+pub(super) fn resolve_refresh(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
+    let req_secs = TIMEOUT_SECS.load(Ordering::Relaxed);
+    if req_secs == 0 {
+        return system_resolve(host, port);
+    }
+    let req_timeout = Duration::from_secs(req_secs);
+    let ref_timeout = refresh_timeout();
+    let wait = if ref_timeout.is_zero() {
+        req_timeout
+    } else {
+        ref_timeout.min(req_timeout)
+    };
+    resolve_with_timeout(host, port, wait, true)
+}
+
+fn resolve_with_timeout(
+    host: &str,
+    port: u16,
+    wait: Duration,
+    is_refresh: bool,
+) -> io::Result<Vec<IpAddr>> {
     let cap = limit();
-    if IN_FLIGHT.fetch_add(1, Ordering::Relaxed) >= cap {
+    // 裏の引き直しは上限が 2 以上なら最後の 1 枠を要求経路に譲り、`BUSY` にも数えない (T45.12)
+    let max_in_flight = if is_refresh && cap > 1 { cap - 1 } else { cap };
+    if IN_FLIGHT.fetch_add(1, Ordering::Relaxed) >= max_in_flight {
         IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
-        BUSY.fetch_add(1, Ordering::Relaxed);
+        if !is_refresh {
+            BUSY.fetch_add(1, Ordering::Relaxed);
+        }
         return Err(busy_error(cap));
     }
     let (tx, rx) = mpsc::channel();
@@ -156,7 +211,8 @@ pub(super) fn resolve(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
         IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
         return system_resolve(host, port);
     }
-    match rx.recv_timeout(Duration::from_secs(secs)) {
+    let secs = wait.as_millis().div_ceil(1000) as u64;
+    match rx.recv_timeout(wait) {
         Ok(r) => r,
         Err(RecvTimeoutError::Timeout) => Err(record_timeout(secs)),
         // 引く側が死んだ (起きないはず)。締め切りと同じに扱う
@@ -221,18 +277,49 @@ fn worker() {
     }
 }
 
-/// 諦めたあとに出た答えを表に書く (覚えている失敗も消す)。
-fn store_late(host: &str, addrs: Vec<IpAddr>) {
-    let key = host.to_ascii_lowercase();
+/// 諦めたあとに出た答えを表に書く (覚えている失敗も消す。T45.31)。
+///
+/// `lowercase_host` で既存行への不要な確保を避け、`addrs_changed`・`CHANGES` / `slot.changes`・
+/// `unchanged_streak`・`refreshing = false` を通常経路 (`store_answer` / `refresh_one`) と揃える。
+pub(super) fn store_late(host: &str, addrs: Vec<IpAddr>) {
+    let key = lowercase_host(host);
     let now = Instant::now();
-    let mut guard = TABLE.locked();
-    let table = guard.get_or_insert_with(HashMap::new);
-    if table.len() >= MAX_ENTRIES && !table.contains_key(&key) {
-        evict_oldest(table);
+    let changed;
+    {
+        let mut guard = TABLE.locked();
+        let table = guard.get_or_insert_with(HashMap::new);
+        let slot = if let Some(slot) = table.get_mut(key.as_ref()) {
+            slot
+        } else {
+            if table.len() >= MAX_ENTRIES {
+                evict_oldest(table);
+            }
+            table
+                .entry(key.into_owned())
+                .or_insert_with(|| Entry::empty(now, None))
+        };
+        let had_addrs = !slot.addrs.is_empty();
+        changed = addrs_changed(&slot.addrs, &addrs);
+        if changed {
+            slot.changes += 1;
+            if had_addrs && addrs_overlap(&slot.addrs, &addrs) {
+                slot.unchanged_streak = slot
+                    .unchanged_streak
+                    .saturating_add(1)
+                    .min(OVERLAP_BACKOFF_CAP);
+            } else {
+                slot.unchanged_streak = 0;
+            }
+        } else if had_addrs {
+            slot.unchanged_streak = slot.unchanged_streak.saturating_add(1);
+        }
+        slot.addrs = addrs;
+        slot.resolved_at = now;
+        slot.failed_at = None;
+        slot.refreshing = false;
     }
-    let slot = table.entry(key).or_insert_with(|| Entry::empty(now, None));
-    slot.addrs = addrs;
-    slot.resolved_at = now;
-    slot.failed_at = None;
+    if changed {
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
     LATE.fetch_add(1, Ordering::Relaxed);
 }

@@ -20,6 +20,7 @@
 //! **入れない** (パスがスナップショットのファイルに残らないように)。
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::recent::ringbuf::FixedRing;
 use crate::recent::{CloseReason, MAX_CLIENT, STAGE_CONNECT, STAGE_NAMES, STAGES, clip};
@@ -128,6 +129,28 @@ pub struct Line<'a> {
 /// 読み戻した件数は使わない)。
 static RING: Mutex<FixedRing<TraceLine, MAX_TRACE>> = Mutex::new(FixedRing::new());
 
+/// `PROXY_TRACE_CLIENT` が有効かどうか (T45.8)。
+///
+/// 既定は `false` で、未使用時は `/status` の `memory.rings.trace` の見積もりを 0 に抑える。
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// 追跡リングの有効・無効を切り替える (`PROXY_TRACE_CLIENT` の設定・再読込から呼ぶ。T45.8)。
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// `PROXY_TRACE_CLIENT` が有効に設定されているか (T45.8)。
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+/// 追跡リングが有効、または既に行を保持しているか (`/status` の `memory.rings.trace` 判定。T45.8)。
+///
+/// 行が 1 件でも入っていれば必ず `true` を返すため、`rings_used.trace <= rings.trace` の不変条件を保つ。
+pub fn active() -> bool {
+    is_enabled() || !is_empty()
+}
+
 /// 1 行書く (満杯なら最も古い行を上書きする)。
 ///
 /// **旗 (`ConnSlot::traced`) が立っている接続からだけ呼ぶこと。** 追跡していない
@@ -200,6 +223,7 @@ mod tests {
 
     fn guard() -> std::sync::MutexGuard<'static, ()> {
         let g = TEST_LOCK.locked();
+        set_enabled(false);
         clear();
         g
     }
@@ -296,5 +320,22 @@ mod tests {
         let json = rows[0].to_json();
         assert!(json.contains("\"first_relay\":12"), "{}", json);
         assert!(json.contains("\"reason\":\"client_eof\""), "{}", json);
+    }
+
+    /// **T45.8**: 未使用時は `active()` が偽で、有効化または 1 件でも記録すると真になる。
+    #[test]
+    fn active_tracks_enabled_flag_and_non_empty_ring() {
+        let _g = guard();
+        assert!(!is_enabled());
+        assert!(!active());
+        set_enabled(true);
+        assert!(is_enabled());
+        assert!(active());
+        set_enabled(false);
+        assert!(!active());
+        push(line());
+        assert!(active(), "行が入っていれば無効化中でも active は真");
+        clear();
+        assert!(!active());
     }
 }

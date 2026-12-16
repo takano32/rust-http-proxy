@@ -158,7 +158,7 @@ impl<'a> DiskWriter<'a> {
         // rename と索引更新は同じロックの下で行い、追い出しがこのファイルを消さないようにする
         {
             let mut index = self.tier.index.locked();
-            fs::rename(&self.tmp, &self.path)?;
+            self.tier.note_io(fs::rename(&self.tmp, &self.path))?;
             let replaced = index.insert(self.key, DiskEntry::new(self.written, self.meta), seq);
             // バリデータの有無が変わると拡張子も変わるので、旧ファイルが孤児にならないよう消す
             if let Some(old) = &replaced
@@ -167,6 +167,7 @@ impl<'a> DiskWriter<'a> {
                 let _ = fs::remove_file(self.tier.path_for(self.key, old.meta.validators));
             }
             self.evicted += self.tier.enforce_entry_cap(&mut index);
+            self.tier.note_expiry(self.meta.expires_at);
         }
         log_trace!(
             None,

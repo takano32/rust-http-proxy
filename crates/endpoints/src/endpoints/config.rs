@@ -17,6 +17,7 @@
 //! `PROXY_TLS_CA_FILE` はパスだけで、証明書の中身は読まない。
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::Endpoint;
@@ -32,20 +33,19 @@ const TRAILER: usize = 2048;
 
 /// `/config` の本文を組み立てる。
 pub fn render(ep: &Endpoint<'_>) -> (u16, &'static str, String) {
-    (
-        200,
-        "application/json",
-        body_for(live_config().as_ref(), ep.version),
-    )
+    let cfg = live_config();
+    (200, "application/json", body_for(&cfg, ep.version))
 }
 
 /// 効いている設定 (`Live` が無い単体テストでは環境から組み直したもの)。
-fn live_config() -> Box<Config> {
+///
+/// `Live::config()` が返す `Arc<Config>` をそのまま借り、`Config::clone()` を避ける (T45.65)。
+fn live_config() -> Arc<Config> {
     // 効いている設定は**接続ごとに参照しているもの** (再読込で差し替わる) をそのまま読む。
     // `Live` が無いのは単体テストのときだけなので、そのときは環境から組み直す
     match crate::reload::global().map(|l| l.config()) {
-        Some(c) => Box::new((*c).clone()),
-        None => Box::new(Config::from_env().unwrap_or_else(|_| {
+        Some(c) => c,
+        None => Arc::new(Config::from_env().unwrap_or_else(|_| {
             Config::new("8080", None, None, Duration::from_secs(30)).expect("8080 は必ず読める")
         })),
     }
@@ -53,6 +53,11 @@ fn live_config() -> Box<Config> {
 
 /// 設定 1 つを `"KEY":{"value":…,"source":"…"}` に並べた本文 (`/config` の中身)。
 fn body_for(cfg: &Config, version: &str) -> String {
+    body_for_budget(cfg, version, MAX_BODY - TRAILER)
+}
+
+/// 設定の列を `budget` バイトまで `body` へ直接書き出し、超過時は直前の長さへ切り戻す (T45.65)。
+fn body_for_budget(cfg: &Config, version: &str, budget: usize) -> String {
     let mut body = String::with_capacity(8192);
     // 応答の形の版は**いちばん先頭の鍵** (T14.49)
     body.push_str(SCHEMA_HEAD);
@@ -67,21 +72,22 @@ fn body_for(cfg: &Config, version: &str) -> String {
                 .as_deref()
         ),
     );
-    let budget = MAX_BODY - TRAILER;
     let (mut n, mut truncated) = (0usize, false);
     for s in cfg.settings() {
-        let line = format!(
+        let mark = body.len();
+        let _ = write!(
+            body,
             "{}\"{}\":{{\"value\":{},\"source\":\"{}\"}}",
             if n > 0 { "," } else { "" },
             s.key,
             s.value,
             s.source.as_str()
         );
-        if body.len() + line.len() > budget {
+        if body.len() > budget {
+            body.truncate(mark);
             truncated = true;
             break;
         }
-        body.push_str(&line);
         n += 1;
     }
     let _ = write!(
@@ -172,6 +178,33 @@ mod tests {
         // この環境で何が読めるかも同じ 1 枚に出る
         assert!(body.contains("\"capabilities\":"), "{}", body);
         assert!(body.contains("\"reload\":"), "{}", body);
+    }
+
+    /// `budget` 境界で直接書き込みから切り戻したとき、末尾カンマを残さず `truncated:true` になる (T45.65)。
+    #[test]
+    fn body_for_budget_truncates_cleanly_on_overflow() {
+        let cfg = Config::new("8080", None, None, Duration::from_secs(30)).expect("port");
+        let full = body_for(&cfg, "0.1.0+test");
+        let settings_start =
+            full.find("\"settings\":{").expect("settings") + "\"settings\":{".len();
+        let first_end = full[settings_start..].find("},").expect("1st entry") + 1;
+        // 1 件目ちょうど収まり、2 件目で溢れる予算
+        let tight_budget = settings_start + first_end;
+        let cut = body_for_budget(&cfg, "0.1.0+test", tight_budget);
+        assert!(cut.contains("\"count\":1,\"truncated\":true,"), "{}", cut);
+        assert!(
+            !cut.contains(",},\"count\":1"),
+            "末尾カンマが残らない: {}",
+            cut
+        );
+
+        // 1 件目も入らない予算なら count:0 で空オブジェクト
+        let zero = body_for_budget(&cfg, "0.1.0+test", settings_start);
+        assert!(
+            zero.contains("\"settings\":{},\"count\":0,\"truncated\":true,"),
+            "{}",
+            zero
+        );
     }
 
     /// 桁を振り切った値・長い一覧でも本文が 64 KiB を越えないこと (受け入れ基準)。

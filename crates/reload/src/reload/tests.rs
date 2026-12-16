@@ -41,6 +41,7 @@ fn each_boot_time_key_is_named_on_its_own() {
         ("PROXY_TLS*", |c| c.tls_verify = !c.tls_verify),
         ("PROXY_TLS*", |c| c.tls_ca_file = Some(PathBuf::from("/x"))),
         ("PROXY_ORIGIN_POOL", |c| c.pool_per_host += 1),
+        ("PROXY_ORIGIN_POOL_TOTAL", |c| c.pool_total += 1),
         ("PROXY_STATS_PERSIST", |c| {
             c.stats_persist = !c.stats_persist
         }),
@@ -155,4 +156,45 @@ fn changed_values_unquote_like_the_check_listing() {
         super::changed_values(&changed, &old, &fresh),
         "PROXY_ALLOW_CLIENTS \"\" \u{2192} 127.0.0.1, PROXY_TIMEOUT_SECS 5 \u{2192} 9, PROXY_NO_SUCH_KEY_T1415"
     );
+}
+
+/// T45.44: `PROXY_DNS_TTL_SECS` を非 0 へ変更しても `last_win_v6` が消えず、`0` へ変更したときだけ消えること。
+#[test]
+fn merge_dns_preserves_last_win_v6_on_nonzero_ttl_change() {
+    let _g = crate::dns::RESOLVE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    crate::dns::clear();
+    let host = "t4544-reload.example";
+    crate::dns::put_answer_for_test(
+        host,
+        &["2001:db8::1".parse().unwrap(), "192.0.2.1".parse().unwrap()],
+        Duration::ZERO,
+    );
+    crate::dns::remember_family(host, true);
+    assert_eq!(crate::dns::preferred_family(host), Some(true));
+
+    // TTL を 60s -> 120s へ変更しても last_win_v6 は保持される
+    let mut old = base();
+    old.dns_ttl = Duration::from_secs(60);
+    let mut fresh = old.clone();
+    fresh.dns_ttl = Duration::from_secs(120);
+    let (next, applied) = merge_live(&old, &fresh);
+    assert!(applied.contains(&"PROXY_DNS_TTL_SECS"));
+    assert_eq!(next.dns_ttl, Duration::from_secs(120));
+    assert_eq!(
+        crate::dns::preferred_family(host),
+        Some(true),
+        "non-zero TTL change must keep learned family preference"
+    );
+
+    // TTL を 0 (無効) へ変更したときだけ表をクリアする
+    let mut zero = next.clone();
+    zero.dns_ttl = Duration::ZERO;
+    let (_, applied_zero) = merge_live(&next, &zero);
+    assert!(applied_zero.contains(&"PROXY_DNS_TTL_SECS"));
+    assert_eq!(crate::dns::preferred_family(host), None);
+
+    crate::dns::set_ttl(Duration::from_secs(60));
+    crate::dns::clear();
 }

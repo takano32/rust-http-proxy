@@ -7,20 +7,30 @@ const HEADER_SIZE: u64 = 4096;
 /// 切りのよい 8 MiB に固定し、残りは次に項目が増えたときのための余白にする
 /// (版を上げると変換の道を 1 本増やすことになるので、余白があるほど上げずに済む)。
 ///
-/// 版 1 は約 1 MiB、版 2 は 4 MiB だった。版 3 (T14.14) は履歴 2,880 標本 × 1,024 B =
-/// 2.81 MiB と統計 2,000 行 × 640 B = 1.22 MiB で、**4 MiB には入らない**
-/// (実測 4,274,176 B)。
+/// 版 1 は約 1 MiB、版 2 は 4 MiB だった。版 3 (T14.14) は 4,274,208 B、
+/// 版 4 (T45.72) は履歴 2,880 標本 × 2,048 B = 5.625 MiB と統計 2,000 行 × 640 B =
+/// 1.22 MiB 等で **7,223,328 B (約 6.89 MiB)** となり、**8 MiB にそのまま収まる**
+/// (余白は約 1.11 MiB)。
 pub const FILE_SIZE: u64 = 8 * 1024 * 1024;
 
+/// 版 3 の大きさとレコード長 (**変換のためだけに残してある**。T45.72)。
+/// 領域の数・並び・本数は版 4 と同じなので、違うのは履歴標本のレコード長だけ。
+pub(super) const V3_FILE_SIZE: u64 = 8 * 1024 * 1024;
+pub const V3_SAMPLE_RECORD: usize = 1024;
+const V3_STATS_RECORD: usize = 640;
+
 /// 版 2 の大きさとレコード長 (**変換のためだけに残してある**。T14.14)。
-/// 領域の数・並び・本数は版 3 と同じなので、違うのはこの 3 つだけ。
+/// 領域の数・並び・本数は版 3・版 4 と同じなので、違うのはこの 3 つだけ。
 pub(super) const V2_FILE_SIZE: u64 = 4 * 1024 * 1024;
 const V2_SAMPLE_RECORD: usize = 512;
 const V2_STATS_RECORD: usize = 576;
-/// 変換は「**末尾をゼロで伸ばすだけ**」なので、版 3 のレコードは版 2 以上であること。
-const _: () = assert!(V2_SAMPLE_RECORD <= SAMPLE_RECORD);
-const _: () = assert!(V2_STATS_RECORD <= STATS_RECORD);
+/// 変換は「**末尾をゼロで伸ばすだけ**」なので、新しい版のレコードは古い版以上であること。
+const _: () = assert!(V2_SAMPLE_RECORD <= V3_SAMPLE_RECORD);
+const _: () = assert!(V3_SAMPLE_RECORD <= SAMPLE_RECORD);
+const _: () = assert!(V2_STATS_RECORD <= V3_STATS_RECORD);
+const _: () = assert!(V3_STATS_RECORD <= STATS_RECORD);
 const _: () = assert!(V2_FILE_SIZE <= FILE_SIZE);
+const _: () = assert!(V3_FILE_SIZE <= FILE_SIZE);
 
 /// 領域: 固定長レコード `count` 本。`record_size` には末尾の CRC (4 バイト) を含む。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,15 +70,12 @@ pub struct Layout {
     pub total: u64,
 }
 
-/// 履歴 1 標本のレコード長。**版 3 で 512 → 1,024 B** (T14.14)。
-/// 版 3 を始めたときの中身は 63 項目 × 8 B = 504 B + CRC 4 B で、**予備は 516 B (64 項目ぶん)**。
-/// 標本の欄は「固定の順 + 予備」なので、以後は末尾に足すだけで版は上がらない
-/// (`proxy_metrics::history::Sample` の `encode` / `decode`。読むときは無ければ 0)。
-/// いまは T15.0 の 20・T16.0 の 3・T28.45 の 17 (「確立 − RTT」の窓 16 と
-/// `dns_fail_misses`) を足して 103 項目 = 824 B、T29.12 の 16 (名前解決を除いた「確立 − RTT」の窓) で
-/// 119 項目 = 952 B、T30.3 の 2 (443・80 以外の宛先への試みとそのエラー) で 121 項目 = 968 B、T32.16 の 1 (名前解決に失敗した試みが払った ms) で 122 項目 = 976 B、T33.3 の 2 (443・80 宛ての、名前解決に成功したミスの回数と ms) で 124 項目 = 992 B、予備は 3 項目ぶん。
-/// **T28.45 より前のファイルもそのまま読める** (足した 17 項目は 0 = 空の窓で読み戻る)
-pub const SAMPLE_RECORD: usize = 1024;
+/// 履歴 1 標本のレコード長。**版 3 で 512 → 1,024 B** (T14.14)、**版 4 で 1,024 → 2,048 B** (T45.72)。
+///
+/// 版 3 の末尾では 126 項目 = 1,008 B (CRC 4 B 込み 1,012 B、予備 1 項目) に達していたため、
+/// 版 4 で 2,048 B (ペイロード 2,044 B = 最大 255 項目、開始時予備 129 項目) へ拡張した。
+/// 標本の欄は「固定の順 + 予備」なので、版 3 からの変換は末尾をゼロで伸ばすだけで互換を保つ。
+pub const SAMPLE_RECORD: usize = 2048;
 /// ホスト別 / 接続元別 1 行のレコード長。名前 128 B + 項目 × 8 B + CRC 4 B。
 /// 項目は 55 個 (T14.26 の `bytes_in` / `bytes_out` まで) で 568 B。**版 3 で
 /// 576 → 640 B にして余白を 4 → 68 B に広げた** (T14.14。8 項目足してもまだ残る)。
@@ -88,8 +95,13 @@ impl Layout {
         Layout::of(SAMPLE_RECORD, STATS_RECORD, FILE_SIZE)
     }
 
+    /// 版 3 (T14.14) の割り付け。**変換のためだけに残してある** (T45.72)。
+    pub(super) const fn v3() -> Layout {
+        Layout::of(V3_SAMPLE_RECORD, V3_STATS_RECORD, V3_FILE_SIZE)
+    }
+
     /// 版 2 (T12.4) の割り付け。**変換のためだけに残してある** (T14.14)。
-    /// 領域の並びと本数は版 3 と同じで、違うのはレコード長とファイルの大きさだけ。
+    /// 領域の並びと本数は版 3・版 4 と同じで、違うのはレコード長とファイルの大きさだけ。
     pub(super) const fn v2() -> Layout {
         Layout::of(V2_SAMPLE_RECORD, V2_STATS_RECORD, V2_FILE_SIZE)
     }
@@ -157,7 +169,7 @@ impl Layout {
         }
     }
 
-    /// 全領域を**割り付けの順**に返す (変換で版 2 と 1 対 1 に突き合わせるため)。
+    /// 全領域を**割り付けの順**に返す (変換で古い版と 1 対 1 に突き合わせるため)。
     pub const fn regions(&self) -> [Region; REGIONS] {
         [
             self.history_fine,
@@ -175,12 +187,12 @@ impl Layout {
 mod tests {
     use super::*;
 
-    /// 領域は先頭 4 KiB のあとに隙間なく並び、版 3 の合計は 4,274,208 B (余白は 4 MiB 弱)。
+    /// 領域は先頭 4 KiB のあとに隙間なく並び、版 4 の合計は 7,223,328 B (8 MiB 内に収まる)。
     #[test]
     fn the_current_layout_packs_the_regions_without_gaps() {
         let l = Layout::current();
         assert_eq!(l.total, FILE_SIZE);
-        assert_eq!(l.used, 4_274_208);
+        assert_eq!(l.used, 7_223_328);
         let regions = l.regions();
         assert_eq!(regions[0].offset, HEADER_SIZE);
         for w in regions.windows(2) {
@@ -209,18 +221,34 @@ mod tests {
         assert_eq!(l.overrides.record_size, OVERRIDE_RECORD);
     }
 
+    /// 版 3 の割り付けは領域の並びと本数が版 4 と同じで、標本レコード長 (1,024 B) だけが違う (T45.72)。
+    #[test]
+    fn the_version_three_layout_differs_only_in_sample_record_size() {
+        let (v3, v4) = (Layout::v3(), Layout::current());
+        assert_eq!(v3.total, 8 * 1024 * 1024);
+        assert_eq!(v3.used, 4_274_208);
+        for (a, b) in v3.regions().iter().zip(v4.regions()) {
+            assert_eq!(a.count, b.count);
+        }
+        assert_eq!(v3.history_fine.record_size, 1024);
+        assert_eq!(v4.history_fine.record_size, 2048);
+        assert_eq!(v3.hosts.record_size, v4.hosts.record_size);
+        assert_eq!(v3.overrides.record_size, v4.overrides.record_size);
+        assert_eq!(v3.baseline.record_size, v4.baseline.record_size);
+    }
+
     /// 版 2 の割り付けは領域の並びと本数が同じで、レコード長とファイルの大きさだけが違う。
     #[test]
     fn the_version_two_layout_differs_only_in_record_sizes_and_total() {
-        let (v2, v3) = (Layout::v2(), Layout::current());
+        let (v2, v4) = (Layout::v2(), Layout::current());
         assert_eq!(v2.total, 4 * 1024 * 1024);
         assert!(v2.used <= v2.total);
-        for (a, b) in v2.regions().iter().zip(v3.regions()) {
+        for (a, b) in v2.regions().iter().zip(v4.regions()) {
             assert_eq!(a.count, b.count);
         }
         assert_eq!(v2.history_fine.record_size, 512);
         assert_eq!(v2.hosts.record_size, 576);
-        assert_eq!(v2.overrides.record_size, v3.overrides.record_size);
+        assert_eq!(v2.overrides.record_size, v4.overrides.record_size);
     }
 
     /// 領域の大きさとペイロード (CRC の 4 B を引いたもの)。

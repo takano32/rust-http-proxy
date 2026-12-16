@@ -40,7 +40,12 @@ use crate::metrics::{self, Metrics};
 // `super::next_offset`、`super::param` / `super::num_param` / `super::str_param` (T34.93)、
 // `explain::explain`)。
 pub use proxy_endpoints_core::{Endpoint, parse_query, percent_decode};
-use proxy_endpoints_core::{has_flag, next_offset, num_param, offset_param, param, str_param};
+use proxy_endpoints_core::{
+    has_flag, has_flag_in, next_offset, num_param, num_param_in, offset_param_in, param,
+    str_param_in,
+};
+#[cfg(test)]
+use proxy_endpoints_core::{offset_param, str_param};
 use proxy_endpoints_explain as explain;
 
 mod blocklist;
@@ -127,7 +132,7 @@ fn source_endpoint(src: &SnapshotSource) -> Endpoint<'_> {
 /// 内部エンドポイントなら応答して `Ok(true)` を返す。そうでなければ何もせず `Ok(false)`。
 ///
 /// 順は 4 段: 読む ([`Incoming::parse`]) → 読み手を数える → 門 (重い口の旗・読み取り専用) →
-/// 口を選んで組む ([`dispatch`](fn@dispatch)) → 1 本の応答にして書く ([`respond::render`])。
+/// 口を選んで組む ([`dispatch`](fn@dispatch)) → 応答を直接書く ([`respond::write_to`])。
 pub fn handle(
     client: &mut impl Write,
     method: &str,
@@ -184,8 +189,7 @@ pub fn handle(
     // **組み終わったので旗を戻す** (T14.51)。client への書き出しまで握ると、読むのが
     // 遅い相手 1 人で `/snapshot` `/profile` が全員に 503 を返し続けることになる
     drop(heavy_guard);
-    let response = respond::render(&reply, heavy_busy, req.method.is_head());
-    client.write_all(response.as_bytes())?;
+    respond::write_to(client, &reply, heavy_busy, req.method.is_head())?;
     client.flush()?;
     // 自分宛ての要求の行は debug (T28.9)。ダッシュボードを開いたままにすると約 1.2 行/秒で
     // コンソールを埋めていた (`PROXY_LOG_LEVEL=debug` にすれば今までどおり見える)

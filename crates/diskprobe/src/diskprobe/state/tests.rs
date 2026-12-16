@@ -78,10 +78,13 @@ fn learn_keeps_a_recent_value_and_reprobes_an_old_one() {
         (s.confirmed, s.cap, s.learned, s.learned_at),
         (800 * MIB, 800 * MIB, Some(800 * MIB), 1_000)
     );
-    // 7 日たったら探り直す (fast なら fast のまま、学んだ値は捨てる)
+    // 7 日たったら探り直す (fast のまま learned は外すが、confirmed / cap は前回の学習値を引き継ぐ)
     let (s, note) = learn(Some(&saved), 1_000 + RELEARN_SECS);
     assert_eq!(note, Note::FastAgain);
-    assert_eq!((s.learned, s.confirmed, s.cap), (None, START, START));
+    assert_eq!(
+        (s.learned, s.confirmed, s.cap),
+        (None, 800 * MIB, 800 * MIB)
+    );
 }
 
 #[test]
@@ -174,4 +177,44 @@ fn learn_resumes_the_slow_probe_otherwise() {
         ..saved
     };
     assert_eq!(learn(Some(&tiny), 9_000).1, Note::Resume(FLOOR));
+}
+
+/// T45.49: 7 日経過後の再学習開始時、前回の学習済み容量が confirmed の起点として引き継がれる。
+#[test]
+fn learn_preserves_learned_floor_when_relearning_after_relearn_secs() {
+    // fast モードで前回の起動から 10 分未満で再起動しても、学習済みからの再学習なら slow へ落とさない
+    let fast_saved = Saved {
+        mode: Mode::Fast,
+        confirmed: 2_048 * MIB,
+        cap: 2_048 * MIB,
+        started_at: 10_000,
+        alive: 10_030,
+        learned: Some(2_048 * MIB),
+        learned_at: 1_000,
+        ..Saved::fresh(0)
+    };
+    let (s, note) = learn(Some(&fast_saved), 1_000 + RELEARN_SECS);
+    assert_eq!(note, Note::FastAgain);
+    assert_eq!(
+        (s.mode, s.learned, s.confirmed, s.cap),
+        (Mode::Fast, None, 2_048 * MIB, 2_048 * MIB)
+    );
+
+    // slow モードの再学習でも前回の学習済み容量を下回らない
+    let slow_saved = Saved {
+        mode: Mode::Slow,
+        confirmed: 1_536 * MIB,
+        cap: 1_536 * MIB,
+        started_at: 10_000,
+        alive: 10_000 + CONFIRM_SECS + 10,
+        learned: Some(1_536 * MIB),
+        learned_at: 1_000,
+        ..Saved::fresh(0)
+    };
+    let (s, note) = learn(Some(&slow_saved), 1_000 + RELEARN_SECS);
+    assert_eq!(note, Note::Resume(1_536 * MIB));
+    assert_eq!(
+        (s.mode, s.learned, s.confirmed, s.cap),
+        (Mode::Slow, None, 1_536 * MIB, 1_536 * MIB)
+    );
 }

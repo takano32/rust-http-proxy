@@ -416,7 +416,73 @@ fn idle_timeout_is_five_minutes_and_worker_exits_after_timeout() {
         }))
         .unwrap();
     done_rx.recv().unwrap();
-    // 期限切れ後にワーカーが終了し、`live` の席が 0 に戻る
+    // 期限切れ後にワーカーが終了し、`live` の席も `idle` の死んだ Sender も 0 に戻る (T45.30)
     handle.join().unwrap();
     assert_eq!(w.live_count(), 0);
+    assert_eq!(
+        w.idle_count(),
+        0,
+        "タイムアウト終了後に死んだ Sender が inner.idle に残らない"
+    );
+}
+
+/// T45.30: 複数ワーカーがタイムアウト終了しても死んだ Sender が一切残らず、後続の仕事が正常に走る。
+#[test]
+fn multiple_timed_out_workers_leave_no_dead_senders() {
+    let w = Arc::new(Workers::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let (tx, rx) = channel::<Job>();
+        let first = tx.clone();
+        {
+            let mut inner = w.inner.locked();
+            inner.live += 1;
+        }
+        let w2 = Arc::clone(&w);
+        handles.push(thread::spawn(move || {
+            let live = Live(w2);
+            worker_loop_with(&live.0, tx, rx, Duration::from_millis(20));
+        }));
+        let (done_tx, done_rx) = mpsc::channel();
+        first
+            .send(Box::new(move || {
+                let _ = done_tx.send(());
+            }))
+            .unwrap();
+        done_rx.recv().unwrap();
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    assert_eq!(w.live_count(), 0);
+    assert_eq!(w.idle_count(), 0);
+
+    // 掃除後のプールに通常の仕事を投げても問題なく完了する
+    let (tx, rx) = mpsc::channel();
+    w.run(Box::new(move || {
+        let _ = tx.send(42);
+    }))
+    .unwrap_or_else(|_| panic!("could not run after idle timeout"));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), 42);
+}
+
+/// T45.6: `run_batch` は複数の仕事を 1 回のロック取得で空きワーカー・新規スレッド・待ち行列へ振り分ける。
+#[test]
+fn run_batch_dispatches_multiple_jobs_with_limit() {
+    let w = Arc::new(Workers::new(2));
+    let done = Arc::new(AtomicUsize::new(0));
+    let mut jobs: Vec<Job> = (0..6)
+        .map(|_| {
+            let done = Arc::clone(&done);
+            Box::new(move || {
+                done.fetch_add(1, Ordering::SeqCst);
+            }) as Job
+        })
+        .collect();
+    let failed = w.run_batch(&mut jobs);
+    assert!(failed.is_empty());
+    assert!(jobs.is_empty());
+    wait_until(|| done.load(Ordering::SeqCst) == 6);
+    assert_eq!(w.queued(), 0);
+    assert!(w.live_count() <= 2);
 }

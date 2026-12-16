@@ -13,9 +13,10 @@
 
 use std::collections::VecDeque;
 
-/// 変動幅を見る窓の長さ (秒)。プローブ回数には [`Margin::with_interval`] が直す
-/// (T29.22 でプローブの既定を 1 → 5 秒にしたので、回数で持つと窓が 5 倍に延びる)。
+/// 変動幅を見る窓の長さ (秒)。実経過秒数で評価するため、プローブ間隔が変わっても窓の長さは一定 (T45.46)。
 const WINDOW_SECS: u64 = 60;
+/// 同じ時刻の連続観測でも履歴が無限に伸びないようにする上限件数。
+const MAX_HISTORY: usize = 128;
 /// 変動幅に掛ける安全係数。
 const VOLATILITY_FACTOR: u64 = 2;
 /// 平穏がこの秒数続くごとにバックオフを減衰させる。
@@ -28,47 +29,47 @@ const BACKOFF_CAP_DIVISOR: u64 = 2;
 
 #[derive(Debug, Clone)]
 pub struct Margin {
-    /// 窓の長さ・減衰・倍にする間隔 (どれもプローブ回数。秒をプローブの間隔で割ったもの)
-    window: usize,
-    decay_every: u64,
-    escalate_every: u64,
-    history: VecDeque<u64>,
+    /// `(観測時刻 epoch 秒, 他者の使用量)` の履歴。最低 2 標本を残し、窓外の古い標本を捨てる (T45.46)。
+    history: VecDeque<(u64, u64)>,
     backoff: u64,
-    calm_ticks: u64,
-    since_escalation: u64,
+    /// 直近の圧迫または減衰の時刻 (epoch 秒)。平穏が [`DECAY_SECS`] 続くごとに減衰する。
+    calm_since: Option<u64>,
+    /// 最後にバックオフを倍増 (または初回設定) した時刻 (epoch 秒)。
+    last_escalation: Option<u64>,
     manual_floor: u64,
 }
 
 impl Margin {
-    /// 1 秒ごとにプローブする前提の版。
+    /// 動的マージンを作る。窓・減衰・エスカレーションはすべて実経過秒数で判定する (T45.46)。
     pub fn new(manual_floor: u64) -> Self {
-        Self::with_interval(manual_floor, 1)
-    }
-
-    /// `interval_secs` 秒ごとにプローブする前提の版 (窓・減衰・倍にする間隔を秒で保つ)。
-    pub fn with_interval(manual_floor: u64, interval_secs: u64) -> Self {
-        let every = |secs: u64| (secs / interval_secs.max(1)).max(1);
-        // 隣り合う差を取るので窓は 2 標本以上
-        let window = every(WINDOW_SECS).max(2) as usize;
-        let escalate_every = every(ESCALATE_SECS);
         Self {
-            window,
-            decay_every: every(DECAY_SECS),
-            escalate_every,
-            history: VecDeque::with_capacity(window + 1),
+            history: VecDeque::with_capacity(16),
             backoff: 0,
-            calm_ticks: 0,
-            since_escalation: escalate_every,
+            calm_since: None,
+            last_escalation: None,
             manual_floor,
         }
     }
 
-    /// 他者の使用量を 1 サンプル記録する。
-    pub fn observe(&mut self, others_used: u64) {
-        if self.history.len() >= self.window {
+    /// 互換コンストラクタ。プローブ間隔は可変になったため、経過秒数ベースで評価する (T45.46)。
+    pub fn with_interval(manual_floor: u64, _interval_secs: u64) -> Self {
+        Self::new(manual_floor)
+    }
+
+    /// 他者の使用量を 1 サンプル記録する (`now` は観測時の epoch 秒)。
+    pub fn observe(&mut self, others_used: u64, now: u64) {
+        self.history.push_back((now, others_used));
+        while self.history.len() > 2
+            && self
+                .history
+                .front()
+                .is_some_and(|&(t, _)| now.saturating_sub(t) >= WINDOW_SECS)
+        {
             self.history.pop_front();
         }
-        self.history.push_back(others_used);
+        while self.history.len() > MAX_HISTORY {
+            self.history.pop_front();
+        }
     }
 
     /// 窓の中で隣り合うサンプル間の差の最大値。
@@ -76,7 +77,7 @@ impl Margin {
         self.history
             .iter()
             .zip(self.history.iter().skip(1))
-            .map(|(a, b)| a.abs_diff(*b))
+            .map(|((_, a), (_, b))| a.abs_diff(*b))
             .max()
             .unwrap_or(0)
     }
@@ -88,13 +89,16 @@ impl Margin {
 
     /// 圧迫を観測した。`initial` は最初のバックオフ量 (例: 全体の 5%)。
     /// 倍にするのは [`ESCALATE_SECS`] 秒に 1 度まで、上限は全体の半分。
-    pub fn on_pressure(&mut self, initial: u64, total: u64) {
-        self.calm_ticks = 0;
-        self.since_escalation += 1;
-        if self.backoff > 0 && self.since_escalation < self.escalate_every {
+    pub fn on_pressure(&mut self, initial: u64, total: u64, now: u64) {
+        self.calm_since = Some(now);
+        if self.backoff > 0
+            && self
+                .last_escalation
+                .is_some_and(|t| now.saturating_sub(t) < ESCALATE_SECS)
+        {
             return;
         }
-        self.since_escalation = 0;
+        self.last_escalation = Some(now);
         self.backoff = self
             .backoff
             .saturating_mul(2)
@@ -102,15 +106,24 @@ impl Margin {
             .min(total / BACKOFF_CAP_DIVISOR);
     }
 
-    /// 圧迫のないプローブが 1 回あった。しばらく続けばバックオフを減衰させる。
-    pub fn on_calm(&mut self) {
-        self.since_escalation = self.since_escalation.saturating_add(1);
+    /// 圧迫のないプローブが 1 回あった。実経過時間が [`DECAY_SECS`] 続くごとにバックオフを減衰させる。
+    pub fn on_calm(&mut self, now: u64) {
         if self.backoff == 0 {
+            self.calm_since = None;
             return;
         }
-        self.calm_ticks += 1;
-        if self.calm_ticks.is_multiple_of(self.decay_every) {
-            self.backoff = self.backoff * 3 / 4;
+        let start = *self.calm_since.get_or_insert(now);
+        let elapsed = now.saturating_sub(start);
+        if elapsed >= DECAY_SECS {
+            let steps = (elapsed / DECAY_SECS).min(64);
+            for _ in 0..steps {
+                self.backoff = self.backoff * 3 / 4;
+            }
+            if self.backoff == 0 {
+                self.calm_since = None;
+            } else {
+                self.calm_since = Some(start.saturating_add(steps.saturating_mul(DECAY_SECS)));
+            }
         }
     }
 
@@ -134,14 +147,17 @@ mod tests {
     fn volatility_tracks_largest_step_in_window() {
         let mut m = Margin::new(0);
         assert_eq!(m.keep_free(0, 0), 0);
+        let mut t = 1_000;
         for v in [100, 120, 90, 300, 310] {
-            m.observe(v * MIB);
+            m.observe(v * MIB, t);
+            t += 1;
         }
         assert_eq!(m.volatility(), 210 * MIB);
         assert_eq!(m.keep_free(0, 0), 420 * MIB);
         // 窓から溢れれば忘れる
         for _ in 0..WINDOW_SECS {
-            m.observe(310 * MIB);
+            m.observe(310 * MIB, t);
+            t += 1;
         }
         assert_eq!(m.volatility(), 0);
     }
@@ -149,8 +165,8 @@ mod tests {
     #[test]
     fn floors_and_hot_cache_win_when_larger() {
         let mut m = Margin::new(50 * MIB);
-        m.observe(0);
-        m.observe(10 * MIB);
+        m.observe(0, 1_000);
+        m.observe(10 * MIB, 1_001);
         assert_eq!(m.keep_free(30 * MIB, 0), 50 * MIB, "manual floor");
         assert_eq!(m.keep_free(80 * MIB, 0), 80 * MIB, "kernel floor");
         assert_eq!(m.keep_free(0, 200 * MIB), 200 * MIB, "hot cache");
@@ -159,50 +175,66 @@ mod tests {
     #[test]
     fn backoff_escalates_once_per_episode_and_decays_when_calm() {
         let mut m = Margin::new(0);
-        m.on_pressure(100 * MIB, 1000 * MIB);
+        let mut t = 1_000;
+        m.on_pressure(100 * MIB, 1000 * MIB, t);
         assert_eq!(m.backoff(), 100 * MIB);
-        // 圧迫が続いても 10 回未満では倍にならない
+        // 圧迫が続いても ESCALATE_SECS 未満では倍にならない
         for _ in 0..5 {
-            m.on_pressure(100 * MIB, 1000 * MIB);
+            t += 1;
+            m.on_pressure(100 * MIB, 1000 * MIB, t);
         }
         assert_eq!(m.backoff(), 100 * MIB);
         for _ in 0..ESCALATE_SECS {
-            m.on_pressure(100 * MIB, 1000 * MIB);
+            t += 1;
+            m.on_pressure(100 * MIB, 1000 * MIB, t);
         }
         assert_eq!(m.backoff(), 200 * MIB);
         for _ in 0..(ESCALATE_SECS * 10) {
-            m.on_pressure(100 * MIB, 1000 * MIB);
+            t += 1;
+            m.on_pressure(100 * MIB, 1000 * MIB, t);
         }
         assert_eq!(m.backoff(), 500 * MIB, "capped at half of total");
         for _ in 0..DECAY_SECS {
-            m.on_calm();
+            t += 1;
+            m.on_calm(t);
         }
         assert_eq!(m.backoff(), 375 * MIB);
         assert_eq!(m.keep_free(0, 0), 375 * MIB);
     }
 
-    /// プローブが 5 秒ごとでも窓・減衰・倍にする間隔は**秒で**同じ (T29.22)。
+    /// プローブ間隔が 5 秒から 30 秒へ変わっても、窓・減衰・エスカレーションは実経過秒数で動く (T45.46)。
     #[test]
-    fn counts_follow_the_probe_interval() {
+    fn variable_probe_interval_preserves_wall_clock_timing() {
         let mut m = Margin::with_interval(0, 5);
-        assert_eq!((m.window, m.decay_every, m.escalate_every), (12, 6, 2));
-        m.observe(0);
-        m.observe(100 * MIB);
-        // 60 秒 = 12 標本で忘れる
-        for _ in 0..12 {
-            m.observe(100 * MIB);
-        }
-        assert_eq!(m.volatility(), 0);
-        m.on_pressure(100 * MIB, 1000 * MIB);
-        m.on_pressure(100 * MIB, 1000 * MIB);
-        assert_eq!(m.backoff(), 100 * MIB, "10 秒 = 2 回未満では倍にならない");
-        m.on_pressure(100 * MIB, 1000 * MIB);
+        // 5 秒間隔で変動を記録し、その後 30 秒間隔に切り替わっても 60 秒で窓から抜ける
+        m.observe(0, 1_000);
+        m.observe(100 * MIB, 1_005);
+        assert_eq!(m.volatility(), 100 * MIB);
+        m.observe(100 * MIB, 1_035);
+        assert_eq!(m.volatility(), 100 * MIB, "35 秒時点ではまだ窓内");
+        m.observe(100 * MIB, 1_065);
+        assert_eq!(m.volatility(), 0, "65 秒時点で最初の段差が窓外へ抜ける");
+
+        // エスカレーション: 5 秒後は倍にならず、10 秒後に倍になる
+        m.on_pressure(100 * MIB, 1000 * MIB, 2_000);
+        assert_eq!(m.backoff(), 100 * MIB);
+        m.on_pressure(100 * MIB, 1000 * MIB, 2_005);
+        assert_eq!(m.backoff(), 100 * MIB);
+        m.on_pressure(100 * MIB, 1000 * MIB, 2_010);
         assert_eq!(m.backoff(), 200 * MIB);
-        for _ in 0..6 {
-            m.on_calm();
-        }
-        assert_eq!(m.backoff(), 150 * MIB, "30 秒 = 6 回の平穏で 3/4");
-        // 窓より長い間隔でも 2 標本は持つ
-        assert_eq!(Margin::with_interval(0, 3600).window, 2);
+
+        // 減衰: 30 秒間隔の 1 回で 3/4 に減衰し、さらに 60 秒飛べば 2 段減衰する
+        m.on_calm(2_040);
+        assert_eq!(m.backoff(), 150 * MIB);
+        m.on_calm(2_100);
+        assert_eq!(m.backoff(), 150 * MIB * 3 / 4 * 3 / 4);
+
+        // 窓より長い間隔でも最新 2 標本は保持する
+        let mut slow = Margin::new(0);
+        slow.observe(0, 10_000);
+        slow.observe(50 * MIB, 13_600);
+        assert_eq!(slow.volatility(), 50 * MIB);
+        slow.observe(50 * MIB, 17_200);
+        assert_eq!(slow.volatility(), 0);
     }
 }

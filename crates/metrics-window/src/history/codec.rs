@@ -6,11 +6,11 @@ use crate::rrd::{Dec, Enc};
 
 /// 標本 1 本の**固定の欄の数** (この順で [`Sample::encode`] が並べる)。
 ///
-/// 版 3 の 1 レコードは 1,024 B ([`crate::rrd::SAMPLE_RECORD`]) で、CRC 4 B を除いた
-/// 1,020 B のうち固定の欄が `SAMPLE_ITEMS × 8 B`、**残りが予備**
+/// 版 4 の 1 レコードは 2,048 B ([`crate::rrd::SAMPLE_RECORD`]。T45.72) で、CRC 4 B を除いた
+/// 2,044 B のうち固定の欄が `SAMPLE_ITEMS × 8 B`、**残りが予備**
 /// ([`SAMPLE_SPARE_ITEMS`] 項目ぶん)。
 ///
-/// **欄を足すときの作法** (T14.14。これを守る限り `.rrd` の版は上がらない =
+/// **欄を足すときの作法** (T14.14 / T45.72。これを守る限り `.rrd` の版は上がらない =
 /// 通算の統計を捨てなくてよい):
 ///
 /// 1. [`Sample`] の**末尾**に欄を足す (手前の欄の位置は絶対に動かさない。動かすと
@@ -21,22 +21,26 @@ use crate::rrd::{Dec, Enc};
 pub const SAMPLE_ITEMS: usize = 126;
 
 /// **版 3 を始めた時点の**固定の欄の数 (T14.14 のときの [`SAMPLE_ITEMS`])。
-///
-/// 「予備は 60 項目ぶん持って始まった」は**版 3 の割り付けについての事実**で、
-/// 欄を足すたびに減ってよい今の予備 ([`SAMPLE_SPARE_ITEMS`]) の話ではない。
-/// T14.14 はそれを `SAMPLE_SPARE_ITEMS >= 60` と書き損ねていて、**4 項目を超えて
-/// 足すと組み立てで落ちた** (T15.0 で式を直した)。
 pub(super) const V3_FIXED_ITEMS: usize = 63;
 
+/// **版 4 を始めた時点の**固定の欄の数 (T45.72 のときの [`SAMPLE_ITEMS`])。
+pub(super) const V4_FIXED_ITEMS: usize = 126;
+
 /// 予備に入る項目数。**これを使い切ったら**版を上げ、[`crate::rrd`] に変換をもう 1 本
-/// 足すことになる (T14.14 の版 2 → 版 3 と同じ手順)。
+/// 足すことになる (T14.14 の版 2 → 版 3、T45.72 の版 3 → 版 4 と同じ手順)。
 pub const SAMPLE_SPARE_ITEMS: usize = ((crate::rrd::SAMPLE_RECORD - 4) - SAMPLE_ITEMS * 8) / 8;
 /// 版 3 を始めた時点の予備 (64 項目)。
-pub const V3_SPARE_ITEMS: usize = ((crate::rrd::SAMPLE_RECORD - 4) - V3_FIXED_ITEMS * 8) / 8;
+pub const V3_SPARE_ITEMS: usize = ((crate::rrd::V3_SAMPLE_RECORD - 4) - V3_FIXED_ITEMS * 8) / 8;
+/// 版 4 を始めた時点の予備 (129 項目。T45.72)。
+pub const V4_SPARE_ITEMS: usize = ((crate::rrd::SAMPLE_RECORD - 4) - V4_FIXED_ITEMS * 8) / 8;
 const _: () = assert!(SAMPLE_ITEMS * 8 <= crate::rrd::SAMPLE_RECORD - 4);
 const _: () = assert!(
     V3_SPARE_ITEMS >= 60,
     "T14.14: 版 3 の割り付けは 60 項目ぶんの予備を持って始まった"
+);
+const _: () = assert!(
+    V4_SPARE_ITEMS >= 120,
+    "T45.72: 版 4 の割り付けは 120 項目以上の予備を持って始まる"
 );
 const _: () = assert!(SAMPLE_SPARE_ITEMS >= 1, "予備を使い切った (版を上げること)");
 

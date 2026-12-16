@@ -469,3 +469,60 @@ fn old_records_without_the_gauge_sums_fold_as_one_sample_each() {
         (0, 0, 0)
     );
 }
+
+/// `History::roll` が `VecDeque` の折り返し境界を跨いでも `Sample::downsample` と完全一致する (T45.66)。
+#[test]
+fn history_roll_matches_downsample_without_vec_across_wrapped_deque() {
+    let h = History::default();
+    let base = 1_700_000_040u64; // 60 の倍数 + 40
+    // VecDeque が必ず 2 スライスに分かれるよう、先頭要素を押し出してから窓を跨ぐ
+    let cap = History::capacity(0);
+    {
+        let mut q = h.rings[0].locked();
+        for i in 0..cap {
+            q.push_back(Sample {
+                t: base.saturating_sub(((cap - i) as u64) * 5),
+                ..Sample::default()
+            });
+        }
+        // pop_front + push_back で head を進めて折り返し状態を作る
+        for _ in 0..10 {
+            q.pop_front();
+        }
+    }
+    let mut expected = Vec::new();
+    for i in 0..12u64 {
+        let mut s = Sample {
+            t: 1_700_000_040 + i * 5,
+            requests: 100 + i * 10,
+            bytes: 10_000 + i * 500,
+            active: (i as usize) + 1,
+            active_max: i + 2,
+            active_peak: i + 3,
+            requests_delta: 10,
+            bytes_delta: 500,
+            errors: i % 3,
+            dns_misses: i % 2,
+            dns_ms_sum: (i % 2) * 15,
+            dns_warm: 20 + i,
+            dns_warm_max: 20 + i,
+            dns_warm_sum: 20 + i,
+            gauge_n: 1,
+            web_dns_slow_misses: i % 4,
+            ..Sample::default()
+        };
+        s.connect.observe(10 + i);
+        // 1_700_000_040 は 60 の倍数なので、12 件すべてが [1_700_000_040, 1_700_000_100) の 1 分窓に入る
+        expected.push(s);
+        h.push(s);
+    }
+    // 1_700_000_100 で [1_700_000_040, 1_700_000_100) の 1 分窓が閉じる
+    let pushed = h.push(Sample {
+        t: 1_700_000_100,
+        gauge_n: 1,
+        ..Sample::default()
+    });
+    let rolled = pushed.minute.expect("1 分窓が閉じる");
+    let want = Sample::downsample(&expected, 1_700_000_040);
+    assert_eq!(rolled, want);
+}

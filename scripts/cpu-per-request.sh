@@ -165,6 +165,30 @@ threads0=$(awk '/^Threads/{print $2}' "/proc/$pid/status")
 # 「5,000 本のトンネルを握っている最中」の姿が見えない (終わるころには片づいている)。
 # 最大と**中央値**の両方を出す: 最大はベンチ終了時の一斉 close で跳ねることがあり、
 # 「握っている間ずっと何本だったか」は中央値の方が素直に出る。
+# `/status` の JSON から指定の鍵を取り出す (整形空白・改行・入れ子に強い。T45.80)
+fetch_status_field() {
+  local field=$1
+  { exec 3<>"/dev/tcp/127.0.0.1/$PORT" &&
+    printf 'GET /status HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\n\r\n' "$PORT" >&3 &&
+    cat <&3; } 2>/dev/null | python3 -c '
+import json, sys
+field = sys.argv[1]
+raw = sys.stdin.read()
+for sep in ("\r\n\r\n", "\n\n"):
+    if sep in raw:
+        raw = raw.split(sep, 1)[1]
+        break
+try:
+    doc = json.loads(raw)
+except ValueError:
+    doc = None
+v = doc.get(field) if isinstance(doc, dict) else None
+if isinstance(v, dict):
+    print(json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+elif isinstance(v, int) and not isinstance(v, bool):
+    print(v)
+' "$field" 2>/dev/null
+}
 # 預かっている接続の数 (`/status` の parked_connections) は 1 秒ごとに最大を取る
 : >"$work/samples"
 echo 0 >"$work/parked.max"
@@ -177,9 +201,7 @@ touch "$work/sampling"
     [ -n "$t" ] && echo "$t" >>"$work/samples"
     i=$((i + 1))
     if [ $((i % 10)) -eq 0 ]; then
-      p=$( { exec 3<>"/dev/tcp/127.0.0.1/$PORT" &&
-             printf 'GET /status HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\n\r\n' "$PORT" >&3 &&
-             cat <&3; } 2>/dev/null | sed -n 's/.*"parked_connections":\([0-9]*\).*/\1/p' | tail -1)
+      p=$(fetch_status_field parked_connections)
       if [ -n "$p" ] && [ "$p" -gt "$pk" ]; then pk=$p; echo "$pk" >"$work/parked.max"; fi
     fi
     sleep 0.1
@@ -199,9 +221,7 @@ read -r u1 s1 < <(awk '{print $14, $15}' "/proc/$pid/stat")
 # デプロイ先に似せた条件と名前宛ての CONNECT では終わる前に 1 回だけ引く (T14.16)。
 ipv6=""
 if [ "$ONLY" = connect-multi ] || [ "${RHP_DEPLOYED_LIKE:-0}" = 1 ]; then
-  ipv6=$( { exec 3<>"/dev/tcp/127.0.0.1/$PORT" &&
-            printf 'GET /status HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nConnection: close\r\n\r\n' "$PORT" >&3 &&
-            cat <&3; } 2>/dev/null | sed -n 's/.*"ipv6":\({[^}]*}\).*/\1/p' | tail -1)
+  ipv6=$(fetch_status_field ipv6)
   ipv6=${ipv6:-"(この版の /status には出ない)"}
 fi
 hwm=$(awk '/^VmHWM/{print $2}' "/proc/$pid/status")

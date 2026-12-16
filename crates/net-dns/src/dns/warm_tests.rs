@@ -580,3 +580,75 @@ fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
     set_resolver_for_test(None);
     clear();
 }
+
+/// T45.12: `dns-refresh` は要求経路より短い専用タイムアウトで打ち切られ、
+/// 遅いリゾルバ応答でも要求経路の `resolver_busy` を 0 のまま維持する。
+#[test]
+fn refresh_uses_dedicated_shorter_timeout_and_preserves_request_slot() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(
+        REFRESH_TIMEOUT_DEFAULT >= Duration::from_secs(3)
+            && REFRESH_TIMEOUT_DEFAULT <= Duration::from_secs(5),
+        "既定の裏引き直しタイムアウトは 3〜5 秒 ({REFRESH_TIMEOUT_DEFAULT:?})"
+    );
+    set_ttl(Duration::from_secs(60));
+    set_timeout(Duration::from_secs(10));
+    set_refresh_timeout(Duration::from_millis(250));
+    let prev_limit = resolver_limit();
+    set_resolver_limit(2);
+    clear();
+
+    fn slow_for_refresh(host: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        if host.contains("slow-refresh") {
+            thread::sleep(Duration::from_millis(800));
+            Ok(vec![IpAddr::from([192, 0, 2, 88])])
+        } else {
+            Ok(vec![IpAddr::from([192, 0, 2, 99])])
+        }
+    }
+    set_resolver_for_test(Some(slow_for_refresh));
+
+    let refresh_host = "t4512-slow-refresh.example";
+    put_addrs(
+        refresh_host,
+        &[IpAddr::from([192, 0, 2, 1])],
+        Duration::ZERO,
+    );
+    let busy_before = resolver_counters().1;
+    let f0 = REFRESH_FAILURES.load(Ordering::Relaxed);
+
+    let t0 = Instant::now();
+    warm::refresh_one(refresh_host, false);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(700),
+        "要求経路 10 秒ではなく専用タイムアウトで打ち切られる ({elapsed:?})"
+    );
+    assert_eq!(REFRESH_FAILURES.load(Ordering::Relaxed), f0 + 1);
+
+    // 遅い refresh ワーカーが 1 枠を占有している間でも、要求経路は残り 1 枠で成功し resolver_busy == 0
+    let (addrs, _, _) = resolve_host_marked("t4512-fast-request.example", 443).unwrap();
+    assert_eq!(addrs, vec![IpAddr::from([192, 0, 2, 99])]);
+
+    // 既に 1 枠埋まっている (cap = 2 なので max_in_flight for refresh = 1) 状態でさらに refresh を呼んでも
+    // 要求経路の枠を奪わず、かつ resolver_busy を増やさない
+    put_addrs(
+        "t4512-slow-refresh-2.example",
+        &[IpAddr::from([192, 0, 2, 2])],
+        Duration::ZERO,
+    );
+    warm::refresh_one("t4512-slow-refresh-2.example", false);
+    assert_eq!(
+        resolver_counters().1 - busy_before,
+        0,
+        "要求経路の resolver_busy は 0 を維持"
+    );
+
+    // 裏のワーカーが終了するのを待ってから後始末
+    thread::sleep(Duration::from_millis(700));
+    set_resolver_for_test(None);
+    set_resolver_limit(prev_limit);
+    set_refresh_timeout(REFRESH_TIMEOUT_DEFAULT);
+    set_timeout(TIMEOUT_DEFAULT);
+    clear();
+}

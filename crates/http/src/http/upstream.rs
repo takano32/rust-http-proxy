@@ -2,12 +2,12 @@
 //! 要求本文の転送、失敗の見分け (接続を掴むまでの内訳は T34.21 で
 //! `metrics::Detail::of_connect` へ移した)。
 
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
 use super::buffers::{CopyBuf, ORIGIN_READ_BUF};
 use crate::Upstream;
-use crate::body::{self, BodyReader, Framing};
+use crate::body::{self, BodyReader, CHUNK_HEAD_MAX, Framing};
 use crate::dns;
 use crate::headers;
 use crate::log_debug;
@@ -52,8 +52,23 @@ pub(super) fn request_head(
     forwarded: &[String],
     conditional: &[String],
 ) -> Vec<u8> {
-    let mut head = format!("{} {} HTTP/1.1\r\n", method, origin.path).into_bytes();
-    head.extend_from_slice(format!("Host: {}\r\n", origin.host_port).as_bytes());
+    // 中間の `format!` 確保を避け、全要素の長さ合計から 1 回で確保する (T45.29)
+    let cap = method.len()
+        + 1
+        + origin.path.len()
+        + " HTTP/1.1\r\nHost: ".len()
+        + origin.host_port.len()
+        + 2
+        + forwarded.iter().map(String::len).sum::<usize>()
+        + conditional.iter().map(|l| l.len() + 2).sum::<usize>()
+        + 2;
+    let mut head = Vec::with_capacity(cap);
+    head.extend_from_slice(method.as_bytes());
+    head.extend_from_slice(b" ");
+    head.extend_from_slice(origin.path.as_bytes());
+    head.extend_from_slice(b" HTTP/1.1\r\nHost: ");
+    head.extend_from_slice(origin.host_port.as_bytes());
+    head.extend_from_slice(b"\r\n");
     for h in forwarded {
         head.extend_from_slice(h.as_bytes());
     }
@@ -120,7 +135,7 @@ pub(super) fn forward_request_body(
         Framing::None | Framing::Close => Ok(0),
         Framing::Length(_) => {
             // io::copy はスタックの 8 KiB で読むため、512 KiB の本文で recvfrom が 66 回出る。
-            // chunked 側と同じ 64 KiB の使い回しバッファで読むと 8 回で済む
+            // chunked 側と同じ 32 KiB の使い回しバッファで読むと回数が減る
             let mut body = BodyReader::new(reader, framing);
             let mut buf = CopyBuf::take();
             let mut guard = rate.guard(Side::RequestBody, conn_id);
@@ -136,24 +151,39 @@ pub(super) fn forward_request_body(
             }
             Ok(*total)
         }
-        Framing::Chunked => {
-            let mut body = BodyReader::new(reader, framing);
-            let mut buf = CopyBuf::take();
-            let mut guard = rate.guard(Side::RequestBody, conn_id);
-            loop {
-                let n = guard
-                    .time(|| body.read(&mut buf))
-                    .map_err(client_body_error)?;
-                if n == 0 {
-                    break;
-                }
-                body::write_chunk(server, &buf[..n])?;
-                *total += n as u64;
-            }
-            body::write_last_chunk(server)?;
-            Ok(*total)
-        }
+        Framing::Chunked => forward_chunked_body(reader, server, total, rate, conn_id),
     }
+}
+
+/// chunked 要求本文を 1 チャンク 1 回の `write_all` にまとめて書き出す (T45.19)。
+///
+/// `CopyBuf` の先頭に [`CHUNK_HEAD_MAX`] バイト、末尾に 2 バイトの余白を残して本文を読み、
+/// 前後にチャンクヘッダーと `\r\n` を書き込んで一括送信することで、バッファ無しの
+/// `OriginStream` に対するシステムコール／TLS レコード分割を 3 回から 1 回へ減らす。
+fn forward_chunked_body<R: BufRead, W: Write>(
+    reader: &mut R,
+    server: &mut W,
+    total: &mut u64,
+    rate: &proxy_base::minrate::MinRate,
+    conn_id: usize,
+) -> io::Result<u64> {
+    let mut body = BodyReader::new(reader, Framing::Chunked);
+    let mut buf = CopyBuf::take();
+    let data_end = buf.len() - 2;
+    let mut guard = rate.guard(Side::RequestBody, conn_id);
+    loop {
+        let n = guard
+            .time(|| body.read(&mut buf[CHUNK_HEAD_MAX..data_end]))
+            .map_err(client_body_error)?;
+        if n == 0 {
+            break;
+        }
+        let frame = body::frame_chunk_in_place(&mut buf, CHUNK_HEAD_MAX, n);
+        server.write_all(frame)?;
+        *total += n as u64;
+    }
+    body::write_last_chunk(server)?;
+    Ok(*total)
 }
 
 /// クライアントの本文を読む側で起きた誤り (T27.8)。オリジンとの読み書きの失敗 (502) と分けて、
@@ -246,10 +276,46 @@ mod tests {
             text
         );
         let plain = request_head("GET", &origin(), &["A: b\r\n".to_string()], &cond);
+        // T45.29: 事前容量確保で長さと容量が一致する
+        assert_eq!(plain.capacity(), plain.len());
         assert_eq!(
             String::from_utf8(plain).unwrap(),
             "GET /p?q=1 HTTP/1.1\r\nHost: h.example:8080\r\nA: b\r\nIf-None-Match: \"e\"\r\n\r\n"
         );
+    }
+
+    /// T45.19: `forward_chunked_body` は 1 チャンクを 1 回の `write` で書き出す。
+    #[test]
+    fn forward_chunked_body_writes_one_call_per_chunk() {
+        struct CountingSink {
+            buf: Vec<u8>,
+            writes: usize,
+        }
+        impl Write for CountingSink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.buf.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let raw = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
+        let mut reader = BufReader::new(&raw[..]);
+        let mut sink = CountingSink {
+            buf: Vec::new(),
+            writes: 0,
+        };
+        let mut total = 0u64;
+        let rate = proxy_base::minrate::MinRate::default();
+        let n = forward_chunked_body(&mut reader, &mut sink, &mut total, &rate, 1).unwrap();
+        assert_eq!(n, 9);
+        assert_eq!(total, 9);
+        assert_eq!(sink.buf, b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n");
+        // 2 チャンク (各 1 回) + 終端チャンク 1 回 = 計 3 回 (従来は 2*3 + 1 = 7 回)
+        assert_eq!(sink.writes, 3);
     }
 
     /// クライアントの本文の誤りの印は種類を保ち、ほかの誤りと見分けられる。

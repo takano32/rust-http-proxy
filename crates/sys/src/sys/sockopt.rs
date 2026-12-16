@@ -214,6 +214,24 @@ pub fn set_keepalive(_fd: RawFd, _idle: u32, _intvl: u32, _count: u32) -> io::Re
     ))
 }
 
+/// TCP keepalive (`SO_KEEPALIVE`) を無効にする (T45.17)。
+///
+/// 待ち受けソケットで `.env` 再読込により `PROXY_TCP_KEEPALIVE=off` へ切り替えたとき、
+/// および切り替え前にバックログへ入った接続から継承分を落とすときに呼ぶ。
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+pub fn disable_keepalive(fd: RawFd) -> io::Result<()> {
+    let off: c_int = 0;
+    set(fd, consts::SOL_SOCKET, keepalive::SO_KEEPALIVE, &off)
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+pub fn disable_keepalive(_fd: RawFd) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "SO_KEEPALIVE is only known for aarch64 and x86_64",
+    ))
+}
+
 /// いま当たっている keepalive を読み戻す (`getsockopt` 4 回)。
 ///
 /// 使うのは**テストと診断だけ**で、接続の経路からは呼ばない。

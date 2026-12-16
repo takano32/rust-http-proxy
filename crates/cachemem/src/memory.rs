@@ -126,12 +126,14 @@ impl MemTier {
             return Some(0);
         }
         let capacity = self.capacity();
-        let inflight = self
+        if self
             .inflight
-            .fetch_add(bytes, Ordering::Relaxed)
-            .saturating_add(bytes);
-        if inflight > capacity {
-            self.release_inflight(bytes);
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                let next = v.saturating_add(bytes);
+                (next <= capacity).then_some(next)
+            })
+            .is_err()
+        {
             return None;
         }
         Some(self.make_room(capacity))
@@ -179,6 +181,15 @@ impl MemTier {
     pub fn peek(&self, key: CacheKey) -> Option<(u64, Meta)> {
         let store = self.store.locked();
         store.get(key).map(|e| (e.data.len() as u64, e.meta))
+    }
+
+    /// 複数キーの存在確認を 1 回のロックで行う (T45.54)。
+    pub fn contains_batch(&self, keys: &[CacheKey]) -> Vec<bool> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let store = self.store.locked();
+        keys.iter().map(|&k| store.get(k).is_some()).collect()
     }
 
     /// 全エントリを消し、件数を返す。
@@ -337,4 +348,42 @@ fn evict_over(
         evicted += 1;
     }
     evicted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(expires_at: u64) -> Meta {
+        Meta {
+            stored_at: 1_000,
+            expires_at,
+            validators: false,
+        }
+    }
+
+    #[test]
+    fn contains_batch_matches_individual_lookups() {
+        let tier = MemTier::new(false);
+        tier.set_capacity(1024 * 1024);
+        let k1 = CacheKey(1);
+        let k2 = CacheKey(2);
+        let k3 = CacheKey(3);
+        tier.insert(k1, Arc::new(vec![1; 16]), meta(2_000), 1);
+        tier.insert(k3, Arc::new(vec![3; 16]), meta(2_000), 2);
+        assert_eq!(tier.contains_batch(&[k1, k2, k3]), vec![true, false, true]);
+        assert!(tier.contains_batch(&[]).is_empty());
+    }
+
+    #[test]
+    fn reserve_inflight_rejects_over_capacity_without_modifying_count() {
+        let tier = MemTier::new(false);
+        tier.set_capacity(100);
+        assert_eq!(tier.reserve_inflight(60), Some(0));
+        assert_eq!(tier.inflight_bytes(), 60);
+        assert_eq!(tier.reserve_inflight(50), None);
+        assert_eq!(tier.inflight_bytes(), 60);
+        tier.release_inflight(60);
+        assert_eq!(tier.inflight_bytes(), 0);
+    }
 }

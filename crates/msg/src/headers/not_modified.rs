@@ -14,6 +14,9 @@ const NOT_UPDATED_BY_304: &[&str] = &[
     "set-cookie2",
 ];
 
+/// スタックに収める 304 ヘッダー行の上限 (T45.27)。通常の 304 はこの枠内でヒープ確保なしに収まる。
+const INLINE_FRESH: usize = 32;
+
 /// `head` (状態行 + ヘッダー + 空行) の末尾に、`not_modified` (オリジンの 304 の先頭) の
 /// `Set-Cookie` / `Set-Cookie2` の行を足したもの (T29.0)。再検証した要求のクライアントへ配る
 /// 写しだけに使い、保存する先頭には入れない。足す行が無ければ `None`。
@@ -53,8 +56,26 @@ pub fn merge_not_modified(stored: &[u8], not_modified: &[u8]) -> Option<Vec<u8>>
         NOT_UPDATED_BY_304,
         &[] as &[&str],
     );
-    let updated = |name: &str| response_lines(&fresh).any(|(k, _)| k.eq_ignore_ascii_case(name));
-    response_lines(&fresh).next()?;
+    // `fresh` の走査は 1 回だけにとどめ、UTF-8 再検証と行分割の反復をなくす (T45.27)
+    let mut inline = [("", ""); INLINE_FRESH];
+    let mut spill: Vec<(&str, &str)> = Vec::new();
+    let mut n_fresh = 0usize;
+    for pair in response_lines(&fresh) {
+        if n_fresh < INLINE_FRESH {
+            inline[n_fresh] = pair;
+        } else {
+            spill.push(pair);
+        }
+        n_fresh += 1;
+    }
+    if n_fresh == 0 {
+        return None;
+    }
+    let inline = &inline[..n_fresh.min(INLINE_FRESH)];
+    let updated = |name: &str| {
+        inline.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+            || spill.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
     let mut out = Vec::with_capacity(stored.len() + fresh.len());
     // 状態行は保存済みのもの (304 の状態行は写さない)
     let status_end = stored
@@ -76,7 +97,7 @@ pub fn merge_not_modified(stored: &[u8], not_modified: &[u8]) -> Option<Vec<u8>>
         out.extend_from_slice(v.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    for (k, v) in response_lines(&fresh) {
+    for &(k, v) in inline.iter().chain(spill.iter()) {
         out.extend_from_slice(k.as_bytes());
         out.extend_from_slice(b": ");
         out.extend_from_slice(v.as_bytes());

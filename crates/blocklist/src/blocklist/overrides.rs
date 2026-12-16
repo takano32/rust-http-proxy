@@ -1,6 +1,7 @@
 //! 手動の上書き (一時的な許可 / 拒否)。状態ファイルの固定 256 スロットに置き、
 //! いっぱいなら最も古いものを潰す。一覧より優先し、親ドメインにも効く。
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -59,6 +60,8 @@ impl Override {
 }
 
 static OVERRIDES: RwLock<Vec<Override>> = RwLock::new(Vec::new());
+/// 上書き件数 (T45.41: 0 件の既定経路で `OVERRIDES` の `RwLock` を取らずに抜けるため)。
+static OVERRIDE_LEN: AtomicUsize = AtomicUsize::new(0);
 static STORE: std::sync::OnceLock<Arc<persist::Store>> = std::sync::OnceLock::new();
 
 /// 状態ファイルをつなぎ、保存されていた上書きを読み戻す。
@@ -73,6 +76,7 @@ pub fn set_store(store: Arc<persist::Store>) {
     list.sort_by_key(|o| o.created);
     let n = list.len();
     *OVERRIDES.write_locked() = list;
+    OVERRIDE_LEN.store(n, Ordering::Release);
     let _ = STORE.set(store);
     if n > 0 {
         log_info!(None, "blocklist: {} manual overrides restored", n);
@@ -118,6 +122,7 @@ pub fn set_override(host: &str, block: bool, ttl: Duration) -> Override {
         st.write_override(slot, &o.encode());
     }
     list.push(o.clone());
+    OVERRIDE_LEN.store(list.len(), Ordering::Release);
     o
 }
 
@@ -129,6 +134,7 @@ pub fn clear_override(host: &str) -> bool {
         return false;
     };
     let o = list.remove(pos);
+    OVERRIDE_LEN.store(list.len(), Ordering::Release);
     if let Some(st) = STORE.get() {
         st.clear_override(o.slot);
     }
@@ -148,13 +154,16 @@ pub fn overrides() -> Vec<Override> {
     v
 }
 
-/// 上書きが 1 つも登録されていないか。
+/// 上書きが 1 つも登録されていないか (`AtomicUsize` でロックを取らずに判定。T45.41)。
 pub(super) fn is_empty() -> bool {
-    OVERRIDES.read_locked().is_empty()
+    OVERRIDE_LEN.load(Ordering::Acquire) == 0
 }
 
 /// このホストか親ドメインに生きている上書きがあれば、それが拒否かどうか。
 pub(super) fn lookup(host: &str) -> Option<bool> {
+    if is_empty() {
+        return None;
+    }
     let list = OVERRIDES.read_locked();
     if list.is_empty() {
         // 上書きが 1 つも無いのが普通。ここで壁時計を引かない
@@ -175,6 +184,7 @@ pub(super) fn lookup(host: &str) -> Option<bool> {
 #[cfg(test)]
 pub(super) fn clear_all() {
     OVERRIDES.write_locked().clear();
+    OVERRIDE_LEN.store(0, Ordering::Release);
 }
 
 #[cfg(test)]

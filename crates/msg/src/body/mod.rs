@@ -19,6 +19,6 @@ mod tests;
 pub use framing::{BadLength, Framing, ResponseScan};
 pub use range::{RangeSpec, parse_range};
 pub use reader::{
-    BodyReader, MAX_CHUNK_SIZE_LINE, MAX_TRAILER_BYTES, MAX_TRAILER_LINE, drain, write_chunk,
-    write_last_chunk,
+    BodyReader, CHUNK_HEAD_MAX, MAX_CHUNK_SIZE_LINE, MAX_TRAILER_BYTES, MAX_TRAILER_LINE, drain,
+    frame_chunk_in_place, write_chunk, write_last_chunk,
 };

@@ -90,3 +90,34 @@ fn when_every_candidate_fails_the_last_failure_is_returned() {
     let mut race = Race::new(&addrs, Duration::ZERO, Duration::from_secs(1), fake);
     assert_eq!(race.run().unwrap_err().to_string(), "port 4");
 }
+
+/// T45.34: 1 本目のスレッド起動が失敗してもパニックせず、即座に次の候補へ進んで成功できる。
+#[test]
+fn spawn_failure_does_not_panic_and_falls_back_to_next_candidate() {
+    let addrs = [addr(1), addr(2)];
+    FAIL_NEXT_SPAWNS.set(1);
+    let t0 = Instant::now();
+    let mut race = Race::new(&addrs, Duration::from_secs(5), Duration::from_secs(1), fake);
+    let (index, got) = race.run().expect("2 本目の候補が繋がる");
+    assert_eq!((index, got), (1, 2));
+    assert!(!race.timed_out);
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "1 本目の起動失敗後は間隔を待たずに 2 本目を試す"
+    );
+    assert_eq!(FAIL_NEXT_SPAWNS.get(), 0);
+}
+
+/// T45.34: 全候補でスレッド起動が失敗してもパニックせず、エラーを返して終了する (無期限設定でも止まらない)。
+#[test]
+fn all_spawn_failures_return_error_without_panicking() {
+    let addrs = [addr(1), addr(2)];
+    for timeout in [Duration::from_secs(5), Duration::ZERO] {
+        FAIL_NEXT_SPAWNS.set(2);
+        let mut race = Race::new(&addrs, timeout, Duration::from_millis(50), fake);
+        let err = race.run().expect_err("全候補の起動失敗はエラー");
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(!race.timed_out);
+        assert_eq!(FAIL_NEXT_SPAWNS.get(), 0);
+    }
+}

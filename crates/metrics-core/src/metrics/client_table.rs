@@ -157,34 +157,66 @@ impl Metrics {
             .collect()
     }
 
+    /// 要求数の多い上位 `n` 件の接続元を、[`ClientStats`] (`targets` / `agents` を含む) を
+    /// 一切複製せずに `(&str, &HostStats)` で順に渡す (`.rrd` 永続化・`/metrics` 向け。T45.60)。
+    ///
+    /// 並びは [`Self::clients_sorted`] の先頭 `n` 件と完全一致する (要求数降順、同点は名前昇順)。
+    /// **鍵を握ったまま `f` を呼ぶ**ので、`f` は軽く (システムコールはしない) すること。
+    pub fn visit_top_clients(&self, n: usize, mut f: impl FnMut(&str, &HostStats)) {
+        if n == 0 {
+            return;
+        }
+        let clients = self.clients.locked();
+        let mut v: Vec<(&String, &ClientStats)> = clients.iter().collect();
+        let cmp = |a: &(&String, &ClientStats), b: &(&String, &ClientStats)| {
+            cmp_client_ref(a, b, ClientSort::Requests)
+        };
+        if v.len() > n {
+            v.select_nth_unstable_by(n - 1, cmp);
+            v.truncate(n);
+        }
+        v.sort_by(cmp);
+        for (k, s) in v {
+            f(k, s.stats());
+        }
+    }
+
+    /// 鍵を選んで並べた接続元の個票から、上位 `n` 件だけを複製して返す (`/status` 向け。T45.60)。
+    ///
+    /// 並びと内容は [`Self::clients_sorted_by`] の先頭 `n` 件と完全一致し、上位 `n` 件以外の
+    /// `ClientStats` (`targets` / `agents` を含む) は複製しない。
+    pub fn clients_top_by(&self, sort: ClientSort, n: usize) -> Vec<(String, ClientStats)> {
+        if n == 0 {
+            return Vec::new();
+        }
+        let clients = self.clients.locked();
+        let mut v: Vec<(&String, &ClientStats)> = clients.iter().collect();
+        let cmp =
+            |a: &(&String, &ClientStats), b: &(&String, &ClientStats)| cmp_client_ref(a, b, sort);
+        if v.len() > n {
+            v.select_nth_unstable_by(n - 1, cmp);
+            v.truncate(n);
+        }
+        v.sort_by(cmp);
+        v.into_iter().map(|(k, s)| (k.clone(), s.clone())).collect()
+    }
+
+    /// 指定した接続元 `ip` の個票だけを複製して返す (`/explain/client` 向け。T45.61)。
+    ///
+    /// 鍵は完全一致 (`/recent?client=` と同じ)。表全体は複製もソートもしない。
+    pub fn client_stats(&self, ip: &str) -> Option<ClientStats> {
+        self.clients.locked().get(ip).cloned()
+    }
+
     /// 鍵を選んで並べた接続元の個票 (`/clients` と `/status` の `clients[]`。T14.7)。
     ///
     /// **同点は要求数 → 名前で崩す**ので、どの鍵でも順序は 1 つに決まる
     /// ([`Metrics::hosts_sorted_by`] と同じ作法。テストが順序で書ける)。
     pub fn clients_sorted_by(&self, sort: ClientSort) -> Vec<(String, ClientStats)> {
         let clients = self.clients.locked();
-        let mut v: Vec<(String, ClientStats)> = clients
-            .iter()
-            .map(|(k, s)| (k.clone(), s.clone()))
-            .collect();
-        v.sort_by(|a, b| {
-            let tie =
-                b.1.stats()
-                    .requests
-                    .cmp(&a.1.stats().requests)
-                    .then_with(|| a.0.cmp(&b.0));
-            match sort {
-                ClientSort::Requests => tie,
-                ClientSort::Recent => b.1.stats().last_seen.cmp(&a.1.stats().last_seen).then(tie),
-                ClientSort::Targets => {
-                    b.1.distinct_targets()
-                        .cmp(&a.1.distinct_targets())
-                        .then(tie)
-                }
-                ClientSort::Literal => b.1.literal_targets().cmp(&a.1.literal_targets()).then(tie),
-            }
-        });
-        v
+        let mut v: Vec<(&String, &ClientStats)> = clients.iter().collect();
+        v.sort_by(|a, b| cmp_client_ref(a, b, sort));
+        v.into_iter().map(|(k, s)| (k.clone(), s.clone())).collect()
     }
 
     /// **初めて見た時刻がこの窓の中にある接続元だけ**を拾う (T14.54 の規則 6)。
@@ -227,5 +259,109 @@ impl Metrics {
         let over = found.len().saturating_sub(max);
         found.truncate(max);
         (found, over)
+    }
+}
+
+#[inline]
+fn cmp_client_ref(
+    a: &(&String, &ClientStats),
+    b: &(&String, &ClientStats),
+    sort: ClientSort,
+) -> std::cmp::Ordering {
+    let tie =
+        b.1.stats()
+            .requests
+            .cmp(&a.1.stats().requests)
+            .then_with(|| a.0.cmp(b.0));
+    match sort {
+        ClientSort::Requests => tie,
+        ClientSort::Recent => b.1.stats().last_seen.cmp(&a.1.stats().last_seen).then(tie),
+        ClientSort::Targets => {
+            b.1.distinct_targets()
+                .cmp(&a.1.distinct_targets())
+                .then(tie)
+        }
+        ClientSort::Literal => b.1.literal_targets().cmp(&a.1.literal_targets()).then(tie),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **T45.60**: `visit_top_clients` と `clients_top_by` は `clients_sorted` / `clients_sorted_by` の
+    /// 先頭 `n` 件と完全に一致する。
+    #[test]
+    fn visit_top_clients_and_clients_top_by_match_full_sort() {
+        let m = Metrics::new();
+        for i in 0..30usize {
+            let ip = format!("198.51.100.{i}");
+            let count = (i * 7) % 13 + 1;
+            for j in 0..count {
+                let target = if j % 3 == 0 {
+                    "93.184.216.34:443".to_string()
+                } else {
+                    format!("h{j}.example:443")
+                };
+                m.record_client_at(
+                    &ip,
+                    HostOutcome::Bypass,
+                    100,
+                    (10, 90),
+                    None,
+                    Some(&target),
+                    1_700_000_000 + (i as u64) * 10 + j as u64,
+                );
+            }
+        }
+        for n in [0, 1, 5, 10, 30, 50] {
+            let mut visited = Vec::new();
+            m.visit_top_clients(n, |k, s| visited.push((k.to_string(), s.clone())));
+            let expected: Vec<_> = m.clients_sorted().into_iter().take(n).collect();
+            assert_eq!(visited, expected, "visit_top_clients(n={n})");
+
+            for sort in [
+                ClientSort::Requests,
+                ClientSort::Recent,
+                ClientSort::Targets,
+                ClientSort::Literal,
+            ] {
+                let top = m.clients_top_by(sort, n);
+                let full: Vec<_> = m.clients_sorted_by(sort).into_iter().take(n).collect();
+                assert_eq!(top.len(), full.len(), "clients_top_by({sort:?}, {n})");
+                for ((k1, s1), (k2, s2)) in top.iter().zip(full.iter()) {
+                    assert_eq!(k1, k2);
+                    assert_eq!(s1.stats(), s2.stats());
+                    assert_eq!(s1.distinct_targets(), s2.distinct_targets());
+                    assert_eq!(s1.literal_targets(), s2.literal_targets());
+                }
+            }
+        }
+    }
+
+    /// **T45.61**: `client_stats(ip)` は一致する接続元だけを返し、未登録なら `None`。
+    #[test]
+    fn client_stats_returns_only_exact_match() {
+        let m = Metrics::new();
+        m.record_client(
+            "192.0.2.10",
+            HostOutcome::Bypass,
+            42,
+            (10, 32),
+            None,
+            Some("a.example:443"),
+        );
+        m.record_client(
+            "192.0.2.20",
+            HostOutcome::Bypass,
+            99,
+            (20, 79),
+            None,
+            Some("b.example:443"),
+        );
+        let got = m.client_stats("192.0.2.10").expect("present");
+        assert_eq!(got.stats().requests, 1);
+        assert_eq!(got.stats().bytes, 42);
+        assert!(m.client_stats("192.0.2.99").is_none());
     }
 }

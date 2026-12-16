@@ -105,10 +105,9 @@ impl TlsClient {
     }
 
     fn open(verify: bool, ca_file: Option<&Path>) -> Result<Option<Loaded>, String> {
-        let Some(api) = Api::load() else {
+        let Some(api) = Api::get() else {
             return Ok(None);
         };
-        let api: &'static Api = Box::leak(Box::new(api));
         // SAFETY: 以下はすべて OpenSSL の公開 API を正しい引数で呼ぶだけ。
         unsafe {
             let ctx = (api.ctx_new)((api.tls_client_method)());
@@ -120,6 +119,13 @@ impl TlsClient {
                 ctx,
                 SSL_CTRL_SET_MIN_PROTO_VERSION,
                 TLS1_2_VERSION,
+                ptr::null_mut(),
+            );
+            // T45.39: アイドル接続の OpenSSL 内部バッファを解放し、再ネゴシエーション等を自動再試行させる
+            (api.ctx_ctrl)(
+                ctx,
+                SSL_CTRL_MODE,
+                SSL_MODE_RELEASE_BUFFERS | SSL_MODE_AUTO_RETRY,
                 ptr::null_mut(),
             );
             if verify {
@@ -286,6 +292,18 @@ mod tests {
             Ok(None) => eprintln!("skipping: libssl not found"),
             Ok(Some(_)) => panic!("should fail to load a missing CA file"),
             Err(e) => assert!(e.contains("CA"), "{}", e),
+        }
+    }
+
+    /// T45.40: `TlsClient::load` を複数回呼んでも `Api` の初期化 (`dlopen`/`dlsym`) は 1 回しか走らない。
+    #[test]
+    fn api_is_loaded_once_across_multiple_clients() {
+        let _ = TlsClient::load(true, None);
+        let _ = TlsClient::load(false, None);
+        let _ = TlsClient::load(true, None);
+        assert_eq!(Api::load_count(), 1);
+        if let (Some(a), Some(b)) = (Api::get(), Api::get()) {
+            assert!(std::ptr::eq(a, b));
         }
     }
 }

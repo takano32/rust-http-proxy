@@ -98,9 +98,15 @@ impl ShotTally {
         let (mut connects, mut https) = (0u32, 0u32);
         for slot in rows {
             *by_client.entry(slot.client.as_str()).or_insert(0) += 1;
-            let target = slot.target.locked().clone();
-            if !target.is_empty() {
-                *by_target.entry(target).or_insert(0) += 1;
+            {
+                let target = slot.target.locked();
+                if !target.is_empty() {
+                    if let Some(n) = by_target.get_mut(target.as_str()) {
+                        *n += 1;
+                    } else {
+                        by_target.insert(target.to_string(), 1);
+                    }
+                }
             }
             states[slot.state() as usize] += 1;
             if slot.is_connect() {

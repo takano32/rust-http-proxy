@@ -350,3 +350,112 @@ fn unchanged_streak_scales_effective_ttl_and_refresh_after_with_cap() {
     let l = look(&mut e, t0 + secs(240));
     assert!(matches!(l.found, Some(Looked::Served(_))));
 }
+
+/// T45.11: `serve_stale` 窓 + 猶予を過ぎた長期未使用エントリを掃除し、`last_win_v6` 記憶を持つ行は
+/// `IDLE_MAX` (24 時間) まで保持してから掃除する。`serve_stale` 窓内・warm・refreshing・負の行は残す。
+#[test]
+fn sweep_idle_entries_reclaims_long_idle_and_keeps_serve_stale_and_family_until_24h() {
+    let now = Instant::now();
+    let stale_window = secs(21_600); // 6h
+    let mut table = HashMap::new();
+
+    // 1. serve_stale 窓内 (5h 前解決・5h 未使用) -> 残す
+    let mut within_stale = answered(now - secs(5 * 3600));
+    within_stale.last_used = now - secs(5 * 3600);
+    table.insert("within-stale.example".to_string(), within_stale);
+
+    // 2. serve_stale 超過 (7h 前解決) だが猶予内 (idle 7h < 8h) -> 残す
+    let mut in_grace = answered(now - secs(7 * 3600));
+    in_grace.last_used = now - secs(7 * 3600);
+    table.insert("in-grace.example".to_string(), in_grace);
+
+    // 3. serve_stale + 猶予超過 (9h 未使用)・族の記憶なし -> 掃除対象
+    let mut old_no_v6 = answered(now - secs(9 * 3600));
+    old_no_v6.last_used = now - secs(9 * 3600);
+    table.insert("old-no-v6.example".to_string(), old_no_v6);
+
+    // 4. 12h 未使用だが `last_win_v6` 記憶あり (24h 未満) -> 残す
+    let mut mid_with_v6 = answered(now - secs(12 * 3600));
+    mid_with_v6.last_used = now - secs(12 * 3600);
+    mid_with_v6.last_win_v6 = Some(false);
+    table.insert("mid-with-v6.example".to_string(), mid_with_v6);
+
+    // 5. 25h 未使用で `last_win_v6` 記憶あり (24h 超過) -> 掃除対象
+    let mut very_old_v6 = answered(now - secs(25 * 3600));
+    very_old_v6.last_used = now - secs(25 * 3600);
+    very_old_v6.last_win_v6 = Some(true);
+    table.insert("very-old-v6.example".to_string(), very_old_v6);
+
+    // 6. 族の記憶のみの行: 12h は残し、25h は掃除
+    let mut fam_mid = Entry::empty(now - secs(12 * 3600), Some(true));
+    fam_mid.last_used = now - secs(12 * 3600);
+    table.insert("fam-mid.example".to_string(), fam_mid);
+
+    let mut fam_old = Entry::empty(now - secs(25 * 3600), Some(false));
+    fam_old.last_used = now - secs(25 * 3600);
+    table.insert("fam-old.example".to_string(), fam_old);
+
+    // 7. warm / refreshing の行は古くても残す
+    let mut warm_old = answered(now - secs(30 * 3600));
+    warm_old.last_used = now - secs(30 * 3600);
+    warm_old.warm = true;
+    table.insert("warm-old.example".to_string(), warm_old);
+
+    let mut ref_old = answered(now - secs(30 * 3600));
+    ref_old.last_used = now - secs(30 * 3600);
+    ref_old.refreshing = true;
+    table.insert("ref-old.example".to_string(), ref_old);
+
+    // 8. 負のキャッシュ専用行は `sweep_expired_negatives_in` の責務なので触らない
+    let mut neg_old = Entry::empty(now - secs(30 * 3600), None);
+    neg_old.last_used = now - secs(30 * 3600);
+    neg_old.failed_at = Some((now - secs(30 * 3600), io::ErrorKind::Other, "err".into()));
+    table.insert("neg-old.invalid".to_string(), neg_old);
+
+    let swept = sweep_idle_entries_in(&mut table, now, stale_window);
+    assert_eq!(swept, 3);
+    assert!(!table.contains_key("old-no-v6.example"));
+    assert!(!table.contains_key("very-old-v6.example"));
+    assert!(!table.contains_key("fam-old.example"));
+    assert!(table.contains_key("within-stale.example"));
+    assert!(table.contains_key("in-grace.example"));
+    assert!(table.contains_key("mid-with-v6.example"));
+    assert!(table.contains_key("fam-mid.example"));
+    assert!(table.contains_key("warm-old.example"));
+    assert!(table.contains_key("ref-old.example"));
+    assert!(table.contains_key("neg-old.invalid"));
+}
+
+/// T45.11: 表満杯時の追い出し (`evict_oldest_in`) は、答えの無い行 → `serve_stale` 超過行 → 有効行の順に落とす。
+#[test]
+fn evict_oldest_in_prioritizes_empty_then_past_serve_stale_then_active() {
+    let now = Instant::now();
+    let stale_window = secs(21_600);
+    let mut table = HashMap::new();
+
+    // 答えの無い行 (新しくても最優先で落ちる)
+    table.insert(
+        "empty.invalid".to_string(),
+        Entry::empty(now - secs(10), None),
+    );
+
+    // serve_stale 超過行 (答えはあるが 7h 前)
+    let mut past_stale = answered(now - secs(7 * 3600));
+    past_stale.last_used = now - secs(100);
+    table.insert("past-stale.example".to_string(), past_stale);
+
+    // 有効行 (last_used がもっと古くても serve_stale 内なので最後に残る)
+    let mut active = answered(now - secs(1000));
+    active.last_used = now - secs(500);
+    table.insert("active.example".to_string(), active);
+
+    evict_oldest_in(&mut table, now, stale_window);
+    assert!(!table.contains_key("empty.invalid"), "1 回目は答えの無い行");
+
+    evict_oldest_in(&mut table, now, stale_window);
+    assert!(
+        !table.contains_key("past-stale.example"),
+        "2 回目は serve_stale 超過行"
+    );
+    assert!(table.contains_key("active.example"), "有効行が残る");
+}

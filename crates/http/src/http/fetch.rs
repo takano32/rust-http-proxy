@@ -38,6 +38,7 @@ pub(super) struct Fetched {
 /// 304 の `ETag` が保存済みの `ETag` と違う (比べるのは弱い印 `W/` を外して)、または `ETag` で比べられず
 /// `Last-Modified` が両方にあって違うときに真。validator の無い 304 と、比べる相手が保存済みに無いときは偽
 /// (今までどおり延ばす)。`reply::not_modified_selects` より甘い: こちらは「延ばしてはいけない」の判定
+#[cfg(test)]
 pub(super) fn not_modified_conflicts(
     cached: &freshness::CachedHead,
     pairs_304: &[(String, String)],
@@ -54,6 +55,27 @@ pub(super) fn not_modified_conflicts(
     }
     match (value("last-modified"), cached.last_modified.as_deref()) {
         (Some(got), Some(have)) => got != have.trim_ascii(),
+        _ => false,
+    }
+}
+
+/// `not_modified_conflicts` の生の応答先頭バイト列版 (`response_pairs` による複製なし。T45.18)。
+pub(super) fn not_modified_conflicts_head(cached: &freshness::CachedHead, head_304: &[u8]) -> bool {
+    fn weak(v: &str) -> &str {
+        let t = v.trim_ascii();
+        t.strip_prefix("W/").unwrap_or(t)
+    }
+    if let (Some(got), Some(have)) = (
+        headers::response_value(head_304, "etag"),
+        cached.etag.as_deref(),
+    ) {
+        return weak(got) != weak(have);
+    }
+    match (
+        headers::response_value(head_304, "last-modified"),
+        cached.last_modified.as_deref(),
+    ) {
+        (Some(got), Some(have)) => got.trim_ascii() != have.trim_ascii(),
         _ => false,
     }
 }
@@ -178,10 +200,7 @@ pub(super) fn fetch(
         let again = reused && retryable && !interim_sent && attempt == 1;
         let verdict = judge(result, again, |head| {
             cs.stale.as_ref().is_some_and(|(entry, _)| {
-                not_modified_conflicts(
-                    &freshness::parse_cached_head(&entry.head),
-                    &headers::response_pairs(head),
-                )
+                not_modified_conflicts_head(&freshness::parse_cached_head(&entry.head), head)
             })
         });
         match verdict {

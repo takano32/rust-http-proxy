@@ -198,6 +198,14 @@ pub(super) fn learn(saved: Option<&Saved>, now: u64) -> (Saved, Note) {
         return (p, Note::LearnedEarlier(l));
     }
     if saved.mode == Mode::Fast {
+        if let Some(l) = saved.learned {
+            // RELEARN_SECS 経過後の再学習: 前回の学習済み容量を confirmed の起点に引き継ぎ、
+            // 既存キャッシュの即時追い出しを防ぐ
+            let base = l.max(START);
+            p.confirmed = base;
+            p.cap = base;
+            return (p, Note::FastAgain);
+        }
         if stopped_early {
             // fast で伸ばしている間に止められた = Wings がディレクトリサイズで止めるホスト。
             // 以後は緩やかな探索に切り替える
@@ -248,7 +256,11 @@ fn learn_slow(saved: &Saved, now: u64, stopped_early: bool, mut p: Saved) -> (Sa
         p.cap = START;
         return (p, Note::SlowAgain);
     }
-    p.confirmed = saved.cap.max(saved.confirmed).max(FLOOR);
+    p.confirmed = saved
+        .cap
+        .max(saved.confirmed)
+        .max(saved.learned.unwrap_or(0))
+        .max(FLOOR);
     p.cap = p.confirmed;
     (p, Note::Resume(p.cap))
 }

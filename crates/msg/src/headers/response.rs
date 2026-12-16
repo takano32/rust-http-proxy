@@ -175,13 +175,13 @@ fn write_response_lines(
                 let cont = line.trim_ascii();
                 if !cont.is_empty() {
                     let clean = clean_value(cont);
-                    let mut piece = Vec::with_capacity(clean.len() + 1);
-                    piece.push(b' ');
-                    piece.extend_from_slice(clean.as_bytes());
-                    let added = piece.len();
-                    out.splice(pos..pos, piece);
-                    // 複数行の継続が逆順にならないよう、次の挿入位置を末尾へ進める (T44.2)
-                    fold_at = Some(pos + added);
+                    // `pos` は直前に書き出した `\r\n` の直前 (`out.len() - 2`) なので、
+                    // 末尾を切り戻して追記すれば中間 `Vec` 確保も `splice` も要らない (T45.24)
+                    out.truncate(pos);
+                    out.push(b' ');
+                    out.extend_from_slice(clean.as_bytes());
+                    fold_at = Some(out.len());
+                    out.extend_from_slice(b"\r\n");
                 }
             }
             continue;

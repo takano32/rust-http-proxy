@@ -222,7 +222,7 @@ pub const KEYS: [&str; 59] = [
 ///   (粗い解像度へは窓の最後の値で畳む。再起動をまたぐと段差が 1 つ出る)
 /// - `delta` … **その区間に起きたぶん**だけ (粗い解像度へは足し合わせ)
 /// - `gauge` … その瞬間の値 (粗い解像度へは平均。山は消える)。
-///   **上限の列 (`max_fds`) だけは窓の最後の値**で畳む ([`Sample::downsample`]。
+///   **上限の列 (`max_fds`) だけは窓の最後の値**で畳む ([`Sample::downsample_iter`]。
 ///   `RLIMIT_NOFILE` はほぼ定数で、平均にすると上限が変わった瞬間だけ中途半端な数になる)
 /// - `peak` … その区間の最大 (粗い解像度へも最大)
 /// - `buckets` … **入れ子の配列**。要素ごとに足して畳む
@@ -389,91 +389,149 @@ impl Sample {
     /// 60 秒の行をどれも同じ重みで平均していたので、途中で欠けた分も同じ重みだった)。
     /// `dns_warm` は合計 (`dns_warm_sum`) を持つので `round(Σ合計 / Σ標本数)` で**真の平均 ±0.5**。
     /// ほかの 8 つは 60 秒の行の平均が丸めてあるので、1 時間の行は最悪 ±1.0。
+    #[cfg(test)]
     pub(super) fn downsample(window: &[Sample], t: u64) -> Sample {
-        let last = window.last().copied().unwrap_or_default();
-        // この行に畳む 5 秒の標本の数 (古いレコードは 1 行 = 1 本)
-        let gauge_n: u64 = window.iter().map(Sample::gauge_weight).sum();
+        Self::downsample_iter(window.iter(), t).unwrap_or(Sample {
+            t,
+            ..Sample::default()
+        })
+    }
+
+    /// イテレータから `Vec<Sample>` を確保せずに直接 1 パスで畳み込む (T45.66)。
+    /// 要素が 0 件なら `None` を返す。
+    pub(super) fn downsample_iter<'a>(
+        iter: impl Iterator<Item = &'a Sample>,
+        t: u64,
+    ) -> Option<Sample> {
+        let mut last: Option<&Sample> = None;
+        let mut gauge_n: u64 = 0;
+        let mut active_sum: u128 = 0;
+        let mut mem_used_sum: u128 = 0;
+        let mut mem_limit_sum: u128 = 0;
+        let mut disk_used_sum: u128 = 0;
+        let mut disk_limit_sum: u128 = 0;
+        let mut rss_sum: u128 = 0;
+        let mut threads_sum: u128 = 0;
+        let mut fds_sum: u128 = 0;
+        let mut dns_warm_sum: u64 = 0;
+        let mut errors: u64 = 0;
+        let mut dns_misses: u64 = 0;
+        let mut dns_ms_sum: u64 = 0;
+        let mut active_max: u64 = 0;
+        let mut threads_max: u64 = 0;
+        let mut fds_max: u64 = 0;
+        let mut requests_delta: u64 = 0;
+        let mut bytes_delta: u64 = 0;
+        let mut active_peak: u64 = 0;
+        let mut dns_warm_max: u64 = 0;
+        let mut dns_fail_misses: u64 = 0;
+        let mut other_port_attempts: u64 = 0;
+        let mut other_port_errors: u64 = 0;
+        let mut dns_fail_ms_sum: u64 = 0;
+        let mut web_dns_misses: u64 = 0;
+        let mut web_dns_ms_sum: u64 = 0;
+        let mut known_peer_web_errors: u64 = 0;
+        let mut web_dns_slow_misses: u64 = 0;
+        let mut folded = Folded::default();
+
+        for s in iter {
+            last = Some(s);
+            let w = s.gauge_weight();
+            let w128 = w as u128;
+            gauge_n += w;
+            active_sum += s.active as u128 * w128;
+            mem_used_sum += s.mem_used as u128 * w128;
+            mem_limit_sum += s.mem_limit as u128 * w128;
+            disk_used_sum += s.disk_used as u128 * w128;
+            disk_limit_sum += s.disk_limit as u128 * w128;
+            rss_sum += s.rss as u128 * w128;
+            threads_sum += s.threads as u128 * w128;
+            fds_sum += s.fds as u128 * w128;
+            dns_warm_sum += s.dns_warm_total();
+            errors += s.errors;
+            dns_misses += s.dns_misses;
+            dns_ms_sum += s.dns_ms_sum;
+            active_max = active_max.max(s.active_max);
+            threads_max = threads_max.max(s.threads_max);
+            fds_max = fds_max.max(s.fds_max);
+            requests_delta += s.requests_delta;
+            bytes_delta += s.bytes_delta;
+            active_peak = active_peak.max(s.active_peak);
+            dns_warm_max = dns_warm_max.max(s.dns_warm_max.max(s.dns_warm));
+            dns_fail_misses += s.dns_fail_misses;
+            other_port_attempts += s.other_port_attempts;
+            other_port_errors += s.other_port_errors;
+            dns_fail_ms_sum += s.dns_fail_ms_sum;
+            web_dns_misses += s.web_dns_misses;
+            web_dns_ms_sum += s.web_dns_ms_sum;
+            known_peer_web_errors += s.known_peer_web_errors;
+            web_dns_slow_misses += s.web_dns_slow_misses;
+            folded.push(s);
+        }
+
+        let last = last?;
         let n = gauge_n.max(1) as u128;
         let round = |total: u128| ((total + n / 2) / n) as u64;
-        let avg = |f: fn(&Sample) -> u64| {
-            round(
-                window
-                    .iter()
-                    .map(|s| f(s) as u128 * s.gauge_weight() as u128)
-                    .sum::<u128>(),
-            )
-        };
-        let dns_warm_sum: u64 = window.iter().map(Sample::dns_warm_total).sum();
-        let max = |f: fn(&Sample) -> u64| window.iter().map(f).max().unwrap_or(0);
-        let sum = |f: fn(&Sample) -> u64| window.iter().map(f).sum::<u64>();
-        // 区間の値 (応答時間の分布・エラーの原因) は足し合わせる (畳む段。T34.28)
-        let Folded {
-            connect,
-            forward,
-            wait,
-            excess,
-            conn_excess,
-            errors_by_cause,
-        } = Folded::of(window);
-        Sample {
+        Some(Sample {
             t,
             requests: last.requests,
             bytes: last.bytes,
-            active: avg(|s| s.active as u64) as usize,
+            active: round(active_sum) as usize,
             hits: last.hits,
             misses: last.misses,
             stores: last.stores,
             evictions: last.evictions,
-            mem_used: avg(|s| s.mem_used),
-            mem_limit: avg(|s| s.mem_limit),
-            disk_used: avg(|s| s.disk_used),
-            disk_limit: avg(|s| s.disk_limit),
-            rss: avg(|s| s.rss),
-            connect,
-            forward,
-            errors: sum(|s| s.errors),
-            errors_by_cause,
-            dns_misses: sum(|s| s.dns_misses),
-            dns_ms_sum: sum(|s| s.dns_ms_sum),
-            threads: avg(|s| s.threads),
-            fds: avg(|s| s.fds),
+            mem_used: round(mem_used_sum),
+            mem_limit: round(mem_limit_sum),
+            disk_used: round(disk_used_sum),
+            disk_limit: round(disk_limit_sum),
+            rss: round(rss_sum),
+            connect: folded.connect,
+            forward: folded.forward,
+            errors,
+            errors_by_cause: folded.errors_by_cause,
+            dns_misses,
+            dns_ms_sum,
+            threads: round(threads_sum),
+            fds: round(fds_sum),
             // 上限は `gauge` だが**窓の最後の値** (`RLIMIT_NOFILE` はほぼ定数。
             // [`KEY_KINDS`] の `gauge` の行に但し書きがある)
             max_fds: last.max_fds,
-            active_max: max(|s| s.active_max),
-            threads_max: max(|s| s.threads_max),
-            fds_max: max(|s| s.fds_max),
+            active_max,
+            threads_max,
+            fds_max,
             // 累計カウンタなので窓の最後の値 (`requests` と同じ。ブラウザ側で差分を取る)
             evicted_idle: last.evicted_idle,
-            wait,
+            wait: folded.wait,
             // warm な名前の**件数のゲージ**。平均で畳むのは、受け入れ基準の
             // 「`refreshes/h ÷ その時間の平均 warm`」がそのまま読めるようにするため。
             // T16.0 から平均は合計 ÷ 標本数 (行ごとの丸めを重ねない)
             dns_warm: round(dns_warm_sum as u128),
             // 区間の値なので足し合わせ (通算の `requests` / `bytes` とは畳み方が違う)
-            requests_delta: sum(|s| s.requests_delta),
-            bytes_delta: sum(|s| s.bytes_delta),
+            requests_delta,
+            bytes_delta,
             // 山なので最大 (平均に畳むと消える。`active_max` と同じ扱い)
-            active_peak: max(|s| s.active_peak),
+            active_peak,
             // T16.0。古いレコードは `dns_warm_max` が 0 なので、平均の値を下限にする
-            dns_warm_max: max(|s| s.dns_warm_max.max(s.dns_warm)),
+            dns_warm_max,
             dns_warm_sum,
             gauge_n,
-            excess,
-            dns_fail_misses: sum(|s| s.dns_fail_misses),
-            conn_excess,
-            other_port_attempts: sum(|s| s.other_port_attempts),
-            other_port_errors: sum(|s| s.other_port_errors),
-            dns_fail_ms_sum: sum(|s| s.dns_fail_ms_sum),
-            web_dns_misses: sum(|s| s.web_dns_misses),
-            web_dns_ms_sum: sum(|s| s.web_dns_ms_sum),
-            known_peer_web_errors: sum(|s| s.known_peer_web_errors),
-            web_dns_slow_misses: sum(|s| s.web_dns_slow_misses),
-        }
+            excess: folded.excess,
+            dns_fail_misses,
+            conn_excess: folded.conn_excess,
+            other_port_attempts,
+            other_port_errors,
+            dns_fail_ms_sum,
+            web_dns_misses,
+            web_dns_ms_sum,
+            known_peer_web_errors,
+            web_dns_slow_misses,
+        })
     }
 }
 
-/// 粗い解像度へ畳むときの、区間の値の足し合わせ (T34.28 で [`Sample::downsample`] から割った「畳む段」)。
+/// 粗い解像度へ畳むときの、区間の値の足し合わせ (T34.28 で [`Sample::downsample_iter`] から割った「畳む段」)。
+#[derive(Default)]
 struct Folded {
     connect: Window,
     forward: Window,
@@ -484,32 +542,18 @@ struct Folded {
 }
 
 impl Folded {
-    fn of(window: &[Sample]) -> Folded {
-        let mut connect = Window::default();
-        let mut forward = Window::default();
-        // 利用者が待つ時間も区間の値なので `connect` と同じ畳み方 (T15.0)
-        let mut wait = Window::default();
-        // 「確立 − RTT」も区間の値 (T28.45)
-        let mut excess = Window::default();
-        let mut conn_excess = Window::default();
-        let mut errors_by_cause = [0u64; crate::metrics::ERR_CAUSES];
-        for s in window {
-            connect.merge(&s.connect);
-            forward.merge(&s.forward);
-            wait.merge(&s.wait);
-            excess.merge(&s.excess);
-            conn_excess.merge(&s.conn_excess);
-            for (a, b) in errors_by_cause.iter_mut().zip(s.errors_by_cause.iter()) {
-                *a += *b;
-            }
-        }
-        Folded {
-            connect,
-            forward,
-            wait,
-            excess,
-            conn_excess,
-            errors_by_cause,
+    fn push(&mut self, s: &Sample) {
+        self.connect.merge(&s.connect);
+        self.forward.merge(&s.forward);
+        self.wait.merge(&s.wait);
+        self.excess.merge(&s.excess);
+        self.conn_excess.merge(&s.conn_excess);
+        for (a, b) in self
+            .errors_by_cause
+            .iter_mut()
+            .zip(s.errors_by_cause.iter())
+        {
+            *a += *b;
         }
     }
 }

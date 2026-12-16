@@ -31,9 +31,10 @@ pub fn accept_encoding_variant(value: Option<&str>) -> String {
                 return None;
             }
             let zero_q = parts.any(|p| {
-                let p = p.trim();
-                p.strip_prefix("q=")
-                    .is_some_and(|q| q.trim().parse::<f64>().is_ok_and(|q| q <= 0.0))
+                p.split_once('=').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("q")
+                        && v.trim().parse::<f64>().is_ok_and(|q| q <= 0.0)
+                })
             });
             (!zero_q).then_some(name)
         })

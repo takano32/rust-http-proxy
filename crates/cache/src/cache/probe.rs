@@ -93,8 +93,8 @@ fn next_probe_interval(
     }
 }
 
-/// 自分以外の使用量を測り直す時期か (T32.20)。`since` は前回から経ったティック、
-/// `fast` / `slow` は短い / 長い間隔のティック数、`hurry` は ENOSPC の後、
+/// 自分以外の使用量を測り直す時期か (T32.20・T45.46)。`since` は前回から経った秒数、
+/// `fast` / `slow` は短い / 長い間隔 (秒)、`hurry` は ENOSPC の後、
 /// `estimate` は悲観的に見積もった割当の使用量。
 fn others_due_at(since: u64, fast: u64, slow: u64, hurry: bool, estimate: u64, quota: u64) -> bool {
     if since >= slow {
@@ -128,31 +128,37 @@ struct MemBudget {
 ///
 /// マージンは観測で動くので `&mut` で受ける: ホストの PSI はホスト側のマージンにだけ、
 /// cgroup の PSI は cgroup 側にだけ効かせる (cgroup に PSI が無ければホストの PSI を見る)。
-fn mem_budget_for(m: &MemSnapshot, owned: u64, percent: u8, margins: &mut Margins) -> MemBudget {
+fn mem_budget_for(
+    m: &MemSnapshot,
+    owned: u64,
+    percent: u8,
+    margins: &mut Margins,
+    now: u64,
+) -> MemBudget {
     // 最も厳しい cgroup (コンテナならこれが効く)
     let cg = m.cgroups.iter().min_by_key(|c| c.limit).copied();
-    margins.host.observe(m.used().saturating_sub(owned));
+    margins.host.observe(m.used().saturating_sub(owned), now);
     if let Some(cg) = cg {
         // 取り返せるファイルの頁は使用に数えない (T43.0。予算の式と同じ量を見る)
         margins
             .cgroup
-            .observe(cg.unreclaimable.saturating_sub(owned));
+            .observe(cg.unreclaimable.saturating_sub(owned), now);
     }
     // ホストの PSI はホスト側のマージンにだけ、cgroup の PSI は cgroup 側にだけ効かせる
     if m.host_pressure() {
         margins
             .host
-            .on_pressure(percent_of(m.total, BACKOFF_PERCENT), m.total);
+            .on_pressure(percent_of(m.total, BACKOFF_PERCENT), m.total, now);
     } else {
-        margins.host.on_calm();
+        margins.host.on_calm(now);
     }
     if let Some(cg) = cg {
         if m.cgroup_pressure().unwrap_or_else(|| m.host_pressure()) {
             margins
                 .cgroup
-                .on_pressure(percent_of(cg.limit, BACKOFF_PERCENT), cg.limit);
+                .on_pressure(percent_of(cg.limit, BACKOFF_PERCENT), cg.limit, now);
         } else {
-            margins.cgroup.on_calm();
+            margins.cgroup.on_calm(now);
         }
     }
     let host_floor =
@@ -192,6 +198,7 @@ struct DiskBudget {
 /// `f` は分母にするファイルシステム (割当があれば割当で計算した値)、`real` は割当で
 /// 計算しているときの実際のファイルシステム (その空きは超えられない)。`enospc` は
 /// 前回からキャッシュの書き込みが ENOSPC に当たったか。
+#[allow(clippy::too_many_arguments)]
 fn disk_budget_for(
     f: &FsInfo,
     real: Option<&FsInfo>,
@@ -200,13 +207,18 @@ fn disk_budget_for(
     enospc: bool,
     quota: DiskQuota,
     margin: &mut Margin,
+    now: u64,
 ) -> DiskBudget {
-    margin.observe(f.used.saturating_sub(owned));
+    margin.observe(f.used.saturating_sub(owned), now);
     let floor = floor_for(f.total, DISK_FLOOR);
     if enospc {
-        margin.on_pressure(percent_of(f.total, BACKOFF_PERCENT).max(floor), f.total);
+        margin.on_pressure(
+            percent_of(f.total, BACKOFF_PERCENT).max(floor),
+            f.total,
+            now,
+        );
     } else {
-        margin.on_calm();
+        margin.on_calm(now);
     }
     let keep = margin.keep_free(floor, 0);
     let what = match quota {
@@ -214,9 +226,10 @@ fn disk_budget_for(
         _ => "filesystem",
     };
     let mut cap = budget::disk_budget(owned, f, percent, keep);
-    // 割当で計算していても、実際のファイルシステムの空きは超えられない
+    // 割当で計算していても、実際のファイルシステムの空きは超えられない。
+    // 実 FS 側はクォータ由来の変動幅・バックオフを混ぜず安全床のみで判定する (T45.55)
     if let Some(real) = real {
-        let real_keep = margin.keep_free(floor_for(real.total, DISK_FLOOR), 0);
+        let real_keep = floor_for(real.total, DISK_FLOOR);
         cap = cap.min(budget::disk_budget(owned, real, percent, real_keep));
     }
     DiskBudget {
@@ -227,23 +240,18 @@ fn disk_budget_for(
 }
 
 impl Cache {
-    fn ticks_per(&self, secs: u64) -> u64 {
-        let interval = self.cfg.probe_interval.as_secs().max(1);
-        (secs / interval).max(1)
-    }
-
     /// 1 回分のプローブ処理。`new()` の直後とバックグラウンドスレッドから呼ばれる。
     pub fn probe_tick(&self) {
         let _ = self.probe_tick_inner();
     }
 
-    /// 1 回分のプローブ処理を行い、次回までの適応的な待ち時間を返す (T44.7)。
+    /// 1 回分のプローブ処理を行い、次回までの適応的な待ち時間を返す (T44.7・T45.46)。
     fn probe_tick_inner(&self) -> Duration {
         if !self.cfg.enabled {
             return self.cfg.probe_interval;
         }
-        let tick = self.ticks.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.others_due(tick) {
+        let now = self.now();
+        if self.others_due(now) {
             self.refresh_other_disk_usage();
         }
 
@@ -258,8 +266,9 @@ impl Cache {
         let evicted = self.enforce_budget();
         self.count_evictions(evicted);
 
-        if tick.is_multiple_of(self.ticks_per(SWEEP_INTERVAL_SECS)) {
-            let now = self.now();
+        let last_sweep = self.last_sweep_at.load(Ordering::Relaxed);
+        if now.saturating_sub(last_sweep) >= SWEEP_INTERVAL_SECS {
+            self.last_sweep_at.store(now, Ordering::Relaxed);
             let max_stale = self.cfg.max_stale.as_secs();
             let n = self.mem.sweep(now, max_stale) + self.disk.sweep(now, max_stale);
             if n > 0 {
@@ -269,12 +278,10 @@ impl Cache {
 
         let enospc = self.disk_enospc_seen.swap(false, Ordering::Relaxed);
         if pressure || enospc {
-            self.backoff_until.store(
-                tick + self.ticks_per(PRESSURE_BACKOFF_SECS),
-                Ordering::Relaxed,
-            );
+            self.backoff_until
+                .store(now.saturating_add(PRESSURE_BACKOFF_SECS), Ordering::Relaxed);
         }
-        if self.cfg.reserve.is_on() && tick >= self.backoff_until.load(Ordering::Relaxed) {
+        if self.cfg.reserve.is_on() && now >= self.backoff_until.load(Ordering::Relaxed) {
             let m = self.mem.fill_ballast(mem_ceiling);
             let d = self.disk.fill_ballast(disk_ceiling);
             if m + d > 0 {
@@ -336,11 +343,11 @@ impl Cache {
     /// (プローブごとの増えだけを足し、減ったぶんは引かない = 同じファイルシステムの別の所で
     /// 消されても、割当の下で書かれたかもしれない量を見失わない) と自分の持ち分を足す。
     /// statvfs は予算の計算で毎ティック読んでいるので、ここで増えるシステムコールは無い
-    fn others_due(&self, tick: u64) -> bool {
+    fn others_due(&self, now: u64) -> bool {
         let DiskQuota::Fixed(quota) = self.quota else {
             return false;
         };
-        let since = tick.saturating_sub(self.others_walked_at.load(Ordering::Relaxed));
+        let since = now.saturating_sub(self.others_walked_at.load(Ordering::Relaxed));
         let grown = self.fs_grown.load(Ordering::Relaxed);
         let estimate = self
             .other_disk_usage
@@ -349,9 +356,9 @@ impl Cache {
             .saturating_add(self.disk.owned());
         others_due_at(
             since,
-            self.ticks_per(OTHERS_INTERVAL_SECS),
-            self.ticks_per(OTHERS_SLOW_SECS),
-            tick < self.others_hurry_until.load(Ordering::Relaxed),
+            OTHERS_INTERVAL_SECS,
+            OTHERS_SLOW_SECS,
+            now < self.others_hurry_until.load(Ordering::Relaxed),
             estimate,
             quota,
         )
@@ -368,8 +375,7 @@ impl Cache {
         let fs_used = sysinfo::fs_info(self.disk.dir()).map_or(0, |f| f.used);
         self.fs_used.store(fs_used, Ordering::Relaxed);
         self.fs_grown.store(0, Ordering::Relaxed);
-        self.others_walked_at
-            .store(self.ticks.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.others_walked_at.store(self.now(), Ordering::Relaxed);
     }
 
     /// Pterodactyl の上で、ディスクの割当が分からないまま `auto` で動いているか。
@@ -412,14 +418,16 @@ impl Cache {
         let enospc = self.disk.take_enospc();
 
         // --- 決める ---
+        let now = self.now();
         let mut margins = self.margins.locked();
-        let (mem_cap, mem_detail) = self.decide_mem(&mut snap, &mut margins);
+        let (mem_cap, mem_detail) = self.decide_mem(&mut snap, &mut margins, now);
         let (disk_cap, entry_cap, disk_detail) = self.decide_disk(
             &mut snap,
             &mut margins,
             unknown_quota,
             quota.is_some(),
             enospc,
+            now,
         );
         drop(margins);
 
@@ -441,12 +449,13 @@ impl Cache {
         &self,
         snap: &mut Snapshot,
         margins: &mut Margins,
+        now: u64,
     ) -> (u64, Option<(&'static str, f64)>) {
         match self.cfg.mem_limit {
             Limit::Fixed(b) => (b, None),
             Limit::Auto { percent } => match &snap.mem {
                 Some(m) => {
-                    let b = mem_budget_for(m, self.mem.owned(), percent, margins);
+                    let b = mem_budget_for(m, self.mem.owned(), percent, margins, now);
                     snap.mem_keep_free = b.keep_free;
                     snap.cgroup_keep_free = b.cgroup_keep_free;
                     (b.cap, Some(b.detail))
@@ -475,12 +484,13 @@ impl Cache {
         unknown_quota: bool,
         has_quota: bool,
         enospc: u64,
+        now: u64,
     ) -> (u64, Option<u64>, Option<(&'static str, f64)>) {
         if !self.disk.is_ready() {
             return (0, None, None);
         }
         if unknown_quota {
-            return self.decide_probed_disk(margins);
+            return self.decide_probed_disk();
         }
         let percent = match self.cfg.disk_limit {
             Limit::Fixed(b) => return (b, None, None),
@@ -517,14 +527,13 @@ impl Cache {
             enospc > 0,
             self.quota,
             &mut margins.disk,
+            now,
         );
         if enospc > 0 {
             self.disk_enospc_seen.store(true, Ordering::Relaxed);
-            // 割当の下の自分以外の量は、しばらく短い間隔で測り直す (T32.20)
-            self.others_hurry_until.store(
-                self.ticks.load(Ordering::Relaxed) + self.ticks_per(OTHERS_SLOW_SECS),
-                Ordering::Relaxed,
-            );
+            // 割当の下の自分以外の量は、しばらく短い間隔で測り直す (T32.20・T45.46)
+            self.others_hurry_until
+                .store(now.saturating_add(OTHERS_SLOW_SECS), Ordering::Relaxed);
             log_info!(
                 None,
                 "disk is full ({} ENOSPC on cache writes): backing off",
@@ -536,19 +545,16 @@ impl Cache {
     }
 
     /// 割当が分からない Pterodactyl での上限 (探索中ならその結果、無ければ固定の小さな上限)。
-    fn decide_probed_disk(
-        &self,
-        margins: &mut Margins,
-    ) -> (u64, Option<u64>, Option<(&'static str, f64)>) {
+    fn decide_probed_disk(&self) -> (u64, Option<u64>, Option<(&'static str, f64)>) {
         let mut probe = self.disk_probe.locked();
         let Some(pr) = probe.as_mut() else {
             return (PTERODACTYL_UNKNOWN_QUOTA_DISK, None, None);
         };
         let (confirmed, mut cap) =
             pr.tick(self.now(), self.disk.owned(), self.disk.take_fill_failed());
-        // 実際のファイルシステムの空きは超えられない
+        // 実際のファイルシステムの空きは超えられない (実 FS 側は安全床のみで判定。T45.55)
         if let Some(real) = sysinfo::fs_info(self.disk.dir()) {
-            let real_keep = margins.disk.keep_free(floor_for(real.total, DISK_FLOOR), 0);
+            let real_keep = floor_for(real.total, DISK_FLOOR);
             cap = cap.min(budget::disk_budget(
                 self.disk.owned(),
                 &real,
@@ -609,291 +615,4 @@ impl Cache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn others_are_walked_every_ten_minutes_unless_near_the_quota_or_after_enospc() {
-        // 5 秒ごとのプローブ: 短い間隔 12 ティック、長い間隔 120 ティック (T32.20)
-        let (fast, slow, q) = (12, 120, 1000);
-        // 割当から遠い (50%) うちは 60 秒経っても測らず、600 秒で測る
-        assert!(!others_due_at(12, fast, slow, false, 500, q));
-        assert!(!others_due_at(119, fast, slow, false, 500, q));
-        assert!(others_due_at(120, fast, slow, false, 500, q));
-        // 80% 以上なら 60 秒ごと (それより短くはしない)
-        assert!(!others_due_at(11, fast, slow, false, 800, q));
-        assert!(others_due_at(12, fast, slow, false, 800, q));
-        // ENOSPC の後も 60 秒ごと
-        assert!(others_due_at(12, fast, slow, true, 0, q));
-        assert!(!others_due_at(5, fast, slow, true, 0, q));
-    }
-
-    const GIB: u64 = 1 << 30;
-
-    fn margins() -> Margins {
-        Margins {
-            host: Margin::with_interval(0, 5),
-            cgroup: Margin::with_interval(0, 5),
-            disk: Margin::with_interval(0, 5),
-        }
-    }
-
-    fn mem(total: u64, available: u64) -> MemSnapshot {
-        MemSnapshot {
-            total,
-            available,
-            active_file: 0,
-            min_free: 0,
-            cgroups: Vec::new(),
-            pressure: None,
-        }
-    }
-
-    const HOT: sysinfo::MemPressure = sysinfo::MemPressure {
-        some_avg10: 50.0,
-        full_avg10: 10.0,
-    };
-    const CALM: sysinfo::MemPressure = sysinfo::MemPressure {
-        some_avg10: 0.0,
-        full_avg10: 0.0,
-    };
-
-    fn cgroup(
-        limit: u64,
-        usage: u64,
-        pressure: Option<sysinfo::MemPressure>,
-    ) -> sysinfo::CgroupMem {
-        sysinfo::CgroupMem {
-            limit,
-            usage,
-            unreclaimable: usage,
-            pressure,
-        }
-    }
-
-    /// 床は「全体の 1%」「絶対量」「全体の 1/10」の 3 形 (T34.81)。
-    #[test]
-    fn the_floor_takes_one_of_three_shapes() {
-        // 大きな資源: 全体の 1% が絶対量より大きい
-        assert_eq!(floor_for(1024 * GIB, 256 * MIB), 1024 * GIB / 100);
-        // 中くらい: 絶対量
-        assert_eq!(floor_for(10 * GIB, 256 * MIB), 256 * MIB);
-        // 小さな資源: 絶対量は全体の 1/10 で頭打ち (床が全部を食わない)
-        assert_eq!(floor_for(GIB, 256 * MIB), GIB / 10);
-    }
-
-    /// cgroup も PSI も無ければ、ホストの床だけで決まる (T34.81)。
-    #[test]
-    fn without_cgroup_or_psi_the_host_floor_decides() {
-        let mut mg = margins();
-        let m = mem(10 * GIB, 6 * GIB);
-        let b = mem_budget_for(&m, GIB, 100, &mut mg);
-        let floor = floor_for(10 * GIB, MEM_FLOOR);
-        assert_eq!(b.keep_free, floor);
-        assert_eq!(b.cgroup_keep_free, 0);
-        assert_eq!(b.cap, budget::mem_budget(GIB, &m, 100, floor, 0));
-        assert_eq!(b.detail, ("system memory", m.used_percent()));
-        assert_eq!(mg.host.backoff(), 0);
-        assert_eq!(mg.cgroup.backoff(), 0);
-    }
-
-    /// cgroup が無くホストの PSI が熱ければ、ホスト側だけが退く (T34.81)。
-    #[test]
-    fn host_psi_without_cgroup_backs_off_only_the_host() {
-        let mut mg = margins();
-        let mut m = mem(10 * GIB, 6 * GIB);
-        m.pressure = Some(HOT);
-        let b = mem_budget_for(&m, GIB, 100, &mut mg);
-        assert_eq!(mg.host.backoff(), percent_of(10 * GIB, BACKOFF_PERCENT));
-        assert_eq!(
-            mg.cgroup.backoff(),
-            0,
-            "cgroup が無ければ cgroup 側は触らない"
-        );
-        assert_eq!(b.keep_free, percent_of(10 * GIB, BACKOFF_PERCENT));
-    }
-
-    /// cgroup があれば cgroup の床と使用率を出し、PSI が無ければどちらも退かない (T34.81)。
-    #[test]
-    fn a_cgroup_without_psi_adds_its_own_floor() {
-        let mut mg = margins();
-        let mut m = mem(64 * GIB, 60 * GIB);
-        m.cgroups.push(cgroup(4 * GIB, GIB, None));
-        // 緩い方の cgroup は見ない (最も厳しい 1 つだけ)
-        m.cgroups.push(cgroup(8 * GIB, 7 * GIB, None));
-        let b = mem_budget_for(&m, 0, 100, &mut mg);
-        let cg_floor = floor_for(4 * GIB, MEM_FLOOR);
-        assert_eq!(b.cgroup_keep_free, cg_floor);
-        assert_eq!(b.detail, ("container memory", 25.0));
-        assert_eq!(b.cap, budget::mem_budget(0, &m, 100, b.keep_free, cg_floor));
-        assert_eq!(mg.host.backoff(), 0);
-        assert_eq!(mg.cgroup.backoff(), 0);
-    }
-
-    /// cgroup の使用量は取り返せない分で見る: ページキャッシュがどれだけ溜まっても予算・使用率・
-    /// 変動幅はそれに引きずられない (T43.0)。
-    #[test]
-    fn a_cgroup_is_measured_without_its_reclaimable_page_cache() {
-        let limit = 256 * MIB;
-        let mut cached = mem(64 * GIB, 40 * GIB);
-        let mut cg = cgroup(limit, 217 * MIB, None);
-        cg.unreclaimable = 32 * MIB;
-        cached.cgroups.push(cg);
-        let mut lean = mem(64 * GIB, 40 * GIB);
-        lean.cgroups.push(cgroup(limit, 32 * MIB, None));
-        let (mut a, mut b) = (margins(), margins());
-        let with_cache = mem_budget_for(&cached, 0, 100, &mut a);
-        let without = mem_budget_for(&lean, 0, 100, &mut b);
-        assert_eq!(with_cache, without);
-        assert_eq!(
-            with_cache.cap,
-            limit - floor_for(limit, MEM_FLOOR) - 32 * MIB
-        );
-        assert_eq!(with_cache.detail, ("container memory", 12.5));
-    }
-
-    /// cgroup に PSI が無ければホストの PSI を見るが、あれば cgroup の PSI だけを見る (T34.81)。
-    #[test]
-    fn a_cgroup_follows_its_own_psi_and_falls_back_to_the_host() {
-        // cgroup に PSI が無い + ホストが熱い → 両方が退く
-        let mut mg = margins();
-        let mut m = mem(64 * GIB, 60 * GIB);
-        m.pressure = Some(HOT);
-        m.cgroups.push(cgroup(4 * GIB, GIB, None));
-        mem_budget_for(&m, 0, 100, &mut mg);
-        assert_eq!(mg.host.backoff(), percent_of(64 * GIB, BACKOFF_PERCENT));
-        assert_eq!(mg.cgroup.backoff(), percent_of(4 * GIB, BACKOFF_PERCENT));
-
-        // cgroup の PSI は穏やか + ホストが熱い → ホストだけが退く
-        let mut mg = margins();
-        m.cgroups[0].pressure = Some(CALM);
-        mem_budget_for(&m, 0, 100, &mut mg);
-        assert_eq!(mg.host.backoff(), percent_of(64 * GIB, BACKOFF_PERCENT));
-        assert_eq!(mg.cgroup.backoff(), 0);
-
-        // cgroup の PSI が熱い + ホストは穏やか → cgroup だけが退く
-        let mut mg = margins();
-        m.pressure = Some(CALM);
-        m.cgroups[0].pressure = Some(HOT);
-        let b = mem_budget_for(&m, 0, 100, &mut mg);
-        assert_eq!(mg.host.backoff(), 0);
-        assert_eq!(mg.cgroup.backoff(), percent_of(4 * GIB, BACKOFF_PERCENT));
-        assert_eq!(b.cgroup_keep_free, percent_of(4 * GIB, BACKOFF_PERCENT));
-    }
-
-    fn fs(total: u64, used: u64) -> FsInfo {
-        FsInfo {
-            total,
-            used,
-            available: total - used,
-        }
-    }
-
-    /// ENOSPC の後は全体の 5% (床より小さければ床) だけ退く (T34.81)。
-    #[test]
-    fn enospc_backs_the_disk_off_by_five_percent_or_the_floor() {
-        let f = fs(100 * GIB, 50 * GIB);
-        let mut m = Margin::with_interval(0, 5);
-        let calm = disk_budget_for(&f, None, GIB, 100, false, DiskQuota::Unknown, &mut m);
-        assert_eq!(calm.keep_free, floor_for(100 * GIB, DISK_FLOOR));
-        assert_eq!(calm.what, "filesystem");
-        assert_eq!(m.backoff(), 0);
-
-        let mut m = Margin::with_interval(0, 5);
-        let full = disk_budget_for(&f, None, GIB, 100, true, DiskQuota::Unlimited, &mut m);
-        assert_eq!(m.backoff(), 5 * GIB);
-        assert_eq!(full.keep_free, 5 * GIB);
-        assert_eq!(full.cap, budget::disk_budget(GIB, &f, 100, 5 * GIB));
-
-        // 小さなファイルシステムでは 5% より床 (256 MiB と 1/10 の小さい方) が大きい
-        let small = fs(4 * GIB, GIB);
-        let mut m = Margin::with_interval(0, 5);
-        disk_budget_for(&small, None, 0, 100, true, DiskQuota::Unknown, &mut m);
-        assert_eq!(m.backoff(), floor_for(4 * GIB, DISK_FLOOR));
-    }
-
-    /// 割当で計算していても、実際のファイルシステムの空きで切る (T34.81)。
-    #[test]
-    fn the_real_filesystem_caps_a_quota_budget() {
-        let quota = fs(10 * GIB, 2 * GIB);
-        let mut m = Margin::with_interval(0, 5);
-        let alone = disk_budget_for(
-            &quota,
-            None,
-            GIB,
-            100,
-            false,
-            DiskQuota::Fixed(10 * GIB),
-            &mut m,
-        );
-        assert_eq!(alone.what, "disk quota");
-        // 実際のファイルシステムはほぼ満杯: 自分の持ち分より伸びない
-        let real = fs(100 * GIB, 99 * GIB);
-        let mut m = Margin::with_interval(0, 5);
-        let capped = disk_budget_for(
-            &quota,
-            Some(&real),
-            GIB,
-            100,
-            false,
-            DiskQuota::Fixed(10 * GIB),
-            &mut m,
-        );
-        assert!(capped.cap < alone.cap, "{} < {}", capped.cap, alone.cap);
-        assert_eq!(
-            capped.cap,
-            budget::disk_budget(GIB, &real, 100, floor_for(100 * GIB, DISK_FLOOR))
-        );
-        // 実際の空きが十分なら、割当の側の値のまま
-        let roomy = fs(100 * GIB, 10 * GIB);
-        let mut m = Margin::with_interval(0, 5);
-        let b = disk_budget_for(
-            &quota,
-            Some(&roomy),
-            GIB,
-            100,
-            false,
-            DiskQuota::Auto,
-            &mut m,
-        );
-        assert_eq!(b.cap, alone.cap);
-        assert_eq!(b.keep_free, alone.keep_free);
-    }
-
-    /// メモリ層が低使用率 (予算の 10% 以下) で圧迫も無いときは 30 秒へ緩め、超過や圧迫で 5 秒へ戻す (T44.7・T45.0)。
-    #[test]
-    fn adaptive_probe_interval_backs_off_when_idle_and_snaps_back() {
-        let base = Duration::from_secs(5);
-        let cap = 100 * MIB;
-        // 空・バラスト 0・圧迫なし・探索なし → 30 秒へ緩める
-        assert_eq!(
-            next_probe_interval(base, 0, cap, 0, false, false),
-            IDLE_PROBE_INTERVAL
-        );
-        // 予算の 10% 以下 (例: 540 KiB / 100 MiB やちょうど 10%) は 30 秒のまま
-        assert_eq!(
-            next_probe_interval(base, 540 * 1024, cap, 0, false, false),
-            IDLE_PROBE_INTERVAL
-        );
-        assert_eq!(
-            next_probe_interval(base, 10 * MIB, cap, 0, false, false),
-            IDLE_PROBE_INTERVAL
-        );
-        // 10% を 1 バイトでも超えたら即座に 5 秒へ戻す
-        assert_eq!(
-            next_probe_interval(base, 10 * MIB + 1, cap, 0, false, false),
-            base
-        );
-        // 予算 0 で使用中なら 5 秒へ戻す
-        assert_eq!(next_probe_interval(base, 1024, 0, 0, false, false), base);
-        // バラストを抱えている間も 5 秒のまま
-        assert_eq!(next_probe_interval(base, 0, cap, MIB, false, false), base);
-        // 圧迫があれば空でも 5 秒へ戻す
-        assert_eq!(next_probe_interval(base, 0, cap, 0, true, false), base);
-        // 割当の探索中も 5 秒のまま
-        assert_eq!(next_probe_interval(base, 0, cap, 0, false, true), base);
-        // 設定値が 30 秒より長ければ縮めない
-        let slow = Duration::from_secs(60);
-        assert_eq!(next_probe_interval(slow, 0, cap, 0, false, false), slow);
-    }
-}
+mod tests;

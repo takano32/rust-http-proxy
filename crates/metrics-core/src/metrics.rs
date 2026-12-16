@@ -147,6 +147,8 @@ pub struct Metrics {
     rings_touched: AtomicBool,
     /// ホスト (`scheme://host:port`) ごとの統計と、区間の合計
     hosts: Mutex<HostTable>,
+    /// 次に `roll_host_series` が窓を切り替える epoch 秒 (ロック前スキップ用。T45.5)。
+    host_series_next: AtomicU64,
     /// 接続元 IP ごとの個票 (上位 `MAX_CLIENTS`、あふれた分は "other")
     clients: Mutex<HashMap<String, ClientStats>>,
     /// **内部エンドポイントを引いた**接続元の表 (`/status` の `readers` と `/readers`。
@@ -190,6 +192,7 @@ impl Metrics {
             silent_closes: AtomicU64::new(0),
             rings_touched: AtomicBool::new(false),
             hosts: Mutex::new(HostTable::default()),
+            host_series_next: AtomicU64::new(0),
             clients: Mutex::new(HashMap::new()),
             readers: Mutex::new(HashMap::new()),
         }

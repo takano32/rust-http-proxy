@@ -17,6 +17,7 @@ pub use writer::DiskWriter;
 
 use crate::sync::LockExt;
 use ballast::Ballast;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,10 @@ pub struct DiskTier {
     in_flight: AtomicU64,
     /// 索引に保持するエントリ数の上限 (メモリを食い潰さないため)
     max_entries: usize,
+    /// 次に期限切れ掃除が必要になる最短 epoch 秒 (`u64::MAX` = 掃除対象なし。T45.13)
+    next_sweep_at: AtomicU64,
+    /// `next_sweep_at` を計算したときの `max_stale` 秒 (より小さい値で呼ばれたら再計算する)
+    next_sweep_max_stale: AtomicU64,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -113,6 +118,8 @@ impl DiskTier {
             fill_failed: AtomicBool::new(false),
             in_flight: AtomicU64::new(0),
             max_entries: max_entries.max(1),
+            next_sweep_at: AtomicU64::new(u64::MAX),
+            next_sweep_max_stale: AtomicU64::new(0),
         }
     }
 
@@ -140,13 +147,9 @@ impl DiskTier {
         if !self.is_ready() {
             return None;
         }
-        let capacity = self.capacity();
-        let over = self.owned().saturating_add(extra).saturating_sub(capacity);
-        if over > 0 {
-            self.shrink_ballast(over);
-        }
         let mut evicted_logs = Vec::new();
-        let (reserved, evicted) = {
+        // T45.57: index ロックを 1 回に統合し、バラスト超過量もロック中の index.bytes() から算出する
+        let (reserved, evicted, owned_after) = {
             let mut index = self.index.locked();
             let entry_capacity = self.entry_capacity();
             let in_flight = self.in_flight.load(Ordering::Acquire);
@@ -177,13 +180,17 @@ impl DiskTier {
                 .saturating_sub(used.saturating_add(extra))
                 .min(slack_max);
             let total = extra.saturating_add(slack);
-            self.in_flight.fetch_add(total, Ordering::AcqRel);
-            (total, evicted)
+            let prev_in_flight = self.in_flight.fetch_add(total, Ordering::AcqRel);
+            let owned_after = index
+                .bytes()
+                .saturating_add(prev_in_flight.saturating_add(total))
+                .saturating_add(self.ballast_bytes());
+            (total, evicted, owned_after)
         };
         for (key, size) in evicted_logs {
             log_debug!(None, "cache L2 EVICT key={} freed={}B", key, size);
         }
-        let over_after = self.owned().saturating_sub(self.capacity());
+        let over_after = owned_after.saturating_sub(self.capacity());
         if over_after > 0 {
             self.shrink_ballast(over_after);
         }
@@ -292,10 +299,25 @@ impl DiskTier {
         self.scan_root(now, max_stale, &mut report)?;
         {
             let mut index = self.index.locked();
+            let mut expiry_order: Option<BTreeSet<(u64, CacheKey)>> = None;
             for shard in 0..SHARDS {
                 let dir = self.dir.join(format!("{:02x}", shard));
-                self.scan_shard(&dir, &mut index, clock, now, max_stale, &mut report);
+                self.scan_shard(
+                    &dir,
+                    &mut index,
+                    &mut expiry_order,
+                    clock,
+                    now,
+                    max_stale,
+                    &mut report,
+                );
             }
+            let mut next = u64::MAX;
+            for (_, e) in index.iter() {
+                next = next.min(e.meta.expires_at);
+            }
+            self.next_sweep_at.store(next, Ordering::Relaxed);
+            self.next_sweep_max_stale.store(0, Ordering::Relaxed);
         }
         self.prepare_ballast();
         self.ready.store(true, Ordering::Relaxed);
@@ -314,6 +336,21 @@ impl DiskTier {
         index.get(key).map(|e| (e.size, e.meta))
     }
 
+    /// 複数キーの存在確認を 1 回のロックで行う (T45.54)。
+    pub fn contains_batch(&self, keys: &[CacheKey]) -> Vec<bool> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let index = self.index.locked();
+        keys.iter().map(|&k| index.get(k).is_some()).collect()
+    }
+
+    /// 最短の期限を記録し、不要な `sweep` スキャンを省く (T45.13)。
+    #[inline]
+    pub(crate) fn note_expiry(&self, expires_at: u64) {
+        self.next_sweep_at.fetch_min(expires_at, Ordering::Relaxed);
+    }
+
     /// 全エントリを消し (ファイルも)、件数を返す。バラストは残す。
     pub fn clear(&self) -> usize {
         let mut index = self.index.locked();
@@ -322,12 +359,41 @@ impl DiskTier {
             let _ = fs::remove_file(self.path_for(key, e.meta.validators));
             n += 1;
         }
+        self.next_sweep_at.store(u64::MAX, Ordering::Relaxed);
+        self.next_sweep_max_stale.store(0, Ordering::Relaxed);
         n
     }
 
     pub fn touch(&self, key: CacheKey, seq: u64) {
         let mut index = self.index.locked();
         index.touch(key, seq);
+    }
+
+    /// 索引参照・期限切れ判定・LRU 更新を 1 回のロックで行ってからファイルを開く (T45.53)。
+    /// 再検証できない期限切れや破損ファイルはここで削除して `Ok(None)` を返す。
+    pub fn open_servable(&self, key: CacheKey, now: u64, seq: u64) -> io::Result<Option<DiskHit>> {
+        let indexed = {
+            let mut index = self.index.locked();
+            let Some(entry) = index.get(key) else {
+                return Ok(None);
+            };
+            if !entry.meta.is_servable(now) {
+                let validators = entry.meta.validators;
+                index.remove(key);
+                let _ = fs::remove_file(self.path_for(key, validators));
+                return Ok(None);
+            }
+            let meta = entry.meta;
+            index.touch(key, seq);
+            meta
+        };
+        match self.open_indexed(key, indexed)? {
+            Some(hit) if hit.meta.is_servable(now) => Ok(Some(hit)),
+            _ => {
+                self.remove(key);
+                Ok(None)
+            }
+        }
     }
 
     /// ファイルを開いてヘッダーを読み、ペイロードの先頭に位置づけて返す。
@@ -337,6 +403,10 @@ impl DiskTier {
         let Some(indexed) = self.lookup(key) else {
             return Ok(None);
         };
+        self.open_indexed(key, indexed)
+    }
+
+    fn open_indexed(&self, key: CacheKey, indexed: Meta) -> io::Result<Option<DiskHit>> {
         let path = self.path_for(key, indexed.validators);
         let mut file = File::open(&path)?;
         let Some(h) = format::read_header(&mut file)? else {
@@ -387,6 +457,7 @@ impl DiskTier {
             index.touch(key, seq);
             validators
         };
+        self.note_expiry(expires_at);
         scan::set_expiry_mtime(&self.path_for(key, validators), expires_at);
         true
     }
@@ -418,9 +489,11 @@ impl DiskTier {
             return 0;
         }
         let capacity = self.capacity();
-        let over = self.owned().saturating_add(extra).saturating_sub(capacity);
-        if over > 0 {
-            self.shrink_ballast(over);
+        if self.ballast_bytes() > 0 {
+            let over = self.owned().saturating_add(extra).saturating_sub(capacity);
+            if over > 0 {
+                self.shrink_ballast(over);
+            }
         }
         let entry_capacity = self.entry_capacity();
         let mut evicted = 0;
@@ -465,13 +538,40 @@ impl DiskTier {
 
     /// 期限切れで再検証できない、または期限から `max_stale` 秒以上経ったエントリを削除する。
     pub fn sweep(&self, now: u64, max_stale: u64) -> usize {
-        let keys = {
-            let index = self.index.locked();
-            index.keys_where(|e| e.meta.is_garbage(now, max_stale))
-        };
-        for key in &keys {
-            self.remove(*key);
+        // 最短の掃除対象時刻より前で、max_stale も短くなっていなければロックを取らずに抜ける (T45.13)
+        if now < self.next_sweep_at.load(Ordering::Relaxed)
+            && max_stale >= self.next_sweep_max_stale.load(Ordering::Relaxed)
+        {
+            return 0;
         }
-        keys.len()
+        let mut index = self.index.locked();
+        let mut garbage = Vec::new();
+        let mut next_due = u64::MAX;
+        for (&key, e) in index.iter() {
+            if e.meta.is_garbage(now, max_stale) {
+                garbage.push(key);
+            } else {
+                let due = if e.meta.validators {
+                    e.meta.expires_at.saturating_add(max_stale)
+                } else {
+                    e.meta.expires_at
+                };
+                next_due = next_due.min(due);
+            }
+        }
+        let mut removed = 0;
+        for key in garbage {
+            if let Some(e) = index.remove(key) {
+                let _ = fs::remove_file(self.path_for(key, e.meta.validators));
+                removed += 1;
+            }
+        }
+        self.next_sweep_at.store(next_due, Ordering::Relaxed);
+        self.next_sweep_max_stale
+            .store(max_stale, Ordering::Relaxed);
+        removed
     }
 }
+
+#[cfg(test)]
+mod tests;

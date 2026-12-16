@@ -1,10 +1,21 @@
 //! 確立が続けて時間切れになった宛先を覚えて、しばらく待たずに断る (T36.8。利用者の判断)。
 //!
-//! 同じ宛先 (`host:port`) への確立が [`STRIKES`] 回続けて時間切れ (`TimedOut`) になったら、
-//! `PROXY_CONNECT_NEGATIVE_SECS` (既定 30 秒、`0` で覚えない) のあいだは繋ぎに行かずに
-//! [`Skipped`] で断る (呼び手は 504 を返す)。期限が過ぎたら**最初の 1 本だけ**通して試し
-//! (その 1 本が走っている間も、ほかは断り続ける)、繋がれば忘れ、また時間切れなら同じ長さだけ断り直す。
-//! 時間切れでない結末 (繋がった・断られた・経路が無い) は「続けて」を切るので、覚えていた数を捨てる。
+//! 同じ宛先 (`host:port`、ホスト部は ASCII 小文字正規化。T45.33) への確立が [`STRIKES`] 回
+//! 続けて時間切れ (`TimedOut`) になったら、`PROXY_CONNECT_NEGATIVE_SECS` (既定 30 秒、`0` で覚えない)
+//! のあいだは繋ぎに行かずに [`Skipped`] で断る (呼び手は 504 を返す)。期限が過ぎたら**最初の 1 本だけ**
+//! 通して試し (その 1 本が走っている間も、ほかは断り続ける)、繋がれば忘れ、プローブが連続して時間切れなら
+//! 断る期間を段階的に延長する (30s → 60s → 120s → 240s → 最大 300s。T45.15)。
+//! 時間切れでない結末 (繋がった・断られた・経路が無い) は「続けて」を切って即座にリセットする。
+//!
+//! 期限切れのエントリは [`Negative::sweep`] / [`sweep_connect_negative`] を定期 `tick` から呼んで掃除する
+//! (掃除後に `entries == 0` になれば再びロックレス高速経路へ戻る。T45.33)。
+//!
+//! **502 / 504 の扱い (親引き継ぎメモ。T45.33)**:
+//! 現状、`connect_with` は実接続タイムアウトで通常の `io::ErrorKind::TimedOut` (現状の呼び手は 502)、
+//! 負のキャッシュによる即断で [`Skipped`] を包んだ `io::ErrorKind::TimedOut` (`is_skipped(&e) == true`、
+//! 呼び手は 504) を返す。`tests/connect_negative_test.rs` はこの区別を検証しているため本クレートでは
+//! [`is_skipped`] の契約を保ち、`crates/server/src/conn/connect.rs`・`crates/http/src/http/upstream.rs`
+//! 側で統一・整理する際の判断材料として明示する。
 //!
 //! **熱い経路の費用**: 表が空のあいだは、確立 1 本につき原子の読み 1 回と分岐だけ (鍵も時計も読まない)。
 //! 表に何か載っているあいだは、確立 1 本につき鍵 1 回と表の参照 1 回 (`/metrics` の `entries`)。
@@ -13,6 +24,7 @@
 //! 時刻は引数で受ける ([`Negative::admit`] / [`Negative::settle`]) ので、試験は時計を進めずに
 //! 「30 秒後」の姿を作れる (`ipv6::Ipv6Policy` と同じ形)。
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
@@ -26,9 +38,38 @@ use crate::sync::LockExt;
 pub(super) const STRIKES: u8 = 2;
 /// 断る長さの既定 (`PROXY_CONNECT_NEGATIVE_SECS`。利用者の判断: 30 秒)。
 pub const DEFAULT_CONNECT_NEGATIVE: Duration = Duration::from_secs(30);
-/// 覚える宛先の上限。死んだ宛先は tokyo で数個なので、256 あれば溢れない。
+/// 覚える宛先の上限 (T45.15 で 256 → 1,024 へ引き上げ、定常時の `evicted` を抑える)。
 /// 溢れたら、最後に時間切れになったのが一番古い宛先を 1 つ忘れる (時間切れの経路でだけ総当たりする)。
-pub(super) const MAX_ENTRIES: usize = 256;
+pub(super) const MAX_ENTRIES: usize = 1024;
+/// 連続タイムアウト時の指数バックオフ上限 (300 秒。T45.15)。
+pub(super) const MAX_BACKOFF_HOLD: Duration = Duration::from_secs(300);
+
+/// 宛先キー (`host:port`) のホスト部を ASCII 小文字に揃える (T45.33)。
+/// 既に小文字だけ (本番の大半) なら確保せず `Cow::Borrowed` のまま返す。
+#[inline]
+fn normalize_key(key: &str) -> Cow<'_, str> {
+    if key.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(key.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(key)
+    }
+}
+
+/// 連続タイムアウト回数 `strikes` に応じた断る期間 (T45.15)。
+///
+/// 初回オープン (`strikes == STRIKES`, 2) と初回プローブ失敗 (`strikes == STRIKES + 1`, 3) は
+/// 基本長 `base` (既定 30 秒) を保ち、2 回目以降のプローブ連続失敗 (`strikes >= 4`) から
+/// 2 倍ずつ段階延長する (`30s -> 60s -> 120s -> 240s -> 300s` 上限)。
+#[inline]
+pub(super) fn hold_for_strikes(base: Duration, strikes: u8) -> Duration {
+    if base.is_zero() {
+        return Duration::ZERO;
+    }
+    let shift = u32::from(strikes.saturating_sub(STRIKES + 1)).min(4);
+    let mult = 1u32 << shift;
+    let cap = base.saturating_mul(10).min(MAX_BACKOFF_HOLD).max(base);
+    base.saturating_mul(mult).min(cap)
+}
 
 /// 断ったときのエラーの中身 ([`is_skipped`] で見分ける。種類は `TimedOut` なので、
 /// `/errors` と `/hosts` の原因は今までの時間切れと同じ `timeout` に入る)。
@@ -138,8 +179,9 @@ impl Negative {
 
     #[inline(never)]
     fn admit_slow(&self, key: &str, now: impl FnOnce() -> Instant) -> Gate {
+        let key = normalize_key(key);
         let mut t = self.table.locked();
-        let Some(mark) = t.as_mut().and_then(|m| m.get_mut(key)) else {
+        let Some(mark) = t.as_mut().and_then(|m| m.get_mut(key.as_ref())) else {
             return Gate::Pass { tracked: false };
         };
         let Some(until) = mark.until else {
@@ -179,9 +221,10 @@ impl Negative {
     /// 時間切れでない結末で、続けての数を切る (表から消す)。
     #[inline(never)]
     fn forget(&self, key: &str) {
+        let key = normalize_key(key);
         let mut t = self.table.locked();
         let Some(m) = t.as_mut() else { return };
-        if let Some(mark) = m.remove(key) {
+        if let Some(mark) = m.remove(key.as_ref()) {
             self.len.store(m.len(), Ordering::Relaxed);
             drop(t);
             if mark.until.is_some() {
@@ -191,33 +234,43 @@ impl Negative {
         }
     }
 
-    /// 時間切れを 1 回数える。[`STRIKES`] 回に届いたら断り始める。
+    /// 時間切れを 1 回数える。[`STRIKES`] 回に届いたら断り始め、
+    /// プローブが連続して時間切れになった場合は [`hold_for_strikes`] で期間を段階延長する (T45.15)。
     #[inline(never)]
     fn strike(&self, key: &str, now: Instant) {
-        let hold = self.hold();
-        if hold.is_zero() {
+        let base_hold = self.hold();
+        if base_hold.is_zero() {
             return;
         }
+        let key = normalize_key(key);
         let mut t = self.table.locked();
         let m = t.get_or_insert_with(HashMap::new);
-        if !m.contains_key(key) && m.len() >= MAX_ENTRIES {
+        if !m.contains_key(key.as_ref()) && m.len() >= MAX_ENTRIES {
             // 最後に時間切れになったのが一番古い宛先を 1 つ忘れる
             if let Some(oldest) = m.iter().min_by_key(|(_, v)| v.last).map(|(k, _)| k.clone()) {
                 m.remove(&oldest);
                 self.evicted.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let mark = m.entry(key.to_string()).or_insert(Mark {
-            strikes: 0,
-            last: now,
-            until: None,
-        });
+        let mark = if let Some(mark) = m.get_mut(key.as_ref()) {
+            mark
+        } else {
+            m.entry(key.as_ref().to_owned()).or_insert(Mark {
+                strikes: 0,
+                last: now,
+                until: None,
+            })
+        };
         mark.strikes = mark.strikes.saturating_add(1);
         mark.last = now;
         let opened = mark.strikes >= STRIKES;
-        if opened {
-            mark.until = Some(now + hold);
-        }
+        let applied_hold = if opened {
+            let h = hold_for_strikes(base_hold, mark.strikes);
+            mark.until = Some(now + h);
+            h
+        } else {
+            base_hold
+        };
         let strikes = mark.strikes;
         self.len.store(m.len(), Ordering::Relaxed);
         drop(t);
@@ -228,9 +281,39 @@ impl Negative {
                 "connect to {} timed out {} times in a row; refusing it for {} s",
                 key,
                 strikes,
-                hold.as_secs()
+                applied_hold.as_secs()
             );
         }
+    }
+
+    /// 期限切れのエントリを表から掃除し、掃除した件数を返す (T45.33)。
+    ///
+    /// - ブロック中 (`until == Some(u)`) で `now >= u` になった行を除去する
+    ///   (プローブ実行中は `admit_slow` が `until` を延長済みなので残る)。
+    /// - 単発タイムアウト (`until == None`) で最終タイムアウトから `hold` 以上経った行を除去する。
+    /// - 掃除後に `self.len` を更新するため、全件消えれば `admit` が再びロックレス高速経路へ戻る。
+    pub fn sweep(&self, now: Instant) -> usize {
+        if self.len.load(Ordering::Relaxed) == 0 {
+            return 0;
+        }
+        let hold = self.hold();
+        let mut t = self.table.locked();
+        let Some(m) = t.as_mut() else {
+            self.len.store(0, Ordering::Relaxed);
+            return 0;
+        };
+        let before = m.len();
+        if hold.is_zero() {
+            m.clear();
+        } else {
+            m.retain(|_, mark| match mark.until {
+                Some(u) => now < u,
+                None => now.saturating_duration_since(mark.last) < hold,
+            });
+        }
+        let after = m.len();
+        self.len.store(after, Ordering::Relaxed);
+        before - after
     }
 
     /// いま断っている宛先の数 (期限の過ぎていないもの)。
@@ -280,6 +363,12 @@ pub fn connect_negative_status_json() -> String {
 /// Prometheus 用 (表の行数, 断った本数)。
 pub fn connect_negative_counters() -> [u64; 2] {
     NEGATIVE.counters()
+}
+
+/// 期限切れの接続拒否エントリを表から掃除する (定期 `tick` から呼ぶ用。T45.33)。
+/// 掃除した件数を返す。
+pub fn sweep_connect_negative() -> usize {
+    NEGATIVE.sweep(Instant::now())
 }
 
 /// 断ったときのエラー (`TimedOut` の種類に [`Skipped`] を包む)。
@@ -451,5 +540,134 @@ mod tests {
         assert!(is_skipped(&e));
         assert!(e.to_string().contains("not trying again for 1 s"), "{e}");
         assert!(!is_skipped(&io::Error::from(io::ErrorKind::TimedOut)));
+    }
+
+    /// T45.15: プローブが連続して時間切れになると断る期間が段階延長され (30s→30s→60s→120s→240s→300s 上限)、
+    /// 非タイムアウトまたは成功で即座にリセットされる。上限件数は 1,024。
+    #[test]
+    fn consecutive_probe_timeouts_back_off_exponentially_and_reset_on_recovery() {
+        assert_eq!(MAX_ENTRIES, 1024);
+        let n = Negative::new(Duration::from_secs(30));
+        let mut t = Instant::now();
+        // 2 回連続タイムアウト -> 初回オープン (30s)
+        timed_out(&n, KEY, t);
+        timed_out(&n, KEY, t);
+        assert_eq!(
+            n.admit(KEY, || t + Duration::from_secs(29)),
+            Gate::Skip(Duration::from_secs(1))
+        );
+
+        // プローブ連続失敗ごとの期待ブロック長: 30s -> 60s -> 120s -> 240s -> 300s -> 300s (上限)
+        for (i, expected_secs) in [30u64, 60, 120, 240, 300, 300].into_iter().enumerate() {
+            // 期限直後にプローブ 1 本通過
+            let prev_wait = match i {
+                0 => 30,
+                1 => 30,
+                2 => 60,
+                3 => 120,
+                4 => 240,
+                _ => 300,
+            };
+            t += Duration::from_secs(prev_wait);
+            let probe = n.admit(KEY, || t);
+            assert_eq!(probe, Gate::Pass { tracked: true }, "probe {i}");
+            t += Duration::from_secs(1);
+            n.settle(KEY, probe, true, || t);
+            assert_eq!(
+                n.admit(KEY, || t + Duration::from_secs(expected_secs - 1)),
+                Gate::Skip(Duration::from_secs(1)),
+                "probe {i} 後の延長は {expected_secs}s"
+            );
+        }
+
+        // 成功 (非タイムアウト) で即リセットされ、次のオープンは再び 30s から
+        t += Duration::from_secs(300);
+        let probe = n.admit(KEY, || t);
+        assert_eq!(probe, Gate::Pass { tracked: true });
+        n.settle(KEY, probe, false, || t);
+        assert_eq!(n.counters()[0], 0);
+
+        timed_out(&n, KEY, t);
+        timed_out(&n, KEY, t);
+        assert_eq!(
+            n.admit(KEY, || t + Duration::from_secs(29)),
+            Gate::Skip(Duration::from_secs(1))
+        );
+        assert_eq!(
+            n.admit(KEY, || t + Duration::from_secs(30)),
+            Gate::Pass { tracked: true }
+        );
+    }
+
+    /// T45.33: 宛先キーのホスト部は大文字・小文字を同一視する (DNS 名・IPv6 リテラルとも)。
+    #[test]
+    fn destination_keys_are_matched_case_insensitively() {
+        let n = Negative::new(Duration::from_secs(30));
+        let t0 = Instant::now();
+
+        timed_out(&n, "Example.COM:443", t0);
+        timed_out(&n, "EXAMPLE.com:443", t0);
+        assert_eq!(n.counters()[0], 1, "同一宛先として 1 行に畳まれる");
+        assert_eq!(
+            n.admit("example.com:443", || t0 + Duration::from_secs(5)),
+            Gate::Skip(Duration::from_secs(25))
+        );
+
+        // 大文字キーでの回復も小文字行を正しく消す
+        let probe = n.admit("EXAMPLE.COM:443", || t0 + Duration::from_secs(30));
+        assert_eq!(probe, Gate::Pass { tracked: true });
+        n.settle("EXAMPLE.COM:443", probe, false, || {
+            t0 + Duration::from_secs(30)
+        });
+        assert_eq!(n.counters()[0], 0);
+
+        // IPv6 リテラルの 16 進文字も同一視する
+        timed_out(&n, "[2001:DB8::1]:443", t0);
+        timed_out(&n, "[2001:db8::1]:443", t0);
+        assert_eq!(n.counters()[0], 1);
+        assert!(matches!(
+            n.admit("[2001:Db8::1]:443", || t0 + Duration::from_secs(1)),
+            Gate::Skip(_)
+        ));
+    }
+
+    /// T45.33: `sweep` は期限切れのブロック行・単発タイムアウト行を掃除し、
+    /// `entries == 0` となれば `admit` が再びロックレス高速経路へ戻る。
+    #[test]
+    fn sweep_removes_expired_entries_and_restores_lockless_fast_path() {
+        let n = Negative::new(Duration::from_secs(30));
+        let t0 = Instant::now();
+
+        // 1. 単発タイムアウト行 (t0 + 30s で期限切れ)
+        timed_out(&n, "single.example:443", t0);
+        // 2. ブロック行 (t0 + 30s で期限切れ)
+        timed_out(&n, "blocked.example:443", t0);
+        timed_out(&n, "blocked.example:443", t0);
+        // 3. プローブ実行中の行 (t0 + 30s に通過し until = t0 + 60s)
+        timed_out(&n, "probing.example:443", t0);
+        timed_out(&n, "probing.example:443", t0);
+
+        assert_eq!(n.counters()[0], 3);
+        assert_eq!(n.sweep(t0 + Duration::from_secs(10)), 0, "期限内は消さない");
+
+        // t0 + 30s で probing だけプローブ通過 (until が t0 + 60s へ延びる)
+        let probe = n.admit("probing.example:443", || t0 + Duration::from_secs(30));
+        assert_eq!(probe, Gate::Pass { tracked: true });
+
+        // t0 + 30s の掃除: single と blocked が消え、プローブ中の 1 件だけ残る
+        assert_eq!(n.sweep(t0 + Duration::from_secs(30)), 2);
+        assert_eq!(n.counters()[0], 1);
+
+        // t0 + 60s の掃除: 残り 1 件も消えて entries == 0 -> ロックレス高速経路に戻る
+        assert_eq!(n.sweep(t0 + Duration::from_secs(60)), 1);
+        assert_eq!(n.counters()[0], 0);
+        assert_eq!(
+            n.admit("any.example:443", || panic!(
+                "entries == 0 なら時計も鍵も読まない"
+            )),
+            Gate::Pass { tracked: false }
+        );
+        // 空のときの sweep は 0 を返す
+        assert_eq!(n.sweep(t0 + Duration::from_secs(90)), 0);
     }
 }

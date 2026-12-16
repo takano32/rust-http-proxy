@@ -17,7 +17,7 @@ impl Ring {
     /// どちらも 0 は「空」の印なので 1 から始める)。
     ///
     /// 見るのは鍵とレコードの並びだけなので、**レコード長を変えても読み戻せる**
-    /// (版 2 から変換した短いレコードは残りがゼロ埋めで入っている。T14.14)。
+    /// (版 2・版 3 から変換した短いレコードは残りがゼロ埋めで入っている。T14.14 / T45.72)。
     pub fn load(f: &Fixed, region: Region) -> io::Result<(Ring, Vec<Vec<u8>>)> {
         let mut recs: Vec<(u64, usize, Vec<u8>)> = f
             .read_all(region)?
@@ -39,6 +39,42 @@ impl Ring {
     pub fn push(&mut self, f: &Fixed, payload: &[u8]) -> io::Result<()> {
         f.write(self.region, self.next, payload)?;
         self.next = (self.next + 1) % self.region.count;
+        Ok(())
+    }
+
+    /// 複数レコードをリングの折り返し境界で最大 2 分割して連続書き込みする (T45.10)。
+    ///
+    /// 1 件だけのときは [`Self::push`] に委譲してヒープ確保を完全に避ける。
+    /// `payloads.len() > region.count` の場合は最新 `region.count` 件だけを書く。
+    pub fn push_batch(
+        &mut self,
+        f: &Fixed,
+        payloads: &[Vec<u8>],
+        scratch: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        if payloads.is_empty() {
+            return Ok(());
+        }
+        if payloads.len() == 1 {
+            return self.push(f, &payloads[0]);
+        }
+        let count = self.region.count;
+        let slice = if payloads.len() > count {
+            let skip = payloads.len() - count;
+            self.next = (self.next + skip) % count;
+            &payloads[skip..]
+        } else {
+            payloads
+        };
+        let tail_space = count - self.next;
+        let first_n = slice.len().min(tail_space);
+        f.write_contiguous(self.region, self.next, &slice[..first_n], scratch)?;
+        self.next = (self.next + first_n) % count;
+        if first_n < slice.len() {
+            let rest = &slice[first_n..];
+            f.write_contiguous(self.region, 0, rest, scratch)?;
+            self.next = rest.len() % count;
+        }
         Ok(())
     }
 }
@@ -70,8 +106,50 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// レコード長が変わっても読み戻せる (版 2 から変換した標本は 504 B のまま
-    /// 1,024 B の領域に入っていて、残りはゼロ埋め。T14.14)。
+    /// `push_batch` がリング折り返しを跨いでも順序とカーソルを壊さない (T45.10)。
+    #[test]
+    fn push_batch_handles_wrap_around_and_single_record() {
+        let path = std::env::temp_dir().join(format!("shp-ring-batch-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (rrd, _) = Rrd::open(&path).unwrap();
+        let region = rrd.layout.history_hour; // 720 本
+        let (mut ring, _) = Ring::load(&rrd, region).unwrap();
+        let mut scratch = Vec::new();
+        // 710 件まとめて書く (末尾まで残り 10 枠)
+        let batch1: Vec<Vec<u8>> = (1..=710u64)
+            .map(|t| {
+                let mut e = Enc::new();
+                e.u64(t).u64(t * 2);
+                e.0
+            })
+            .collect();
+        ring.push_batch(&rrd, &batch1, &mut scratch).unwrap();
+        // 折り返しを跨いで 30 件まとめて書く (10 件末尾 + 20 件先頭)
+        let batch2: Vec<Vec<u8>> = (711..=740u64)
+            .map(|t| {
+                let mut e = Enc::new();
+                e.u64(t).u64(t * 2);
+                e.0
+            })
+            .collect();
+        ring.push_batch(&rrd, &batch2, &mut scratch).unwrap();
+        // 1 件だけのバッチ (スタック経路)
+        let batch3 = vec![{
+            let mut e = Enc::new();
+            e.u64(741).u64(1482);
+            e.0
+        }];
+        ring.push_batch(&rrd, &batch3, &mut scratch).unwrap();
+
+        let (_, got) = Ring::load(&rrd, region).unwrap();
+        assert_eq!(got.len(), 720);
+        assert_eq!(Dec(&got[0]).u64(), 22);
+        assert_eq!(Dec(&got[719]).u64(), 741);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// レコード長が変わっても読み戻せる (版 2・版 3 から変換した標本は短いまま
+    /// 2,048 B の領域に入っていて、残りはゼロ埋め。T14.14 / T45.72)。
     #[test]
     fn restores_records_shorter_than_the_record_size() {
         let path = std::env::temp_dir().join(format!("shp-ring-short-{}", std::process::id()));

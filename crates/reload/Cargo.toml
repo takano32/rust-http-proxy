@@ -1,6 +1,6 @@
 [package]
 name = "proxy-reload"
-version = "0.36.33"
+version = "0.45.80"
 edition = "2024"
 
 [lib]

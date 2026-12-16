@@ -416,8 +416,28 @@ def full_plan(argv):
             print("-", name, "この部に offset= はありません (1 枚ぶんだけです)")
 
 
+# 12 時間周期運用の締め (`--closeout`) で十分な長さ (12 時間枠) とみなす許容下限 (時間。T45.77)。
+# 取得タイミングのずれや起動直後・停止直前の数標本の欠損を許容しつつ、3 時間・5 時間などの短い材料は弾く。
+PROFILE_MIN_HOURS = 11.5
+
+
+def _sample_timestamp(row, t_index):
+    """標本 1 本から epoch 秒を取り出す (`keys` の `t`/`at` 列、または辞書の `t`/`at`)。取れなければ None。"""
+    if isinstance(row, list):
+        if t_index is not None and t_index < len(row):
+            v = row[t_index]
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return v
+    elif isinstance(row, dict):
+        for k in ("t", "at"):
+            v = row.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return v
+    return None
+
+
 def profile_hours(path):
-    """`/profile?res=60` の 1 枚の長さ (時間。標本の数 × `interval_secs`)。読めなければ None。"""
+    """`/profile?res=60` の 1 枚の長さ (時間)。標本数 × `interval_secs` と実時間スパンから求める (T45.77)。読めなければ None。"""
     try:
         with open(path, encoding="utf-8") as f:
             p = json.load(f)
@@ -425,11 +445,35 @@ def profile_hours(path):
         return None
     if not isinstance(p, dict):
         return None
-    return len(p.get("samples") or []) * (p.get("interval_secs") or 0) / 3600
+    rows = p.get("samples")
+    if not isinstance(rows, list) or not rows:
+        return 0.0
+    interval = p.get("interval_secs")
+    if not isinstance(interval, (int, float)) or isinstance(interval, bool) or interval <= 0:
+        interval = 0
+    by_count = len(rows) * interval / 3600
+    keys = p.get("keys")
+    t_index = None
+    if isinstance(keys, list):
+        for k in ("t", "at"):
+            if k in keys:
+                t_index = keys.index(k)
+                break
+    elif keys is None:
+        t_index = 0
+    t0 = _sample_timestamp(rows[0], t_index)
+    t1 = _sample_timestamp(rows[-1], t_index)
+    if t0 is not None and t1 is not None and t1 >= t0 and len(rows) >= 2:
+        # 最初と最後の標本時刻差 + 1 標本ぶんの幅を実時間の長さとする。
+        # 実時間に対して標本数が半分未満しかない疎な欠損 (長期停止など) は標本数ベースを優先する。
+        by_span = ((t1 - t0) + interval) / 3600
+        if by_count == 0 or by_count >= by_span * 0.5:
+            return max(by_count, by_span)
+    return by_count
 
 
 def local_long_profile(before, d):
-    """`BEFORE` と同じ版の、12 時間以上ある最後の `-profile_res_60.json` (T32.29)。無ければ None。"""
+    """`BEFORE` と同じ版の、12 時間枠 (`PROFILE_MIN_HOURS` 以上) ある最後の `-profile_res_60.json` (T32.29・T45.77)。無ければ None。"""
 
     def version(path):
         try:
@@ -447,17 +491,17 @@ def local_long_profile(before, d):
             if not m or version(os.path.join(d, m.group(1) + "-snapshot.json")) != want:
                 continue
             h = profile_hours(os.path.join(d, name))
-            if h is not None and h >= 12:
+            if h is not None and h >= PROFILE_MIN_HOURS:
                 return os.path.join(d, name)
     return None
 
 
 def choose_profile_before(before, d):
-    """締めの「前」(停止の 1 枚) に合わせる `--profile-before` と、選び方の説明 (T40.0)。
+    """締めの「前」(停止の 1 枚) に合わせる `--profile-before` と、選び方の説明 (T40.0・T45.77)。
 
     1. 前の停止の隣の `/profile?res=60` (`<時刻>-shutdown-profile_res_60.json`。プロキシが止めるときに書いたもの)
-       が 12 時間以上あればそれ
-    2. 無いか短ければ、手元の前の版の 12 時間以上の最後の `-profile_res_60.json` (T32.29)
+       が 12 時間枠 (`PROFILE_MIN_HOURS` 以上) あればそれ
+    2. 無いか短ければ、手元の前の版の 12 時間枠以上の最後の `-profile_res_60.json` (T32.29)
     3. それも無ければ、短くても停止の隣のもの
     どれも無ければ (None, 説明)。
     `PROFILE_BEFORE` で手で渡されたものがあれば、呼ぶ側がこの選び方より先にそれを使う (T40.1。取り寄せの箇条は
@@ -468,7 +512,7 @@ def choose_profile_before(before, d):
     if m and os.path.isfile(m.group(1) + "-shutdown-profile_res_60.json"):
         side = m.group(1) + "-shutdown-profile_res_60.json"
     side_h = profile_hours(side) if side else None
-    if side and side_h is not None and side_h >= 12:
+    if side and side_h is not None and side_h >= PROFILE_MIN_HOURS:
         return side, "前の停止の隣の `/profile?res=60` `%s` (%.1f 時間。T40.0) を選んだ" % (side, side_h)
     local = local_long_profile(before, d)
     if local:

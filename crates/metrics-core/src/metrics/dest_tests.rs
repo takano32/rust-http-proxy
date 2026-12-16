@@ -241,3 +241,166 @@ fn the_destination_table_of_the_hour_holds_up_to_64() {
         ("connect://d0.example:443", 1)
     );
 }
+
+/// **T45.16**: 高頻度・既知正常ホストよりも、要求数 1〜2 回の短命エラー宛先を優先して追い出す。
+#[test]
+fn short_lived_error_hosts_are_evicted_before_high_frequency_known_hosts() {
+    let m = Metrics::new();
+    let now = crate::cache::now_epoch();
+    let rows = (0..MAX_HOSTS)
+        .map(|i| {
+            let s = if i == 0 {
+                // 古いが高頻度・既知正常のホスト (保護されるべき)
+                HostStats {
+                    requests: 500,
+                    bypass: 500,
+                    last_seen: now - 30 * 86_400,
+                    ..HostStats::default()
+                }
+            } else if i == 1 || i == 2 {
+                // 最近来た 1 回限りのスキャン / エラー宛先 (優先して落とすべき)
+                HostStats {
+                    requests: 1,
+                    errors: 1,
+                    last_seen: now - 10,
+                    ..HostStats::default()
+                }
+            } else {
+                HostStats {
+                    requests: 50,
+                    bypass: 50,
+                    last_seen: now - 86_400,
+                    ..HostStats::default()
+                }
+            };
+            (format!("connect://h{i:04}.example:443"), s)
+        })
+        .collect();
+    m.restore(rows, Vec::new());
+
+    m.record_host("connect://fresh.example:443", HostOutcome::Bypass, 0);
+    let names: Vec<String> = m.hosts_sorted().into_iter().map(|(h, _)| h).collect();
+    assert!(
+        names.iter().any(|h| h == "connect://h0000.example:443"),
+        "高頻度・既知正常ホスト h0000 は追い出されない"
+    );
+    assert!(
+        !names.iter().any(|h| h == "connect://h0001.example:443"),
+        "1 回限りのエラー宛先 h0001 が優先して追い出される"
+    );
+    assert!(
+        !names.iter().any(|h| h == "connect://h0002.example:443"),
+        "other 行の枠確保でも 1 回限りのエラー宛先 h0002 が優先して追い出される"
+    );
+}
+
+/// **T45.74**: `/hosts` が 1,000 件で飽和して追い出された既知宛先への再接続失敗が、
+/// 1 回目も連続 2 回目も `known_peer_errors` に計上され、未成功の追い出し宛先は計上されない。
+#[test]
+fn evicted_known_peer_errors_are_counted_while_unknown_evicted_are_not() {
+    let m = Metrics::new();
+    let now = crate::cache::now_epoch();
+    let rows = (0..MAX_HOSTS)
+        .map(|i| {
+            let s = if i == 0 {
+                // 追い出される未成功宛先 (Tier 0)
+                HostStats {
+                    requests: 1,
+                    errors: 1,
+                    last_seen: now - 20 * 86_400,
+                    ..HostStats::default()
+                }
+            } else if i == 1 {
+                // 追い出される既知宛先 (Tier 1 で最古)
+                HostStats {
+                    requests: 1,
+                    bypass: 1,
+                    last_seen: now - 19 * 86_400,
+                    ..HostStats::default()
+                }
+            } else {
+                HostStats {
+                    requests: 100,
+                    bypass: 100,
+                    last_seen: now - 86_400,
+                    ..HostStats::default()
+                }
+            };
+            (format!("connect://h{i:04}.example:443"), s)
+        })
+        .collect();
+    m.restore(rows, Vec::new());
+
+    // 新規 1 件追加で h0000 (未成功) と h0001 (既知) の 2 行が追い出される (other 分含む)
+    m.record_host("connect://new.example:443", HostOutcome::Bypass, 0);
+    let names: Vec<String> = m.hosts_sorted().into_iter().map(|(h, _)| h).collect();
+    assert!(!names.iter().any(|h| h == "connect://h0000.example:443"));
+    assert!(!names.iter().any(|h| h == "connect://h0001.example:443"));
+
+    let took = Some(Duration::from_millis(5));
+    let fail = Detail {
+        cause: Some(ErrCause::Refused),
+        ..Detail::default()
+    };
+    // 未成功のまま追い出された h0000 の失敗は計上されない
+    m.record_host_detail(
+        "connect://h0000.example:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail,
+    );
+    assert_eq!(m.totals().known_web_errors, 0);
+
+    // 既知宛先として追い出された h0001 の失敗は 1 回目も 2 回目も計上される
+    m.record_host_detail(
+        "connect://h0001.example:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail,
+    );
+    m.record_host_detail(
+        "connect://h0001.example:443",
+        HostOutcome::Error,
+        0,
+        took,
+        fail,
+    );
+    assert_eq!(m.totals().known_web_errors, 2);
+    assert_eq!(
+        m.totals().known_errors_by_cause[ErrCause::Refused as usize],
+        2
+    );
+}
+
+/// **T45.61**: `hosts_matching` は条件に一致する行だけを要求数降順 (同点は名前昇順) で返す。
+#[test]
+fn hosts_matching_returns_only_matching_rows_in_request_order() {
+    let m = Metrics::new();
+    for _ in 0..5 {
+        m.record_host("connect://api.example:443", HostOutcome::Bypass, 10);
+    }
+    for _ in 0..2 {
+        m.record_host("http://api.example:80", HostOutcome::Miss, 10);
+    }
+    for _ in 0..5 {
+        m.record_host("https://api.example:443", HostOutcome::Miss, 10);
+    }
+    m.record_host("connect://other.example:443", HostOutcome::Bypass, 10);
+
+    let got = m.hosts_matching(|k| k.contains("api.example"));
+    let keys: Vec<(&str, u64)> = got.iter().map(|(k, s)| (k.as_str(), s.requests)).collect();
+    assert_eq!(
+        keys,
+        vec![
+            ("connect://api.example:443", 5),
+            ("https://api.example:443", 5),
+            ("http://api.example:80", 2),
+        ]
+    );
+    assert!(
+        m.hosts_matching(|k| k.contains("absent.example"))
+            .is_empty()
+    );
+}

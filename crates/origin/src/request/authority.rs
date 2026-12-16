@@ -44,7 +44,7 @@ pub(super) fn check_authority(host_port: &str) -> io::Result<&str> {
                     digits &= d.is_ascii_digit();
                     n = n * 10 + u32::from(d.wrapping_sub(b'0'));
                 }
-                if digits && n <= 65535 {
+                if digits && (1..=65535).contains(&n) {
                     return Ok(host_port);
                 }
             }
@@ -75,15 +75,11 @@ pub(super) fn check_authority_slow(host_port: &str) -> io::Result<&str> {
         return invalid("userinfo in request target");
     }
     let b = host_port.as_bytes();
-    let ipv6 = |s: &[u8]| {
-        s.iter()
-            .all(|c| c.is_ascii_hexdigit() || matches!(c, b':' | b'.'))
-    };
     let (host_ok, port) = if b[0] == b'[' {
         match b.iter().position(|c| *c == b']') {
             Some(end) => {
-                let inner = &b[1..end];
-                let ok = !inner.is_empty() && inner.contains(&b':') && ipv6(inner);
+                // T45.37: IPv6 リテラルは std::net::Ipv6Addr による厳密パースを必須にする
+                let ok = host_port[1..end].parse::<std::net::Ipv6Addr>().is_ok();
                 match &b[end + 1..] {
                     [] => (ok, None),
                     [b':', port @ ..] => (ok, Some(port)),
@@ -93,8 +89,8 @@ pub(super) fn check_authority_slow(host_port: &str) -> io::Result<&str> {
             None => (false, None),
         }
     } else if ascii::count(host_port, b':') >= 2 {
-        // 括弧の無い IPv6 リテラル (ポート無し)。`net::split_host_port_ref` と同じ読み方
-        (ipv6(b), None)
+        // 括弧の無い IPv6 リテラル (ポート無し)。`net::split_host_port_ref` と同じ読み方 (T45.37)
+        (host_port.parse::<std::net::Ipv6Addr>().is_ok(), None)
     } else {
         let (host, port) = match b.iter().rposition(|c| *c == b':') {
             Some(i) => (&b[..i], Some(&b[i + 1..])),
@@ -111,7 +107,8 @@ pub(super) fn check_authority_slow(host_port: &str) -> io::Result<&str> {
         Some(p)
             if p.len() > 5
                 || !p.iter().all(u8::is_ascii_digit)
-                || p.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0')) > 65535 =>
+                || !(1..=65535)
+                    .contains(&p.iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0'))) =>
         {
             invalid("invalid port in request target")
         }

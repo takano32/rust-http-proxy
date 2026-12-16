@@ -7,8 +7,8 @@
 use super::{
     CHANGES, Entry, MAX_WARM, OVERLAP_BACKOFF_CAP, REFRESH_FAILURES, REFRESH_LATE,
     REFRESH_LATE_AFTER, REFRESH_US_MAX, REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE,
-    addrs_changed, addrs_overlap, effective_ttl, negative_ttl, pool, sweep_expired_negatives_in,
-    ttl, warm_window,
+    addrs_changed, addrs_overlap, effective_ttl, negative_ttl, pool, serve_stale,
+    sweep_expired_negatives_in, sweep_idle_entries_in, ttl, warm_window,
 };
 use crate::log_warn;
 use crate::sync::LockExt;
@@ -36,6 +36,17 @@ pub(super) fn sweep_expired_negatives(now: Instant) -> usize {
     let mut guard = TABLE.locked();
     match guard.as_mut() {
         Some(table) => sweep_expired_negatives_in(table, now, neg),
+        None => 0,
+    }
+}
+
+/// 表 (`TABLE`) から `serve_stale` 窓 + 猶予 (族の記憶ありは 24 時間) を過ぎた
+/// 長期未使用エントリを掃除する (T45.11)。掃除した行数を返す。
+pub(super) fn sweep_idle_entries(now: Instant) -> usize {
+    let stale_window = serve_stale();
+    let mut guard = TABLE.locked();
+    match guard.as_mut() {
+        Some(table) => sweep_idle_entries_in(table, now, stale_window),
         None => 0,
     }
 }
@@ -192,6 +203,7 @@ fn refresher_loop(rx: mpsc::Receiver<Msg>) {
         let now = Instant::now();
         if now >= next_sweep {
             sweep_expired_negatives(now);
+            sweep_idle_entries(now);
             next_sweep = now + NEGATIVE_SWEEP_INTERVAL;
         }
         let next = warm_next(now);
@@ -265,10 +277,10 @@ pub(super) fn wake_refresher() {
 pub(super) fn refresh_one(key: &str, requested: bool) {
     // 引き直しにかかった時間 (T15.0)。下の `now` と引き算するので時計は 1 回増えるだけ
     let t0 = Instant::now();
-    // 締め切り付き `pool::resolve` を通すことで、詰まった 1 件が `dns-refresh` 待ち行列
-    // 全体を head-of-line で止めないようにする (T44.6)。
+    // 要求経路より短い専用タイムアウト (`pool::resolve_refresh`) を通すことで、
+    // 詰まった 1 件が `dns-refresh` 待ち行列や `dns-resolve` 枠を長期占有しないようにする (T44.6・T45.12)。
     // `getaddrinfo` にポート (サービス) は渡らないため 0 でよい。
-    let result = pool::resolve(key, 0);
+    let result = pool::resolve_refresh(key, 0);
     let now = Instant::now();
     // `result` は下の `if let Ok(addrs)` で move されるので、先に控える (T15.0)
     let failed = result.is_err();

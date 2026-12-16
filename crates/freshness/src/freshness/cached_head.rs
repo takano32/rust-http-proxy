@@ -115,8 +115,29 @@ pub fn client_not_modified(
 
 /// `If-None-Match` のリストに `etag` が (弱い比較で) 含まれるか。
 pub fn etag_list_matches(list: &str, etag: &str) -> bool {
-    let weak = |s: &str| s.trim().trim_start_matches("W/").to_string();
-    list.trim() == "*" || list.split(',').any(|t| weak(t) == weak(etag))
+    if list.trim() == "*" {
+        return true;
+    }
+    fn strip_weak(s: &str) -> &str {
+        let s = s.trim();
+        s.strip_prefix("W/").unwrap_or(s)
+    }
+    let target = strip_weak(etag);
+    let mut in_quotes = false;
+    let mut start = 0;
+    for (i, &b) in list.as_bytes().iter().enumerate() {
+        match b {
+            b'"' => in_quotes = !in_quotes,
+            b',' if !in_quotes => {
+                if strip_weak(&list[start..i]) == target {
+                    return true;
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    strip_weak(&list[start..]) == target
 }
 
 /// 再検証用の条件付きヘッダー行。

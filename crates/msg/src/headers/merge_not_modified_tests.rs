@@ -48,3 +48,31 @@ fn nothing_to_update_is_none() {
         .is_none()
     );
 }
+
+/// T45.27: 304 のヘッダーがスタック枠 (`INLINE_FRESH = 32`) を超えても、1 回の走査で正しく差し替える。
+#[test]
+fn merges_many_headers_past_inline_capacity() {
+    let mut stored = b"HTTP/1.1 200 OK\r\nX-Keep: yes\r\n".to_vec();
+    let mut not_modified = b"HTTP/1.1 304 Not Modified\r\n".to_vec();
+    for i in 0..40 {
+        stored.extend_from_slice(format!("X-H{i}: old-{i}\r\n").as_bytes());
+        not_modified.extend_from_slice(format!("x-h{i}: new-{i}\r\n").as_bytes());
+    }
+    stored.extend_from_slice(b"\r\n");
+    not_modified.extend_from_slice(b"\r\n");
+
+    let merged = merge_not_modified(&stored, &not_modified).expect("40 本差し替える");
+    let text = String::from_utf8(merged).unwrap();
+    assert!(text.starts_with("HTTP/1.1 200 OK\r\nX-Keep: yes\r\n"));
+    for i in 0..40 {
+        assert!(
+            !text.contains(&format!("old-{i}")),
+            "古い X-H{i} が残っている"
+        );
+        assert!(
+            text.contains(&format!("x-h{i}: new-{i}\r\n")),
+            "新しい x-h{i} が無い"
+        );
+    }
+    assert!(text.ends_with("\r\n\r\n"));
+}

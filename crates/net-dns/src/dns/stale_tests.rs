@@ -275,3 +275,120 @@ fn a_refresh_requested_before_clear_does_not_touch_the_new_entry() {
     assert_eq!(n(&REFRESHES), r0 + 1);
     restore();
 }
+
+/// T45.32: 同一ホストへの同時 `relookup_after_stale` は `join_flight` で 1 本に束ねられ、
+/// `system_resolve` が 1 回しか呼ばれない。
+#[test]
+fn concurrent_relookup_after_stale_coalesces_into_single_resolve() {
+    use std::sync::atomic::AtomicUsize;
+
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset(SERVE_STALE);
+    set_timeout(Duration::from_secs(5));
+
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    CALLS.store(0, Ordering::SeqCst);
+
+    fn slow_new_ip(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(120));
+        Ok(vec![IpAddr::from([192, 0, 2, 77])])
+    }
+    set_resolver_for_test(Some(slow_new_ip));
+
+    let host = "t4532-coalesce.example";
+    let old = IpAddr::from(OLD);
+    put_answer_for_test(host, &[old], Duration::from_secs(120));
+    let m0 = n(&MISSES);
+    let me0 = n(&MISS_EXPIRED);
+
+    let handles: Vec<_> = (0..6)
+        .map(|_| thread::spawn(move || relookup_after_stale(host, 443, &[old])))
+        .collect();
+    for h in handles {
+        let got = h.join().unwrap().expect("新しい番地が返る");
+        assert_eq!(got.0, vec![IpAddr::from([192, 0, 2, 77])]);
+    }
+    assert_eq!(
+        CALLS.load(Ordering::SeqCst),
+        1,
+        "同時 relookup 6 本でも system_resolve は 1 回"
+    );
+    assert_eq!(n(&MISSES) - m0, 1);
+    assert_eq!(n(&MISS_EXPIRED) - me0, 1);
+
+    set_resolver_for_test(None);
+    restore();
+}
+
+/// T45.32: `relookup_sync` は `pool::is_busy` 時にミス統計を増やさず `failed_at` も書かない一方、
+/// 通常の解決失敗時はミス統計を増やし `e.failed_at` を記録する。
+#[test]
+fn relookup_sync_handles_busy_and_failure_consistently() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    reset(SERVE_STALE);
+    let prev_limit = resolver_limit();
+    set_resolver_limit(1);
+    set_timeout(Duration::from_secs(2));
+
+    // (1) busy 時: ミスを増やさず failed_at も書かない
+    fn slow_holder(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        thread::sleep(Duration::from_millis(300));
+        Ok(vec![IpAddr::from([192, 0, 2, 50])])
+    }
+    set_resolver_for_test(Some(slow_holder));
+
+    let busy_host = "t4532-busy.example";
+    let old = IpAddr::from(OLD);
+    put_answer_for_test(busy_host, &[old], Duration::from_secs(120));
+
+    let holder = thread::spawn(|| resolve_host_marked("t4532-holder.example", 443));
+    thread::sleep(Duration::from_millis(40));
+
+    let m0 = n(&MISSES);
+    let me0 = n(&MISS_EXPIRED);
+    assert!(relookup_after_stale(busy_host, 443, &[old]).is_none());
+    assert_eq!(n(&MISSES), m0, "busy で MISSES は増えない");
+    assert_eq!(n(&MISS_EXPIRED), me0, "busy で MISS_EXPIRED は増えない");
+    {
+        let g = TABLE.locked();
+        assert!(
+            g.as_ref()
+                .unwrap()
+                .get(busy_host)
+                .unwrap()
+                .failed_at
+                .is_none(),
+            "busy では failed_at を記録しない"
+        );
+    }
+    let _ = holder.join();
+
+    // (2) 通常の解決失敗時: ミスを増やし failed_at を更新する
+    fn fail_resolve(_: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        Err(io::Error::other("Name or service not known"))
+    }
+    set_resolver_for_test(Some(fail_resolve));
+
+    let fail_host = "t4532-fail.example";
+    put_answer_for_test(fail_host, &[old], Duration::from_secs(120));
+    let m1 = n(&MISSES);
+    let me1 = n(&MISS_EXPIRED);
+    assert!(relookup_after_stale(fail_host, 443, &[old]).is_none());
+    assert_eq!(n(&MISSES), m1 + 1);
+    assert_eq!(n(&MISS_EXPIRED), me1 + 1);
+    {
+        let g = TABLE.locked();
+        let failed = &g.as_ref().unwrap().get(fail_host).unwrap().failed_at;
+        assert!(
+            failed
+                .as_ref()
+                .is_some_and(|(_, _, msg)| msg.contains("Name or service not known")),
+            "通常失敗時は failed_at を更新する: {failed:?}"
+        );
+    }
+
+    set_resolver_for_test(None);
+    set_resolver_limit(prev_limit);
+    restore();
+}

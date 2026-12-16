@@ -5,6 +5,7 @@
 //! ヘッダーを読んで確認し、再検証できないか古すぎるものは消す。
 //! 直下にある旧レイアウト (フラット配置) のファイルは分割ディレクトリへ移す。
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -106,10 +107,12 @@ impl DiskTier {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn scan_shard(
         &self,
         shard: &Path,
         index: &mut Store<DiskEntry>,
+        expiry_order: &mut Option<BTreeSet<(u64, CacheKey)>>,
         clock: &AtomicU64,
         now: u64,
         max_stale: u64,
@@ -151,24 +154,58 @@ impl DiskTier {
                 report.expired += 1;
                 continue;
             }
+            // 既に索引にあるキー (.cache / .vcache の重複) は上限判定より先に解決する (T45.56)
+            if index.get(key).is_some() {
+                let seq = clock.fetch_add(1, Ordering::Relaxed);
+                if let Some(old) = index.insert(key, DiskEntry::new(size, meta), seq) {
+                    if old.meta.validators != validators {
+                        if keep_longer(&old.meta, &meta) {
+                            let _ = fs::remove_file(&path);
+                            index.insert(key, old, seq);
+                        } else {
+                            let _ = fs::remove_file(self.path_for(key, old.meta.validators));
+                            if let Some(order) = expiry_order.as_mut() {
+                                order.remove(&(old.meta.expires_at, key));
+                                order.insert((meta.expires_at, key));
+                            }
+                        }
+                        report.removed += 1;
+                    } else if let Some(order) = expiry_order.as_mut() {
+                        order.remove(&(old.meta.expires_at, key));
+                        order.insert((meta.expires_at, key));
+                    }
+                }
+                continue;
+            }
+            // T45.56: 上限到達時はシャード順で無条件削除せず、最古期限エントリと比較して新しい方を残す
             if index.len() >= self.max_entries() {
-                let _ = fs::remove_file(&path);
+                let order = expiry_order.get_or_insert_with(|| {
+                    index.iter().map(|(&k, e)| (e.meta.expires_at, k)).collect()
+                });
+                let Some(&(oldest_exp, oldest_key)) = order.first() else {
+                    let _ = fs::remove_file(&path);
+                    report.removed += 1;
+                    continue;
+                };
+                if meta.expires_at <= oldest_exp {
+                    let _ = fs::remove_file(&path);
+                    report.removed += 1;
+                    continue;
+                }
+                order.remove(&(oldest_exp, oldest_key));
+                if let Some(evicted) = index.remove(oldest_key) {
+                    let _ = fs::remove_file(self.path_for(oldest_key, evicted.meta.validators));
+                }
+                let seq = clock.fetch_add(1, Ordering::Relaxed);
+                index.insert(key, DiskEntry::new(size, meta), seq);
+                order.insert((meta.expires_at, key));
                 report.removed += 1;
                 continue;
             }
             let seq = clock.fetch_add(1, Ordering::Relaxed);
-            if let Some(old) = index.insert(key, DiskEntry::new(size, meta), seq)
-                && old.meta.validators != validators
-            {
-                // 同じキーの .cache と .vcache が両方ある (確定途中で落ちた等) → 期限の長い方を残す
-                if keep_longer(&old.meta, &meta) {
-                    let _ = fs::remove_file(&path);
-                    index.insert(key, old, seq);
-                } else {
-                    let _ = fs::remove_file(self.path_for(key, old.meta.validators));
-                }
-                report.removed += 1;
-                continue;
+            index.insert(key, DiskEntry::new(size, meta), seq);
+            if let Some(order) = expiry_order.as_mut() {
+                order.insert((meta.expires_at, key));
             }
             report.restored += 1;
             if report.restored.is_multiple_of(100_000) {
@@ -260,5 +297,57 @@ mod tests {
         let got = mtime_epoch(&fs::metadata(&path).expect("stat"));
         let _ = fs::remove_file(&path);
         assert_eq!(got, Some(2_000_000_000));
+    }
+
+    /// 起動時スキャンで `max_entries` に達しても、後半シャードの新しい有効ファイルが一方的に消えず
+    /// 期限の新しいエントリが残る (T45.56)。
+    #[test]
+    fn scan_shard_preserves_newer_entries_in_later_shards_past_max_entries() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-http-proxy-scan-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let tier = DiskTier::new(dir.clone(), false, 2);
+        for shard in [0x00u8, 0x01, 0xfe, 0xff] {
+            fs::create_dir_all(dir.join(format!("{:02x}", shard))).unwrap();
+        }
+        let now = 1_000u64;
+        let make_key = |shard: u8, low: u128| CacheKey(((shard as u128) << 120) | low);
+        let k_s0 = make_key(0x00, 1);
+        let k_s1 = make_key(0x01, 2);
+        let k_sfe = make_key(0xfe, 3);
+        let k_sff = make_key(0xff, 4);
+        let write_raw = |key: CacheKey, exp: u64| {
+            let path = tier.path_for(key, false);
+            let meta = Meta {
+                stored_at: now,
+                expires_at: exp,
+                validators: false,
+            };
+            let mut bytes = format::header("http://example.com/x", &meta, 3);
+            bytes.extend_from_slice(b"abc");
+            fs::write(&path, bytes).unwrap();
+            set_expiry_mtime(&path, exp);
+        };
+        write_raw(k_s0, 1_100);
+        write_raw(k_s1, 1_200);
+        write_raw(k_sfe, 1_150);
+        write_raw(k_sff, 2_000);
+
+        let clock = AtomicU64::new(1);
+        let report = tier.init(&clock, now, 3600).expect("init");
+        assert_eq!(report.restored, 2);
+        assert_eq!(report.removed, 2);
+        assert_eq!(tier.usage().1, 2);
+        // 後半シャード (0xff) の最長期限と 0x01 が残り、古い 0x00 と 0xfe が外れる
+        assert!(
+            tier.lookup(k_sff).is_some(),
+            "後半シャードの新しい有効ファイルが残る"
+        );
+        assert!(tier.lookup(k_s1).is_some());
+        assert!(tier.lookup(k_s0).is_none());
+        assert!(tier.lookup(k_sfe).is_none());
+        assert!(tier.path_for(k_sff, false).exists());
+        assert!(!tier.path_for(k_s0, false).exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

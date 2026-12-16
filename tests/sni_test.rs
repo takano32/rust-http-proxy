@@ -89,41 +89,51 @@ fn the_sni_of_the_first_bytes_lands_in_the_record_and_counts_the_mismatch() {
     // 試験のオリジンを 443 扱いにする (`PROXY_PEEK_SNI=on:<port>`)
     cfg.peek_sni = Some(echo_port);
     let proxy_port = start_test_proxy(cfg);
-    let target = format!("127.0.0.1:{}", echo_port);
+    let host_target = format!("localhost:{}", echo_port);
+    let ip_target = format!("127.0.0.1:{}", echo_port);
 
-    // (a) CONNECT のホスト (IP リテラル) と SNI が違う = 食い違い 1 件
-    tunnel_with_client_hello(proxy_port, &target, "example.test");
-    // (b) SNI が CONNECT のホストと同じなら食い違いは増えない
-    tunnel_with_client_hello(proxy_port, &target, "127.0.0.1");
+    // ドメイン宛ての CONNECT と SNI が違う = 食い違い 1 件
+    tunnel_with_client_hello(proxy_port, &host_target, "example.test");
+    // SNI が CONNECT のホストと同じなら食い違いは増えない
+    tunnel_with_client_hello(proxy_port, &host_target, "localhost");
+    // IP リテラル宛ては SNI を記録するが食い違いには数えない (T45.16)
+    tunnel_with_client_hello(proxy_port, &ip_target, "ip-literal.test");
 
     wait_until(
         || {
             endpoint_json(proxy_port, "/recent?n=50")
                 .matches("\"kind\":\"connect\"")
                 .count()
-                == 2
+                == 3
         },
-        "/recent に CONNECT が 2 本",
+        "/recent に CONNECT が 3 本",
     );
     let body = endpoint_json(proxy_port, "/recent?n=50");
     let mismatched = json::find_item(&body, "recent", "\"sni\":\"example.test\"");
     assert!(
-        mismatched.contains(&format!("\"target\":\"{}\"", target)),
+        mismatched.contains(&format!("\"target\":\"{}\"", host_target)),
         "宛先が違う: {}",
         mismatched
     );
     assert!(
-        body.contains("\"sni\":\"127.0.0.1\""),
+        body.contains("\"sni\":\"localhost\""),
         "同じ名前の 1 本が無い: {}",
         body
     );
+    assert!(
+        body.contains("\"sni\":\"ip-literal.test\""),
+        "IP リテラル宛ての SNI 記録が無い: {}",
+        body
+    );
 
-    // 食い違いは (a) の 1 本だけ (`/status` の合計と、ホスト別の欄)
+    // 食い違いはドメイン不一致の 1 本だけ (`/status` の合計と、ホスト別の欄)
     let status = status_json(proxy_port);
     assert_eq!(status_number(&status, "sni_mismatches"), 1, "{}", status);
     let hosts = endpoint_json(proxy_port, "/hosts?limit=50");
-    let host = json::find_item(&hosts, "hosts", &format!("connect://{}", target));
+    let host = json::find_item(&hosts, "hosts", &format!("connect://{}", host_target));
     assert!(host.contains("\"sni_mismatch\":1"), "{}", host);
+    let ip_host = json::find_item(&hosts, "hosts", &format!("connect://{}", ip_target));
+    assert!(ip_host.contains("\"sni_mismatch\":0"), "{}", ip_host);
 }
 
 /// 受け入れ基準 (2): `off` なら覗かないので個票の `sni` は `null` のままで、

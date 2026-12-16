@@ -292,14 +292,15 @@ fn the_resolved_answer_carries_the_stale_mark() {
     crate::dns::clear();
 }
 
-/// T34.66: 大文字のパターンも小文字の名前に当たる (`host` 側は小文字のまま比べる)。
+/// T34.66 / T45.43: パターン側・ホスト側ともに ASCII 大小文字を無視して確保ゼロで照合する。
 #[test]
 fn match_pattern_lowers_the_pattern_but_not_the_host() {
     assert!(match_pattern("Example.COM", "example.com"));
     assert!(match_pattern("*.Example.Com", "api.example.com"));
     assert!(match_pattern("*.EXAMPLE.com", "example.com"));
-    // 前と同じく、`host` は小文字で来る約束なので大文字の名前には当たらない
-    assert!(!match_pattern("example.com", "Example.com"));
+    // T45.43: `AclConfig::is_allowed` のゼロ確保化に合わせ、ホスト側の大小も無視する
+    assert!(match_pattern("example.com", "Example.com"));
+    assert!(match_pattern("*.example.com", "API.Example.COM"));
     assert!(!match_pattern("example.com", "example.co"));
     assert!(!match_pattern("", "a"));
     assert!(match_pattern("", ""));
@@ -322,4 +323,33 @@ fn a_wildcard_matches_the_name_and_its_subdomains_only() {
     // 文字の途中で切っても落ちない (バイトで比べる)
     assert!(!match_pattern("*.b", "あb"));
     assert!(match_pattern("*.ä", "x.ä"));
+}
+
+/// T45.43: 大小文字混在ホストの `is_allowed` 照合と、`ClientAcl` / `PortSet` の不正項目通知。
+#[test]
+fn mixed_case_acl_and_parse_skipping_report_bad_items() {
+    let acl = AclConfig::new(Some("*.Example.COM"), Some("Blocked.Example.COM"));
+    assert!(acl.is_allowed("API.EXAMPLE.COM:443"));
+    assert!(acl.is_allowed("Example.Com"));
+    assert!(!acl.is_allowed("BLOCKED.example.com:80"));
+    assert!(!acl.is_allowed("OTHER.ORG"));
+
+    let (clients, bad_clients) = ClientAcl::parse_skipping(
+        "junk, 10.0.0.0/33, 2001:db8::/129, ::ffff:10.0.0.0/80, 127.0.0.1",
+    );
+    assert_eq!(
+        bad_clients,
+        vec![
+            "junk",
+            "10.0.0.0/33",
+            "2001:db8::/129",
+            "::ffff:10.0.0.0/80"
+        ]
+    );
+    assert!(clients.allows("127.0.0.1".parse().unwrap()));
+    assert!(!clients.allows("10.0.0.1".parse().unwrap()));
+
+    let (ports, bad_ports) = PortSet::parse_skipping("443, nope, 80-70000, 8080-8090");
+    assert_eq!(bad_ports, vec!["nope", "80-70000"]);
+    assert!(ports.allows(443) && ports.allows(8085) && !ports.allows(22));
 }

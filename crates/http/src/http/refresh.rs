@@ -28,8 +28,8 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::Shared;
 use super::upstream::{OriginConn, acquire_origin, request_head};
-use super::{Shared, read_response_head};
 use crate::Upstream;
 use crate::body::{BodyReader, Framing};
 use crate::cache::{BeginRevalidation, Cache, CacheKey};
@@ -151,6 +151,28 @@ pub fn spawn(
     }
 }
 
+/// 背景再検証の応答先頭を通常経路と同じ [`Framing::scan_response_head`] で検査する (T45.18)。
+///
+/// 不正・重複不一致の `Content-Length` や頼んでいない 101 応答は `InvalidData` で破棄し、
+/// 正常なら `(枠組み, 接続を再利用できるか)` を返す。
+fn validate_response_head(status: u16, rhead: &[u8]) -> io::Result<(Framing, bool)> {
+    let scan = Framing::scan_response_head(status, false, rhead);
+    let framing = scan.framing.map_err(|bad| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("bad Content-Length {:?}", bad.0),
+        )
+    })?;
+    if status == 101 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsolicited 101 Switching Protocols",
+        ));
+    }
+    let reusable = rhead.starts_with(b"HTTP/1.1") && framing != Framing::Close && !scan.close;
+    Ok((framing, reusable))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn revalidate(
     cache: &Cache,
@@ -192,28 +214,15 @@ fn revalidate(
     server.get_mut().write_all(&head)?;
     server.get_mut().flush()?;
 
-    let (rhead, status, rheaders) = read_response_head(&mut server)?;
-    let framing = Framing::of_response(status, false, &rheaders);
-    let reusable = rhead.starts_with(b"HTTP/1.1")
-        && framing != Framing::Close
-        && !rheaders.iter().any(|(k, v)| {
-            k == "connection" && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))
-        });
+    // 生バイト列だけを読み、通常経路と同じ `Framing::scan_response_head` で検査する (T45.18)
+    let (rhead, status) = crate::response::read_head(&mut server)?;
+    let (framing, reusable) = validate_response_head(status, &rhead)?;
     let now = cache.now();
     let cfg = cache.config();
 
     if status == 304 {
-        let outcome = apply_not_modified(
-            cache,
-            key,
-            url,
-            conn_id,
-            now,
-            &cached,
-            cached_head,
-            &rhead,
-            &rheaders,
-        );
+        let outcome =
+            apply_not_modified(cache, key, url, conn_id, now, &cached, cached_head, &rhead);
         if reusable {
             upstream.pool.put(&pool_key, server, timeout);
         }
@@ -230,7 +239,9 @@ fn revalidate(
     if framing == Framing::Close && Framing::response_has_transfer_encoding(&rhead) {
         return Ok("unframed Transfer-Encoding, stale kept");
     }
-    let Some(p) = freshness::response_policy(status, &rheaders, cfg, now) else {
+    let Some(p) =
+        freshness::response_policy_lines(status, headers::response_lines(&rhead), false, cfg, now)
+    else {
         cache.remove(key);
         return Ok("not cacheable any more, removed");
     };
@@ -241,6 +252,82 @@ fn revalidate(
         upstream.pool.put(&pool_key, server, timeout);
     }
     Ok("replaced with a fresh copy")
+}
+
+/// 304 の生先頭が保存を禁じているか (`response_pairs` を使わずに判定する。T45.18)。
+fn not_modified_forbids_storing_head(rhead: &[u8]) -> bool {
+    headers::response_lines(rhead).any(|(k, v)| {
+        if k.eq_ignore_ascii_case("vary") {
+            !freshness::vary_is_supported(v)
+        } else if k.eq_ignore_ascii_case("cache-control") || k.eq_ignore_ascii_case("pragma") {
+            let v = v.to_ascii_lowercase();
+            freshness::has_directive(&v, "no-store") || freshness::has_directive(&v, "private")
+        } else {
+            false
+        }
+    })
+}
+
+/// 304 の生先頭から再検証後の鮮度方針を決める (`response_pairs` による複製なし。T45.18)。
+fn revalidated_policy_head(
+    rhead: &[u8],
+    cached: &freshness::CachedHead,
+    cfg: &crate::cache::CacheConfig,
+    now: u64,
+) -> freshness::Policy {
+    let mut has_cc = false;
+    let mut has_expires = false;
+    let mut has_date = false;
+    let mut has_lm = false;
+    let mut has_etag = false;
+    for (k, _) in headers::response_lines(rhead) {
+        if k.eq_ignore_ascii_case("cache-control") {
+            has_cc = true;
+        } else if k.eq_ignore_ascii_case("expires") {
+            has_expires = true;
+        } else if k.eq_ignore_ascii_case("date") {
+            has_date = true;
+        } else if k.eq_ignore_ascii_case("last-modified") {
+            has_lm = true;
+        } else if k.eq_ignore_ascii_case("etag") {
+            has_etag = true;
+        }
+    }
+    let mut fallback: [Option<(&str, &str)>; 5] = [None; 5];
+    let mut n = 0usize;
+    if !has_cc && !has_expires {
+        if let Some(v) = cached.cache_control.as_deref() {
+            fallback[n] = Some(("cache-control", v));
+            n += 1;
+        }
+        if let Some(v) = cached.expires.as_deref() {
+            fallback[n] = Some(("expires", v));
+            n += 1;
+        }
+        if !has_date && let Some(v) = cached.date.as_deref() {
+            fallback[n] = Some(("date", v));
+            n += 1;
+        }
+    }
+    if !has_lm && let Some(v) = cached.last_modified.as_deref() {
+        fallback[n] = Some(("last-modified", v));
+        n += 1;
+    }
+    if !has_etag && let Some(v) = cached.etag.as_deref() {
+        fallback[n] = Some(("etag", v));
+        n += 1;
+    }
+    let lines = headers::response_lines(rhead)
+        .filter(|(k, _)| {
+            !k.eq_ignore_ascii_case("set-cookie") && !k.eq_ignore_ascii_case("set-cookie2")
+        })
+        .chain(fallback[..n].iter().flatten().copied());
+    freshness::response_policy_lines(200, lines, false, cfg, now).unwrap_or(freshness::Policy {
+        ttl: Duration::ZERO,
+        validators: cached.etag.is_some() || cached.last_modified.is_some(),
+        must_revalidate: cached.must_revalidate,
+        age: 0,
+    })
 }
 
 /// 裏の再検証で届いた 304 を保存済みの表現に当てる (T34.24)。validator が保存済みと違う (T32.9)・
@@ -256,20 +343,19 @@ fn apply_not_modified(
     cached: &freshness::CachedHead,
     cached_head: &[u8],
     rhead: &[u8],
-    rheaders: &[(String, String)],
 ) -> &'static str {
     // 304 の validator が保存済みと違う (T32.9): 延ばさずに消して終える (次の要求は普通のミス)
-    if super::fetch::not_modified_conflicts(cached, rheaders) {
+    if super::fetch::not_modified_conflicts_head(cached, rhead) {
         cache.remove(key);
         return "304 names another representation, removed";
     }
     // 304 が保存を禁じた: 延命せず消す (T29.0)。304 の `Set-Cookie` は誰にも渡さない
     // (裏の再検証の要求は利用者のものではない)
-    if freshness::not_modified_forbids_storing(rheaders) {
+    if not_modified_forbids_storing_head(rhead) {
         cache.remove(key);
         return "304 forbids storing, removed";
     }
-    let p = freshness::revalidated_policy(rheaders, cached, cache.config(), now);
+    let p = revalidated_policy_head(rhead, cached, cache.config(), now);
     // 304 のヘッダーで保存済みの先頭も書き直す (T28.2。同期の再検証と同じ)
     match headers::merge_not_modified(cached_head, rhead) {
         Some(new_head) => {
@@ -326,4 +412,87 @@ fn store_fresh_copy(
     sink.finish();
     cache.note_background_revalidation();
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T45.18: 不正・重複不一致の `Content-Length` と 101 応答を `InvalidData` で破棄する。
+    #[test]
+    fn validate_response_head_rejects_bad_cl_and_101() {
+        // 正常系: 単一 CL / 重複一致 CL / chunked / Connection: close / HTTP/1.0
+        assert_eq!(
+            validate_response_head(200, b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n").unwrap(),
+            (Framing::Length(5), true)
+        );
+        assert_eq!(
+            validate_response_head(
+                200,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n"
+            )
+            .unwrap(),
+            (Framing::Length(5), true)
+        );
+        assert_eq!(
+            validate_response_head(
+                200,
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap(),
+            (Framing::Chunked, false)
+        );
+        assert_eq!(
+            validate_response_head(200, b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n").unwrap(),
+            (Framing::Length(5), false)
+        );
+
+        // 異常系: 重複不一致 CL・非数値 CL・負の CL・101 応答
+        for (status, head) in [
+            (
+                200u16,
+                &b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\n"[..],
+            ),
+            (200, b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n"),
+            (200, b"HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n"),
+            (
+                101,
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n",
+            ),
+        ] {
+            assert_eq!(
+                validate_response_head(status, head).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "status={} head={:?}",
+                status,
+                String::from_utf8_lossy(head)
+            );
+        }
+    }
+
+    /// T45.18: 304 のゼロコピー方針判定が `response_pairs` を使う従来版と一致する。
+    #[test]
+    fn zero_copy_304_helpers_match_pairs_based_api() {
+        let cached_head = b"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nCache-Control: max-age=60\r\n\r\n";
+        let cached = freshness::parse_cached_head(cached_head);
+        let cfg = crate::cache::CacheConfig::default();
+        let now = 1_700_000_000;
+
+        for rhead in [
+            &b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nCache-Control: max-age=120\r\n\r\n"[..],
+            b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nSet-Cookie: sid=1\r\n\r\n",
+            b"HTTP/1.1 304 Not Modified\r\nCache-Control: no-store\r\n\r\n",
+            b"HTTP/1.1 304 Not Modified\r\nVary: Cookie\r\n\r\n",
+        ] {
+            let pairs = headers::response_pairs(rhead);
+            assert_eq!(
+                not_modified_forbids_storing_head(rhead),
+                freshness::not_modified_forbids_storing(&pairs)
+            );
+            assert_eq!(
+                revalidated_policy_head(rhead, &cached, &cfg, now),
+                freshness::revalidated_policy(&pairs, &cached, &cfg, now)
+            );
+        }
+    }
 }

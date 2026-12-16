@@ -108,31 +108,27 @@ impl StoreSink<'_> {
             ..StoreOutcome::default()
         };
         if let Some(mut buf) = self.mem_buf.take() {
-            // 長さの分からない (chunked の) 本文は 64 KiB から倍々で育てたので、余りを返してから置く
-            // (10 MB の本文で 6.8 MB が `cache_memory` の外に残っていた。T35.11)。保存 1 件に高々 1 回の
-            // 写しで、長さの分かった本文 (確保 = 長さ) では何もしない。HIT の経路は変わらない。
-            // 写しの間は新旧が両方あるので、新しい方も予算に数えてから写す (T42.0)
-            let copy = if buf.capacity() > buf.len() {
-                buf.len() as u64
-            } else {
-                0
-            };
+            // 長さの分からない (chunked の) 本文は 64 KiB から倍々で育てたので、余りが大きいときだけ
+            // 縮小してから置く (T35.11・T45.47)。余剰容量が小さい場合は shrink_to_fit をスキップし、
+            // 縮小用の二重予約が予算に収まらない場合も受信済みバッファを破棄せずそのまま L1 へ入れる。
             let reserved = std::mem::take(&mut self.mem_reserved);
-            if let Some(evicted) = cache.mem.reserve_inflight(copy) {
-                cache.count_evictions(evicted);
-                buf.shrink_to_fit();
-                // 置く前に保存中から外す (置いた本文はエントリとして数える)
-                cache.mem.release_inflight(reserved.saturating_add(copy));
-                let (evicted, retained) =
-                    cache
-                        .mem
-                        .insert(self.key, Arc::new(buf), self.meta, cache.tick());
-                cache.count_evictions(evicted);
-                out.memory = retained;
-            } else {
-                drop(buf);
-                cache.mem.release_inflight(reserved);
+            let mut extra = 0;
+            if should_shrink(&buf) {
+                let copy = buf.len() as u64;
+                if let Some(evicted) = cache.mem.reserve_inflight(copy) {
+                    cache.count_evictions(evicted);
+                    buf.shrink_to_fit();
+                    extra = copy;
+                }
             }
+            // 置く前に保存中から外す (置いた本文はエントリとして数える)
+            cache.mem.release_inflight(reserved.saturating_add(extra));
+            let (evicted, retained) =
+                cache
+                    .mem
+                    .insert(self.key, Arc::new(buf), self.meta, cache.tick());
+            cache.count_evictions(evicted);
+            out.memory = retained;
         }
         if let Some(w) = self.disk.take() {
             match w.finish(cache.tick()) {
@@ -181,4 +177,13 @@ impl Drop for StoreSink<'_> {
             self.drop_mem_buf();
         }
     }
+}
+
+/// `shrink_to_fit` を行う最小余剰バイト数 (T45.47)。
+const SHRINK_MIN_SLACK: usize = 4096;
+
+/// 余剰容量が [`SHRINK_MIN_SLACK`] 超かつ確保容量の 1/16 (6.25%) 超のときだけ縮小する (T45.47)。
+fn should_shrink(buf: &Vec<u8>) -> bool {
+    let slack = buf.capacity().saturating_sub(buf.len());
+    slack > SHRINK_MIN_SLACK && slack.saturating_mul(16) > buf.capacity()
 }

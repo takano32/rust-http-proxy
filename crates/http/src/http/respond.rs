@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 
+use super::ctx::content_length_line;
 use crate::headers;
 use crate::log_trace;
 
@@ -16,32 +17,53 @@ pub(super) fn write_error(client: &mut impl Write, status: u16, reason: &str) ->
 ///
 /// OPTIONS は `200` で本文なし。TRACE は `200` + `Content-Type: message/http` で、受け取った要求行と
 /// ヘッダーをそのまま返す。ただし `Cookie`・`Authorization`・`Proxy-Authorization` の行は返さない
-/// (RFC 9110 §9.3.8 は「機微な値を含む行を除いてよい」。TRACE で認証情報を読み出す手口を塞ぐ)。返したら閉じる
+/// (RFC 9110 §9.3.8 は「機微な値を含む行を除いてよい」。TRACE で認証情報を読み出す手口を塞ぐ)。
+/// 返したら閉じる。戻り値はクライアントへ書き出した合計バイト数 (先頭 + 本文。T45.25)。
 pub(super) fn write_max_forwards_zero(
     client: &mut impl Write,
     trace: bool,
     request_line: &str,
     raw_headers: &[String],
-) -> io::Result<()> {
+) -> io::Result<u64> {
     let body = if trace {
         trace_body(request_line, raw_headers)
     } else {
         Vec::new()
     };
     let mut date = [0u8; 35];
-    let head = format!(
-        "HTTP/1.1 200 OK\r\n{}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        crate::httpdate::date_line(&mut date),
-        if trace {
-            "Content-Type: message/http\r\n"
-        } else {
-            ""
-        },
-        body.len()
+    let mut cl_buf = [0u8; 40];
+    // 先頭は最大 141 バイト (状態行 17 + Date 37 + Content-Type 28 + Content-Length 38 + Connection 21)。
+    // `format!` を避けてスタックバッファへ直接組み立てる (T45.25)
+    let mut head = [0u8; 160];
+    let mut pos = 0usize;
+    push_bytes(&mut head, &mut pos, b"HTTP/1.1 200 OK\r\n");
+    push_bytes(
+        &mut head,
+        &mut pos,
+        crate::httpdate::date_line(&mut date).as_bytes(),
     );
-    client.write_all(head.as_bytes())?;
-    client.write_all(&body)?;
-    client.flush()
+    push_bytes(&mut head, &mut pos, b"\r\n");
+    if trace {
+        push_bytes(&mut head, &mut pos, b"Content-Type: message/http\r\n");
+    }
+    push_bytes(
+        &mut head,
+        &mut pos,
+        content_length_line(&mut cl_buf, body.len() as u64).as_bytes(),
+    );
+    push_bytes(&mut head, &mut pos, b"\r\nConnection: close\r\n\r\n");
+    client.write_all(&head[..pos])?;
+    if !body.is_empty() {
+        client.write_all(&body)?;
+    }
+    client.flush()?;
+    Ok((pos + body.len()) as u64)
+}
+
+#[inline]
+fn push_bytes(dst: &mut [u8], pos: &mut usize, src: &[u8]) {
+    dst[*pos..*pos + src.len()].copy_from_slice(src);
+    *pos += src.len();
 }
 
 /// TRACE の本文: 受け取った要求行とヘッダー (機微な行を除く) をそのまま。
@@ -123,7 +145,9 @@ mod tests {
     fn max_forwards_zero_answers_differ_by_method() {
         let raw = vec!["Host: h\r\n".to_string()];
         let mut out = Vec::new();
-        write_max_forwards_zero(&mut out, false, "OPTIONS http://h/ HTTP/1.1\r\n", &raw).unwrap();
+        let n = write_max_forwards_zero(&mut out, false, "OPTIONS http://h/ HTTP/1.1\r\n", &raw)
+            .unwrap();
+        assert_eq!(n, out.len() as u64);
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("HTTP/1.1 200 OK\r\nDate: "), "{}", text);
         assert!(
@@ -133,7 +157,9 @@ mod tests {
         );
         assert!(!text.contains("Content-Type"));
         let mut out = Vec::new();
-        write_max_forwards_zero(&mut out, true, "TRACE http://h/ HTTP/1.1\r\n", &raw).unwrap();
+        let n =
+            write_max_forwards_zero(&mut out, true, "TRACE http://h/ HTTP/1.1\r\n", &raw).unwrap();
+        assert_eq!(n, out.len() as u64);
         let text = String::from_utf8(out).unwrap();
         let body = "TRACE http://h/ HTTP/1.1\r\nHost: h\r\n\r\n";
         assert!(text.contains("Content-Type: message/http\r\n"), "{}", text);
@@ -146,6 +172,29 @@ mod tests {
             "{}",
             text
         );
+    }
+
+    /// T45.25: `write_max_forwards_zero` は書き込み失敗を握りつぶさずエラーを返す。
+    #[test]
+    fn max_forwards_zero_propagates_write_error() {
+        struct FailWriter;
+        impl Write for FailWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "peer closed"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let raw = vec!["Host: h\r\n".to_string()];
+        let err = write_max_forwards_zero(
+            &mut FailWriter,
+            false,
+            "OPTIONS http://h/ HTTP/1.1\r\n",
+            &raw,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
     /// 自前の誤りの応答の形 (T29.9 から `Date` つき)。

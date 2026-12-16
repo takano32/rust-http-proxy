@@ -108,6 +108,9 @@ pub(crate) struct Sampler {
     tid_states: std::collections::HashMap<u32, crate::recent::ConnState>,
     /// 接続の表の鍵の内側で写す `(tid, state)` の置き場 (使い回し。T41.2)
     tid_pairs: Vec<(u32, crate::recent::ConnState)>,
+    /// `/proc/self/stat` の開いたままの記述子 (`open`/`close` 削減。T45.4)
+    #[cfg(target_os = "linux")]
+    self_stat: Option<std::fs::File>,
 }
 
 /// `conn` 役の CPU の振り分け先の名前 (`/profile` の `conn_split` の順。T39.11)。
@@ -174,6 +177,8 @@ impl Sampler {
             pending_split: [0; CONN_SPLIT.len()],
             tid_states: std::collections::HashMap::new(),
             tid_pairs: Vec::new(),
+            #[cfg(target_os = "linux")]
+            self_stat: None,
         }
     }
 
@@ -202,15 +207,41 @@ impl Sampler {
     ///
     /// [`Sampler::for_self`] でなければ読まずに `None` (= 毎回全スレッドを読む)。
     pub(crate) fn read_whole(&mut self, requests: u64) -> Option<(u64, u64, u64)> {
-        if self.self_tid.is_some() {
-            crate::sysinfo::proc::read_small_into(
-                std::path::Path::new("/proc/self/stat"),
-                &mut self.buf,
-            )
-            .and_then(parse_stat_threads_ticks)
-            .map(|(threads, ticks)| (threads, ticks, requests))
+        self.self_tid?;
+        #[cfg(target_os = "linux")]
+        if let Some(ref f) = self.self_stat {
+            use std::os::unix::fs::FileExt;
+            let mut stack = [0u8; 512];
+            if let Ok(n) = f.read_at(&mut stack, 0)
+                && n > 0
+                && n < stack.len()
+            {
+                return std::str::from_utf8(&stack[..n])
+                    .ok()
+                    .and_then(parse_stat_threads_ticks)
+                    .map(|(threads, ticks)| (threads, ticks, requests));
+            }
+        }
+        crate::sysinfo::proc::read_small_into(
+            std::path::Path::new("/proc/self/stat"),
+            &mut self.buf,
+        )
+        .and_then(parse_stat_threads_ticks)
+        .map(|(threads, ticks)| (threads, ticks, requests))
+    }
+
+    /// 低負荷帯の間引きティック用 (T45.4): 既に前回の標本があれば `/proc` を一切読まずに
+    /// 前回の状態を 1 標本ぶん積み、初回のみ通常通り読む。
+    pub(crate) fn repeat_or_sample(
+        &mut self,
+        profile: &Profile,
+        requests: u64,
+        conns: Option<&crate::recent::ConnTable>,
+    ) {
+        if !self.prev.is_empty() {
+            self.repeat_last();
         } else {
-            None
+            self.sample_unless_idle(profile, requests, conns);
         }
     }
 
@@ -268,6 +299,10 @@ impl Sampler {
         s.self_tid = std::fs::read_link("/proc/thread-self")
             .ok()
             .and_then(|p| p.file_name()?.to_str()?.parse().ok());
+        #[cfg(target_os = "linux")]
+        {
+            s.self_stat = std::fs::File::open("/proc/self/stat").ok();
+        }
         s
     }
 
@@ -438,3 +473,7 @@ impl Sampler {
 #[cfg(test)]
 #[path = "sampler_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sampler_opt_tests.rs"]
+mod opt_tests;

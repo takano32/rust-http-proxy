@@ -79,14 +79,36 @@ impl Metrics {
     }
 
     /// `/status` の `readers` (上位 [`STATUS_READERS`] 件の配列だけ)。全部は `/readers`。
+    ///
+    /// ロック内で上位 [`STATUS_READERS`] 件だけを選んで直接 JSON に書き、不要な全行複製と
+    /// 中間 `Vec<String>` の確保を避ける (T45.8)。
     pub fn readers_json(&self) -> String {
-        let rows: Vec<String> = self
-            .readers_sorted()
-            .into_iter()
-            .take(STATUS_READERS)
-            .map(|(c, r)| r.to_json(&c))
-            .collect();
-        format!("[{}]", rows.join(","))
+        let readers = self.readers.locked();
+        if readers.is_empty() {
+            return "[]".to_string();
+        }
+        let mut refs: Vec<(&String, &Reader)> = readers.iter().collect();
+        let cmp = |a: &(&String, &Reader), b: &(&String, &Reader)| {
+            b.1.count
+                .cmp(&a.1.count)
+                .then_with(|| b.1.last_at.cmp(&a.1.last_at))
+                .then_with(|| a.0.cmp(b.0))
+        };
+        if refs.len() > STATUS_READERS {
+            refs.select_nth_unstable_by(STATUS_READERS - 1, cmp);
+            refs.truncate(STATUS_READERS);
+        }
+        refs.sort_by(cmp);
+        let mut out = String::with_capacity(2 + refs.len() * 96);
+        out.push('[');
+        for (i, (c, r)) in refs.into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&r.to_json(c));
+        }
+        out.push(']');
+        out
     }
 
     /// `/readers` の応答 (**全部**。`budget` バイトに収まるところまで。T14.53)。
@@ -99,7 +121,7 @@ impl Metrics {
         let count = all.len();
         // 末尾 (`],"count":...}`) のために空けておくぶん
         let room = budget.saturating_sub(256);
-        let mut out = String::with_capacity(4096);
+        let mut out = String::with_capacity((256 + count * 128).min(budget.max(256)));
         out.push_str(SCHEMA_HEAD);
         out.push_str("\"readers\":[");
         let (mut shown, mut cut) = (0usize, false);
@@ -126,5 +148,30 @@ impl Metrics {
             self.start_time.elapsed().as_secs()
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **T45.8**: `readers_json` は上位 `STATUS_READERS` 件を `readers_sorted` と同じ順で返す。
+    #[test]
+    fn readers_json_matches_top_sorted_order() {
+        let m = Metrics::new();
+        assert_eq!(m.readers_json(), "[]");
+        for i in 0..(STATUS_READERS + 5) {
+            let ip = format!("192.0.2.{i}");
+            for _ in 0..=(i % 7) {
+                m.record_reader(&ip, "/status");
+            }
+        }
+        let expected: Vec<String> = m
+            .readers_sorted()
+            .into_iter()
+            .take(STATUS_READERS)
+            .map(|(c, r)| r.to_json(&c))
+            .collect();
+        assert_eq!(m.readers_json(), format!("[{}]", expected.join(",")));
     }
 }

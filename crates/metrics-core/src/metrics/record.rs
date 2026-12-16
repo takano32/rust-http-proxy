@@ -312,9 +312,10 @@ impl HostTable {
             if s.failed {
                 self.dests
                     .on_error(stats, host, took.is_some(), s.web_error);
-                // 前に一度でもつながった相手への失敗 (T41.1)。行がある = 表から追い出されていない相手だけ。
+                // 前に一度でもつながった相手への失敗 (T41.1 / T45.74)。
+                // 行に成功履歴があるか、過去に追い出された既知宛先なら計上する。
                 // **エラーの経路の中**なので、成功の経路は 1 命令も増えない
-                if stats.misses + stats.bypass != 0 {
+                if stats.misses + stats.bypass != 0 || self.known_evicted.contains(host) {
                     for iv in [&mut self.total, &mut self.interval] {
                         iv.note_known_error(s, detail);
                     }
@@ -340,6 +341,12 @@ impl HostTable {
             // `/slo` の宛先は畳まれても本当の鍵で数える (T32.10)
             self.dests
                 .on_error(stats, host, took.is_some(), s.web_error);
+            // `/hosts` から追い出された既知宛先への再接続失敗も計上する (T45.74)
+            if self.known_evicted.contains(host) {
+                for iv in [&mut self.total, &mut self.interval] {
+                    iv.note_known_error(s, detail);
+                }
+            }
         }
     }
 }

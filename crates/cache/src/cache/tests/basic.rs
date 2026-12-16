@@ -330,3 +330,120 @@ fn status_reports_alloc_bytes_equal_to_used_bytes() {
         json
     );
 }
+
+/// L1 予算 100 MiB の状態で 60 MiB (および 55 MiB) の chunked レスポンスを StoreSink 経由で保存しても、
+/// shrink_to_fit 用二重予約で破棄されず L1 に保持される (T45.47)。
+#[test]
+fn chunked_body_over_half_l1_budget_is_retained_in_memory() {
+    let cfg = CacheConfig {
+        mem_max_object_size: 100 * MIB,
+        ..CacheConfig::fixed(100 * MIB, 0, test_dir("shp-test-chunked-60m"))
+    };
+    let cache = Cache::new(cfg);
+    // 60 MiB (確保 64 MiB、余剰 4 MiB = 6.25% -> shrink_to_fit をスキップしてそのまま保持)
+    let url60 = "http://example.com/chunked-60m";
+    let key60 = cache_key("GET", url60);
+    let head = b"HTTP/1.1 200 OK\r\n\r\n";
+    let chunk = vec![b'X'; MIB as usize];
+    let mut sink = cache.begin_store(key60, url60, Duration::from_secs(60), 0, false, None, 1);
+    sink.write(head);
+    for _ in 0..60 {
+        sink.write(&chunk);
+    }
+    let out60 = sink.finish();
+    assert!(
+        out60.memory,
+        "60 MiB chunked response must be retained in L1"
+    );
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+    let (resp, src) = cache.get(key60, 1).expect("60 MiB hit");
+    assert_eq!(src, CacheSource::Memory);
+    assert_eq!(resp.size, head.len() as u64 + 60 * MIB);
+
+    // 55 MiB (確保 64 MiB、余剰 9 MiB > 6.25% -> 二重予約 64+55 > 100 で縮小できないが破棄せず保持)
+    cache.clear_all();
+    let url55 = "http://example.com/chunked-55m";
+    let key55 = cache_key("GET", url55);
+    let mut sink = cache.begin_store(key55, url55, Duration::from_secs(60), 0, false, None, 2);
+    sink.write(head);
+    for _ in 0..55 {
+        sink.write(&chunk);
+    }
+    let out55 = sink.finish();
+    assert!(
+        out55.memory,
+        "55 MiB chunked response must be retained in L1 even without shrink"
+    );
+    assert_eq!(cache.mem.inflight_bytes(), 0);
+    assert!(cache.get(key55, 2).is_some());
+}
+
+/// 同一 URL に GET・HEAD およびそのバリアントが保存された状態で invalidate を呼ぶとすべて消える (T45.48)。
+#[test]
+fn invalidate_removes_get_head_and_head_variants() {
+    let cache = fresh("shp-test-invalidate-head", MIB, MIB);
+    let url = "http://example.com/resource";
+    let k_get = cache_key("GET", url);
+    let k_head = cache_key("HEAD", url);
+    let k_get_var = crate::cache::cache_key_variant("GET", url, "gzip");
+    let k_head_var = crate::cache::cache_key_variant("HEAD", url, "gzip");
+
+    for (k, body) in [
+        (k_get, b"get-body".as_slice()),
+        (k_head, b"".as_slice()),
+        (k_get_var, b"get-gzip".as_slice()),
+        (k_head_var, b"".as_slice()),
+    ] {
+        cache.put(k, url, wire(body), Duration::from_secs(60), 1);
+    }
+    assert_eq!(cache.mem_usage().1, 4);
+    assert_eq!(cache.disk_usage().1, 4);
+
+    let removed = cache.invalidate(url, 1);
+    assert_eq!(removed, 4);
+    assert_eq!(cache.mem_usage().1, 0);
+    assert_eq!(cache.disk_usage().1, 0);
+    for k in [k_get, k_head, k_get_var, k_head_var] {
+        assert!(cache.get(k, 1).is_none());
+    }
+}
+
+/// 4,096 件超のバリアント掃除で L1 のみ・L2 のみに残るエントリを正確に保持し死んだ鍵だけ捨てる (T45.54)。
+#[test]
+fn prune_variants_batch_retains_live_l1_and_l2_entries_over_4096() {
+    let cache = fresh("shp-test-prune-batch", MIB, 4 * MIB);
+    let live_l1_url = "http://example.com/live-l1";
+    let live_l1_key = crate::cache::cache_key_variant("GET", live_l1_url, "br");
+    cache.put(
+        live_l1_key,
+        live_l1_url,
+        wire(b"l1"),
+        Duration::from_secs(60),
+        1,
+    );
+
+    let live_l2_url = "http://example.com/live-l2";
+    let live_l2_key = crate::cache::cache_key_variant("GET", live_l2_url, "gzip");
+    cache.put(
+        live_l2_key,
+        live_l2_url,
+        wire(b"l2"),
+        Duration::from_secs(60),
+        1,
+    );
+    // L1 からのみ消して L2 のみに残す
+    cache.mem.remove(live_l2_key);
+    assert!(cache.mem.peek(live_l2_key).is_none());
+    assert!(cache.disk.lookup(live_l2_key).is_some());
+
+    // 4,200 件の未保存バリアントを登録して prune_variants を発火させる
+    for i in 0..4_200 {
+        let u = format!("http://example.com/dead/{}", i);
+        let k = crate::cache::cache_key_variant("GET", &u, "gzip");
+        cache.remember_variant(&u, k);
+    }
+    // 掃除後、生きている 2 URL (live_l1, live_l2) はバリアント表に残っており invalidate で消せる
+    assert!(cache.variants_len() < 4_096);
+    assert_eq!(cache.invalidate(live_l1_url, 1), 1);
+    assert_eq!(cache.invalidate(live_l2_url, 1), 1);
+}

@@ -2,19 +2,27 @@
 //! T34.77 で `tls.rs` から移した (本体は変えていない)。
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_ulong, c_void};
+use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const RTLD_NOW: c_int = 2;
 pub(super) const RTLD_GLOBAL: c_int = 0x100;
 
 pub(super) const SSL_VERIFY_NONE: c_int = 0;
 pub(super) const SSL_VERIFY_PEER: c_int = 1;
+pub(super) const SSL_CTRL_MODE: c_int = 33;
+pub(super) const SSL_MODE_AUTO_RETRY: c_long = 0x0000_0004;
+pub(super) const SSL_MODE_RELEASE_BUFFERS: c_long = 0x0000_0010;
 pub(super) const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 pub(super) const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
 pub(super) const SSL_CTRL_SET_MIN_PROTO_VERSION: c_int = 123;
 pub(super) const TLS1_2_VERSION: c_long = 0x0303;
-pub(super) const SSL_ERROR_ZERO_RETURN: c_int = 6;
-pub(super) const SSL_ERROR_SYSCALL: c_int = 5;
 pub(super) const SSL_ERROR_SSL: c_int = 1;
+pub(super) const SSL_ERROR_WANT_READ: c_int = 2;
+pub(super) const SSL_ERROR_WANT_WRITE: c_int = 3;
+pub(super) const SSL_ERROR_SYSCALL: c_int = 5;
+pub(super) const SSL_ERROR_ZERO_RETURN: c_int = 6;
 pub(super) const X509_V_OK: c_long = 0;
 
 unsafe extern "C" {
@@ -101,8 +109,25 @@ macro_rules! load {
     }};
 }
 
+/// プロセス全体で 1 回だけ `dlopen` / `dlsym` した OpenSSL 関数テーブル (T45.40)。
+static API: OnceLock<Option<Api>> = OnceLock::new();
+#[cfg(test)]
+static LOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
 impl Api {
-    pub(super) fn load() -> Option<Self> {
+    /// プロセスにつき 1 回だけ OpenSSL を解決し、キャッシュ済みの参照を返す (T45.40)。
+    pub(super) fn get() -> Option<&'static Self> {
+        API.get_or_init(Self::load).as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn load_count() -> usize {
+        LOAD_COUNT.load(Ordering::SeqCst)
+    }
+
+    fn load() -> Option<Self> {
+        #[cfg(test)]
+        LOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         let crypto = open_lib(&["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"])?;
         let ssl = open_lib(&["libssl.so.3", "libssl.so.1.1", "libssl.so"])?;
         Some(Self {

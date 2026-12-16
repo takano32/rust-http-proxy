@@ -23,12 +23,21 @@ impl ClientAcl {
     /// **書式が違う項目は無視する** ([`PortSet::parse`](super::PortSet::parse) と同じ作法。1 項目の書き損じで
     /// 全部が空 = 全許可 に化けると、絞ったつもりで絞れていないことになるため)。
     pub fn parse(spec: &str) -> ClientAcl {
+        Self::parse_skipping(spec).0
+    }
+
+    /// `spec` を読み込み、有効な [`ClientAcl`] と、書式不正で読み飛ばした項目の一覧を返す (T45.43)。
+    pub fn parse_skipping(spec: &str) -> (ClientAcl, Vec<&str>) {
         let mut acl = ClientAcl::default();
+        let mut skipped = Vec::new();
         for item in spec.split(',').map(str::trim).filter(|i| !i.is_empty()) {
             let (addr, len) = match item.split_once('/') {
                 Some((a, b)) => match b.trim().parse::<u8>() {
                     Ok(n) => (a.trim(), Some(n)),
-                    Err(_) => continue,
+                    Err(_) => {
+                        skipped.push(item);
+                        continue;
+                    }
                 },
                 None => (item, None),
             };
@@ -37,6 +46,7 @@ impl ClientAcl {
                 .trim_end_matches(']')
                 .parse::<IpAddr>()
             else {
+                skipped.push(item);
                 continue;
             };
             match crate::net::canonical_ip(ip) {
@@ -45,24 +55,31 @@ impl ClientAcl {
                     let bits = match len {
                         Some(n) if ip.is_ipv6() => match n.checked_sub(96) {
                             Some(n) => n,
-                            None => continue,
+                            None => {
+                                skipped.push(item);
+                                continue;
+                            }
                         },
                         Some(n) => n,
                         None => 32,
                     };
                     if bits <= 32 {
                         acl.v4.push((u32::from(v4), bits));
+                    } else {
+                        skipped.push(item);
                     }
                 }
                 IpAddr::V6(v6) => {
                     let bits = len.unwrap_or(128);
                     if bits <= 128 {
                         acl.v6.push((u128::from(v6), bits));
+                    } else {
+                        skipped.push(item);
                     }
                 }
             }
         }
-        acl
+        (acl, skipped)
     }
 
     /// 1 項目も無いか (= 全許可。**既定の経路はこの分岐 1 回だけ**)。

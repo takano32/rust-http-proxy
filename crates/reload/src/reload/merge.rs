@@ -166,7 +166,10 @@ fn merge_dns(next: &mut Config, old: &Config, fresh: &Config, applied: &mut Vec<
         next.dns_ttl = fresh.dns_ttl;
         next.sources.adopt(&fresh.sources, "PROXY_DNS_TTL_SECS");
         crate::dns::set_ttl(fresh.dns_ttl);
-        crate::dns::clear();
+        // T45.44: キャッシュ無効化 (`0`) のときだけ表を捨て、TTL 変更時に `last_win_v6` まで消さない
+        if fresh.dns_ttl.is_zero() {
+            crate::dns::clear();
+        }
         applied.push("PROXY_DNS_TTL_SECS");
     }
     // 負のキャッシュは長さを変えるだけ (表は捨てない。覚えている失敗は次の参照で
@@ -278,6 +281,9 @@ pub(super) fn restart_required(boot: &Config, fresh: &Config) -> Vec<&'static st
     }
     if fresh.pool_per_host != boot.pool_per_host {
         restart.push("PROXY_ORIGIN_POOL");
+    }
+    if fresh.pool_total != boot.pool_total {
+        restart.push("PROXY_ORIGIN_POOL_TOTAL");
     }
     if fresh.stats_persist != boot.stats_persist {
         restart.push("PROXY_STATS_PERSIST");

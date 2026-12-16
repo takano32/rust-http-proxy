@@ -104,7 +104,11 @@ pub struct Cache {
     /// 「いま」(epoch 秒) を読む時計のポート (T35.1)。鮮度・`Age`・掃除・延命はここだけから読む。
     /// 本番は `SystemClock`、試験は `ManualClock` (組み立ての根で 1 回だけ決める)
     time: SharedClock,
-    ticks: AtomicU64,
+    /// 最後に期限切れ掃除を実行した時刻 (epoch 秒。T45.46)
+    last_sweep_at: AtomicU64,
+    /// 最後に `disk.enforce()` を実行した時点の `stores` と `entry_capacity` (T45.13)
+    last_disk_enforce_stores: AtomicU64,
+    last_disk_enforce_cap: AtomicU64,
     snapshot: Mutex<Snapshot>,
     margins: Mutex<Margins>,
     /// 割当が分からないときの探索 (Pterodactyl のみ)
@@ -119,15 +123,15 @@ pub struct Cache {
     not_stored: notstored::NotStored,
     /// quota モードでの、割当ディレクトリ内の自分以外の使用量
     other_disk_usage: AtomicU64,
-    /// 自分以外の使用量を最後に測ったティック (T32.20)
+    /// 自分以外の使用量を最後に測った時刻 (epoch 秒。T32.20・T45.46)
     others_walked_at: AtomicU64,
     /// そのときからファイルシステムの使用量が**増えた**ぶんの和 (プローブごとの増えだけ足す。T32.20)
     fs_grown: AtomicU64,
     /// 直近のプローブで見たファイルシステムの使用量 (0 = 分からない。T32.20)
     fs_used: AtomicU64,
-    /// このティックまでは自分以外の使用量を短い間隔で測り直す (ENOSPC の後。T32.20)
+    /// この時刻 (epoch 秒) までは自分以外の使用量を短い間隔で測り直す (ENOSPC の後。T32.20・T45.46)
     others_hurry_until: AtomicU64,
-    /// このティックまではバラストの再確保を控える (メモリ圧迫・ENOSPC の後)
+    /// この時刻 (epoch 秒) まではバラストの再確保を控える (メモリ圧迫・ENOSPC の後。T45.46)
     backoff_until: AtomicU64,
     /// 直近のプローブで ENOSPC を観測した (バラストの再確保を控える合図)
     disk_enospc_seen: AtomicBool,
@@ -177,11 +181,12 @@ impl Cache {
     fn blank(cfg: CacheConfig, quota: DiskQuota, time: SharedClock) -> Self {
         // 入れ替えの周期は既定の TTL に合わせる (`cfg` はこのあと構造体に移すのでここで作る)
         let not_stored = notstored::NotStored::new(cfg.default_ttl.as_secs());
+        let start_epoch = time.epoch();
         Self {
             quota,
             mem: MemTier::new(cfg.reserve.is_on()),
             disk: DiskTier::new(cfg.dir.clone(), cfg.reserve.is_on(), cfg.disk_max_entries),
-            // 窓・減衰はプローブの間隔に合わせて秒で保つ (T29.22)
+            // 窓・減衰・エスカレーションは実経過秒数で保つ (T45.46)
             margins: Mutex::new(Margins {
                 host: Margin::with_interval(cfg.mem_keep_free, cfg.probe_interval.as_secs()),
                 cgroup: Margin::with_interval(cfg.mem_keep_free, cfg.probe_interval.as_secs()),
@@ -190,7 +195,9 @@ impl Cache {
             cfg,
             clock: AtomicU64::new(0),
             time,
-            ticks: AtomicU64::new(0),
+            last_sweep_at: AtomicU64::new(start_epoch),
+            last_disk_enforce_stores: AtomicU64::new(0),
+            last_disk_enforce_cap: AtomicU64::new(u64::MAX),
             snapshot: Mutex::new(Snapshot::default()),
             disk_probe: Mutex::new(None),
             variants: Mutex::new(key::KeyMap::default()),
@@ -401,12 +408,18 @@ impl Cache {
     /// (待っても保存されないので、起きてから結局自分でオリジンへ行くことになる。T11.9)。
     /// `now` は要求の処理で既に読んである epoch 秒。
     pub fn may_coalesce(&self, key: CacheKey, now: u64) -> bool {
+        if !self.cfg.enabled {
+            return true;
+        }
         !self.not_stored.contains(key, now)
     }
 
     /// leader が「保存しなかった」で終わった鍵を覚える (次の同時ミスでは合流しない)。
     /// 途中で切れた転送のような一時的な失敗では呼ばないこと。
     pub fn remember_not_stored(&self, key: CacheKey, now: u64) {
+        if !self.cfg.enabled {
+            return;
+        }
         self.not_stored.remember(key, now);
     }
 

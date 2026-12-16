@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use super::{MAX_ERROR_ROWS, MAX_KEYS, MAX_ROWS, SERIES_WINDOWS, anomalies, array_within, clip};
+use super::{MAX_ERROR_ROWS, MAX_KEYS, MAX_ROWS, SERIES_WINDOWS, anomalies, array_within_fn, clip};
 use crate::Endpoint;
 use crate::dns::TableRow;
 use crate::metrics::{DNS_CAUSE_NAMES, ERR_CAUSE_NAMES, HostStats, SCHEMA_HEAD};
@@ -55,17 +55,15 @@ impl HostFacts {
             let (h, p) = crate::net::split_host_port_ref(query);
             (h.to_string(), p)
         };
-        // (1) ホスト別の統計。ポートを書いていなければ全ポート・両方の経路をまとめる
+        // (1) ホスト別の統計。ポートを書いていなければ全ポート・両方の経路をまとめる。
+        // 全表複製・全件ソートを避け、一致する行だけを引く (T45.61)
         let mut stats = HostStats::default();
         let mut keys: Vec<(String, u64)> = Vec::new();
         let (mut connects, mut forwards) = (0u64, 0u64);
         for (key, s) in ep
             .metrics
-            .hosts_sorted_by(crate::metrics::HostSort::Requests)
+            .hosts_matching(|k| same_host(k, &want, want_port))
         {
-            if !same_host(&key, &want, want_port) {
-                continue;
-            }
             if key.starts_with("connect://") {
                 connects = connects.saturating_add(s.requests);
             } else if key.starts_with("http://") || key.starts_with("https://") {
@@ -76,10 +74,15 @@ impl HostFacts {
         }
         let keys_total = keys.len();
         keys.truncate(MAX_KEYS);
-        // (2) 名前解決の表の行 (warm か、残り TTL、答え)
-        let dns_row = crate::dns::table(crate::dns::DnsSort::Host)
-            .into_iter()
-            .find(|r| r.host.eq_ignore_ascii_case(&want));
+        // (2) 名前解決の表の行 (warm か、残り TTL、答え)。
+        // IP リテラル宛てや表が空のときは最大 4,096 件の複製・ソート自体を省く (T45.61)
+        let dns_row = if want.parse::<std::net::IpAddr>().is_ok() || crate::dns::entries() == 0 {
+            None
+        } else {
+            crate::dns::table(crate::dns::DnsSort::Host)
+                .into_iter()
+                .find(|r| r.host.eq_ignore_ascii_case(&want))
+        };
         // (3) 閉じた接続の個票 (このホスト宛ての直近 10 本)。絞りはリングの外
         // (`select` の鍵は接続元。ここは 1 要求に 1 回しか通らない口なので写してから絞る)
         let (closed, _) = ep.metrics.closed.select(0, "");
@@ -130,16 +133,17 @@ impl HostFacts {
         out.push_str(SCHEMA_HEAD);
         let _ = write!(
             out,
-            "\"kind\":\"host\",\"query\":\"{}\",\"host\":\"{}\",\"port\":{},\"known\":{},\"at\":{},\"keys\":[",
+            "\"kind\":\"host\",\"query\":\"{}\",\"host\":\"{}\",\"port\":",
             crate::json::escape(&clip(&self.query)),
             crate::json::escape(&clip(&self.want)),
-            match self.want_port {
-                Some(p) => p.to_string(),
-                None => "null".to_string(),
-            },
-            known,
-            self.at,
         );
+        match self.want_port {
+            Some(p) => {
+                let _ = write!(out, "{}", p);
+            }
+            None => out.push_str("null"),
+        }
+        let _ = write!(out, ",\"known\":{},\"at\":{},\"keys\":[", known, self.at);
         for (i, (key, n)) in self.keys.iter().enumerate() {
             let _ = write!(
                 out,
@@ -171,24 +175,22 @@ impl HostFacts {
             None => out.push_str("null"),
         }
         out.push_str(",\"recent\":");
-        let mut cut = array_within(
-            &mut out,
-            self.recent.iter().take(MAX_ROWS).map(|e| e.to_json()),
-        );
+        let mut cut = array_within_fn(&mut out, self.recent.iter().take(MAX_ROWS), |o, e| {
+            o.push_str(&e.to_json());
+        });
         let _ = write!(
             out,
             ",\"recent_matched\":{},\"recent_scanned\":{},\"errors\":",
             self.recent.len(),
             self.recent_scanned
         );
-        cut |= array_within(
-            &mut out,
-            self.errors.iter().take(MAX_ERROR_ROWS).map(|e| e.to_json()),
-        );
+        cut |= array_within_fn(&mut out, self.errors.iter().take(MAX_ERROR_ROWS), |o, e| {
+            o.push_str(&e.to_json());
+        });
         let _ = write!(out, ",\"errors_matched\":{},\"series\":", self.errors.len());
         out.push_str(&self.series);
         out.push_str(",\"anomalies\":");
-        cut |= array_within(&mut out, self.anomalies.iter().cloned());
+        cut |= array_within_fn(&mut out, self.anomalies.iter(), |o, a| o.push_str(a));
         let (summary, numbers) = host_summary(
             &self.stats,
             self.connects,
@@ -457,7 +459,7 @@ fn host_numbers(
     let mut numbers = String::with_capacity(512);
     let _ = write!(
         numbers,
-        "\"requests\":{},\"connect_requests\":{},\"forward_requests\":{},\"timed\":{},\"avg_ms\":{:.1},\"dns_ms\":{:.1},\"connect_ms\":{:.1},\"proxy_ms\":{:.1},\"p50_ms\":{:.1},\"p95_ms\":{:.1},\"max_ms\":{},\"rtt_ms\":{},\"rtt_samples\":{},\"retrans\":{},\"dns_misses\":{},\"dns_misses_per_request\":{:.2},\"dns_ms_sum\":{},\"errors\":{},\"error_rate\":{:.3},\"blocked\":{},\"bytes\":{},\"bytes_in\":{},\"bytes_out\":{},\"recent\":{},\"recent_errors\":{},\"dns_entry\":{}",
+        "\"requests\":{},\"connect_requests\":{},\"forward_requests\":{},\"timed\":{},\"avg_ms\":{:.1},\"dns_ms\":{:.1},\"connect_ms\":{:.1},\"proxy_ms\":{:.1},\"p50_ms\":{:.1},\"p95_ms\":{:.1},\"max_ms\":{},\"rtt_ms\":",
         s.requests,
         connects,
         forwards,
@@ -469,10 +471,16 @@ fn host_numbers(
         f.p50,
         f.p95,
         s.duration_ms_max,
-        match f.rtt {
-            Some(v) => format!("{:.1}", v),
-            None => "null".to_string(),
-        },
+    );
+    match f.rtt {
+        Some(v) => {
+            let _ = write!(numbers, "{:.1}", v);
+        }
+        None => numbers.push_str("null"),
+    }
+    let _ = write!(
+        numbers,
+        ",\"rtt_samples\":{},\"retrans\":{},\"dns_misses\":{},\"dns_misses_per_request\":{:.2},\"dns_ms_sum\":{},\"errors\":{},\"error_rate\":{:.3},\"blocked\":{},\"bytes\":{},\"bytes_in\":{},\"bytes_out\":{},\"recent\":{},\"recent_errors\":{},\"dns_entry\":{}",
         s.rtt_samples,
         s.retrans,
         s.dns_misses,
@@ -517,13 +525,15 @@ fn series_json(ep: &Endpoint<'_>, key: Option<&str>) -> String {
     let mut out = String::with_capacity(1024);
     let _ = write!(
         out,
-        "{{\"host\":\"{}\",\"keys\":[{}],\"window_secs\":{},\"t0\":{},\"samples\":[",
+        "{{\"host\":\"{}\",\"keys\":[",
         crate::json::escape(&clip(&s.host)),
-        crate::hostseries::FIELD_NAMES
-            .iter()
-            .map(|k| format!("\"{}\"", k))
-            .collect::<Vec<_>>()
-            .join(","),
+    );
+    for (i, k) in crate::hostseries::FIELD_NAMES.iter().enumerate() {
+        let _ = write!(out, "{}\"{}\"", if i == 0 { "" } else { "," }, k);
+    }
+    let _ = write!(
+        out,
+        "],\"window_secs\":{},\"t0\":{},\"samples\":[",
         view.window_secs,
         view.t0 + start as u64 * view.window_secs,
     );

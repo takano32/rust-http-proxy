@@ -17,30 +17,26 @@ pub(in crate::endpoints) fn snapshots() -> (u16, &'static str, String) {
     let mut out = String::with_capacity(1024);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"files\":");
-    let (shown, cut) = array_within(
-        &mut out,
-        l.files.iter().map(|f| {
-            format!(
-                "{{\"date\":\"{}\",\"bytes\":{},\"t\":{}}}",
-                f.date, f.bytes, f.t
-            )
-        }),
-    );
+    let (shown, cut) = array_within_fn(&mut out, l.files.iter(), |o, f| {
+        let _ = write!(
+            o,
+            "{{\"date\":\"{}\",\"bytes\":{},\"t\":{}}}",
+            f.date, f.bytes, f.t
+        );
+    });
     // 起動と停止の 1 枚 (T28.20) は別の並びにする (日次の `files` を読む道具が、日付で
     // 取りに行く口に名前を渡して 404 にならないように)。**新しい欄は末尾に足す**
     out.push_str(",\"moments\":");
-    let (moments_shown, moments_cut) = array_within(
-        &mut out,
-        l.moments.iter().map(|m| {
-            format!(
-                "{{\"name\":\"{}\",\"kind\":\"{}\",\"bytes\":{},\"t\":{}}}",
-                m.name,
-                m.kind.name(),
-                m.bytes,
-                m.t
-            )
-        }),
-    );
+    let (moments_shown, moments_cut) = array_within_fn(&mut out, l.moments.iter(), |o, m| {
+        let _ = write!(
+            o,
+            "{{\"name\":\"{}\",\"kind\":\"{}\",\"bytes\":{},\"t\":{}}}",
+            m.name,
+            m.kind.name(),
+            m.bytes,
+            m.t
+        );
+    });
     let _ = write!(
         out,
         ",\"count\":{},\"shown\":{},\"bytes\":{},\"days\":{},\"max_bytes\":{},\"dir\":{},\"truncated\":{},\"moments_count\":{},\"moments_shown\":{},\"moments_bytes\":{},\"moments_truncated\":{},\"daily_max_bytes\":{}}}",
@@ -103,7 +99,7 @@ const DROP_ORDER: [&str; 3] = ["recent", "log", "history.5"];
 /// `recent` (接続のエラーの行の分母。T28.20 から全部入れている)。
 const WHOLE_ORDER: [&str; 4] = ["profile", "hosts", "dns", "recent"];
 
-/// 部を組む問い合わせ (いつもの `/snapshot` とディスクに書く 1 枚、切った形へ戻すときで同じもの)。
+/// 部を組む問い合わせ (いつもの `/snapshot` とディスクに書く 1 枚で同じもの)。
 const RECENT_QUERY: &str = "n=2000";
 const DNS_QUERY: &str = "sort=age&limit=4096";
 const HOSTS_QUERY: &str = "limit=1000";
@@ -173,7 +169,8 @@ fn build_snapshot(
             }
         })
         .collect();
-    fit_whole_parts(&mut part, limit, &opened, |name| cut_part(ep, name));
+    // 上限超過時は既に取得した JSON から MAX_BODY 境界へ切り詰め、ロックを再取得しない (T45.64)
+    fit_whole_parts(&mut part, limit, &opened, cut_part);
     let dropped = drop_to_fit(&mut part, limit);
     let at = crate::cache::now_epoch();
     let uptime = ep.metrics.start_time.elapsed().as_secs();
@@ -317,13 +314,13 @@ fn render_snapshot(
 }
 
 /// 部の上限を外した部 (`opened`) で合計が `limit` を越えるなら、[`WHOLE_ORDER`] の順に 1 つずつ
-/// `cut` (いつもの 256 KiB で切った形) に置き換え、収まったらそこで止める (T28.20・T38.7)。
+/// `cut` (いつもの 256 KiB で切った形) に置き換え、収まったらそこで止める (T28.20・T38.7・T45.64)。
 /// 置き換えた部の名前を返す。
 fn fit_whole_parts(
     part: &mut [(&'static str, String)],
     limit: usize,
     opened: &[&str],
-    mut cut: impl FnMut(&str) -> String,
+    mut cut: impl FnMut(&str, &str) -> String,
 ) -> Vec<&'static str> {
     let mut total: usize = overhead_of(part) + part.iter().map(|(_, v)| v.len()).sum::<usize>();
     let mut cuts = Vec::new();
@@ -335,7 +332,7 @@ fn fit_whole_parts(
             continue;
         }
         if let Some((_, body)) = part.iter_mut().find(|(k, _)| *k == name) {
-            let short = cut(name);
+            let short = cut(name, body);
             total = total - body.len() + short.len();
             *body = short;
             cuts.push(name);
@@ -344,15 +341,176 @@ fn fit_whole_parts(
     cuts
 }
 
-/// 部をいつもの `/snapshot` と同じ形 (部ごと 256 KiB で切る) で組み直す ([`fit_whole_parts`] が使う)。
-fn cut_part(ep: &Endpoint<'_>, name: &str) -> String {
+/// 既に取得済みの全量 JSON から `MAX_BODY` (256 KiB) 境界の有効要素へ切り詰める (T45.64)。
+///
+/// ロックを再取得せず (`Endpoint` を受け取らない)、`dns`・`hosts`・`recent` は先頭から、
+/// `profile` は末尾 (新しい標本側) から `MAX_BODY` の予算に収まる件数だけを残して
+/// 末尾の `shown` / `truncated` / `next_offset` (`recent` は `count` も) を更新する。
+fn cut_part(name: &str, whole: &str) -> String {
     match name {
-        "recent" => recent(ep, Some(RECENT_QUERY)).2,
-        "dns" => dns(Some(DNS_QUERY)).2,
-        "hosts" => hosts(ep, Some(HOSTS_QUERY)).2,
-        "profile" => profile::profile(ep, Some(PROFILE_QUERY)).2,
+        "recent" => cut_prefix_array(whole, "\"recent\":[", true),
+        "dns" => cut_prefix_array(whole, "\"entries\":[", false),
+        "hosts" => cut_prefix_array(whole, "\"hosts\":[", false),
+        "profile" => cut_profile_array(whole),
         _ => unreachable!("切った形の無い部: {}", name),
     }
+}
+
+/// JSON 配列 `[...]` のトップレベル要素のバイト範囲 `(start, end)` と閉じ `]` の位置を返す。
+fn scan_json_array(s: &str, open_bracket: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_bracket).copied() != Some(b'[') {
+        return None;
+    }
+    let start_pos = open_bracket + 1;
+    if bytes.get(start_pos).copied() == Some(b']') {
+        return Some((Vec::new(), start_pos));
+    }
+    let mut spans = Vec::new();
+    let mut elem_start = start_pos;
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escape = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start_pos) {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => {
+                if depth == 0 {
+                    if b != b']' {
+                        return None;
+                    }
+                    spans.push((elem_start, i));
+                    return Some((spans, i));
+                }
+                depth -= 1;
+            }
+            b',' if depth == 0 => {
+                spans.push((elem_start, i));
+                elem_start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// JSON 末尾のプリミティブ欄 `"<key>":<val>` を `new_val` に差し替える。
+fn replace_json_field(tail: &str, key: &str, new_val: &str) -> String {
+    let needle = format!("\"{}\":", key);
+    let Some(pos) = tail.rfind(&needle) else {
+        return tail.to_string();
+    };
+    let val_start = pos + needle.len();
+    let val_end = tail[val_start..]
+        .find([',', '}'])
+        .map_or(tail.len(), |i| val_start + i);
+    let mut out = String::with_capacity(tail.len() - (val_end - val_start) + new_val.len());
+    out.push_str(&tail[..val_start]);
+    out.push_str(new_val);
+    out.push_str(&tail[val_end..]);
+    out
+}
+
+/// `dns`・`hosts`・`recent` 用: 先頭から `MAX_BODY - TRAILER` に収まる要素だけを残す。
+fn cut_prefix_array(whole: &str, arr_key: &str, update_count: bool) -> String {
+    let Some(key_pos) = whole.find(arr_key) else {
+        return whole.to_string();
+    };
+    let open_bracket = key_pos + arr_key.len() - 1;
+    let Some((spans, close_bracket)) = scan_json_array(whole, open_bracket) else {
+        return whole.to_string();
+    };
+    let budget = MAX_BODY - TRAILER;
+    let mut out_len = open_bracket + 1;
+    let mut shown = 0usize;
+    let mut cut = false;
+    let mut cut_end = open_bracket + 1;
+    for &(start, end) in &spans {
+        let item_len = end - start;
+        if out_len + item_len + 2 > budget {
+            cut = true;
+            break;
+        }
+        if shown > 0 {
+            out_len += 1;
+        }
+        out_len += item_len;
+        cut_end = end;
+        shown += 1;
+    }
+    if !cut {
+        return whole.to_string();
+    }
+    let shown_s = shown.to_string();
+    let mut tail = whole[close_bracket + 1..].to_string();
+    if update_count {
+        tail = replace_json_field(&tail, "count", &shown_s);
+    }
+    tail = replace_json_field(&tail, "shown", &shown_s);
+    tail = replace_json_field(&tail, "truncated", "true");
+    tail = replace_json_field(&tail, "next_offset", &shown_s);
+    let mut out = String::with_capacity(cut_end + 1 + tail.len());
+    out.push_str(&whole[..cut_end]);
+    out.push(']');
+    out.push_str(&tail);
+    out
+}
+
+/// `profile` 用: 新しい方 (配列末尾) から `MAX_BODY - HEADER_ROOM` に収まる標本だけを残す。
+fn cut_profile_array(whole: &str) -> String {
+    const ARR_KEY: &str = "\"samples\":[";
+    let Some(key_pos) = whole.find(ARR_KEY) else {
+        return whole.to_string();
+    };
+    let open_bracket = key_pos + ARR_KEY.len() - 1;
+    let Some((spans, close_bracket)) = scan_json_array(whole, open_bracket) else {
+        return whole.to_string();
+    };
+    let budget = MAX_BODY.saturating_sub(profile::HEADER_ROOM);
+    let mut used = 0usize;
+    let mut shown = 0usize;
+    let mut cut = false;
+    let mut keep_start = close_bracket;
+    for &(start, end) in spans.iter().rev() {
+        let row_len = end - start;
+        if used + row_len + 1 > budget {
+            cut = true;
+            break;
+        }
+        used += row_len + 1;
+        keep_start = start;
+        shown += 1;
+    }
+    if !cut {
+        return whole.to_string();
+    }
+    let shown_s = shown.to_string();
+    let mut tail = whole[close_bracket + 1..].to_string();
+    tail = replace_json_field(&tail, "shown", &shown_s);
+    tail = replace_json_field(&tail, "truncated", "true");
+    tail = replace_json_field(&tail, "next_offset", &shown_s);
+    let kept = if shown == 0 {
+        ""
+    } else {
+        &whole[keep_start..close_bracket]
+    };
+    let mut out = String::with_capacity(open_bracket + 1 + kept.len() + 1 + tail.len());
+    out.push_str(&whole[..open_bracket + 1]);
+    out.push_str(kept);
+    out.push(']');
+    out.push_str(&tail);
+    out
 }
 
 /// 頭 (`taken_at` など) と鍵の飾りぶんの余白。
@@ -381,585 +539,4 @@ fn drop_to_fit(part: &mut [(&'static str, String)], limit: usize) -> Vec<&'stati
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::with_ep;
-    use super::*;
-    use crate::metrics::Metrics;
-
-    use crate::recent::{CloseReason, ConnTally, MAX_RECENT, SIDES, STAGES};
-
-    /// 環 (`MAX_RECENT` = 2,000 件) を `worst` なら最悪の値、そうでなければデプロイ先に
-    /// ありがちな 1 件 (tokyo 10-25 の `/recent` の 1 行の形: IPv4 の接続元・IP の宛先・
-    /// 数 KB の上り下り・RTT 250 ms) で埋める。
-    fn fill(m: &Metrics, worst: bool) {
-        let now = Instant::now();
-        let long_host = format!("{}.example.net:65535", "sub.".repeat(30));
-        for i in 0..(MAX_RECENT as u64) {
-            let (client, host) = if worst {
-                (
-                    "2001:0db8:0000:0000:0000:ff00:0042:8329%enp0s31f6",
-                    long_host.as_str(),
-                )
-            } else {
-                ("10.255.0.1", "40.126.31.0:443")
-            };
-            let slot = m.conns.register(i, client, now).expect("登録できる");
-            slot.begin_tunnel(host);
-            let tally = if worst {
-                ConnTally {
-                    up: u64::MAX,
-                    down: u64::MAX,
-                    status: 599,
-                    stage_ms: [u64::MAX; STAGES],
-                    rtt_us: [u32::MAX; SIDES],
-                    retrans: [u32::MAX; SIDES],
-                    syn_retrans: u8::MAX,
-                    stall_ms: [u32::MAX; SIDES],
-                }
-            } else {
-                ConnTally {
-                    up: 4_497,
-                    down: 5_176,
-                    status: 0,
-                    stage_ms: [249; STAGES],
-                    rtt_us: [248_790, 248_313],
-                    retrans: [0; SIDES],
-                    syn_retrans: 0,
-                    stall_ms: [0; SIDES],
-                }
-            };
-            let reason = if worst {
-                CloseReason::Error(crate::metrics::ErrCause::Unreachable)
-            } else {
-                CloseReason::ClientEof
-            };
-            slot.finish(reason, tally, if worst { u32::MAX } else { 0 });
-            m.record_closed(i);
-        }
-    }
-
-    /// T39.8 より前のいつもの `/snapshot` の形 (部ごと 256 KiB で切り、全体は 4 MiB)。
-    fn cut_snapshot(ep: &Endpoint<'_>) -> String {
-        build_snapshot(ep, None, false, 4 * 1024 * 1024).2
-    }
-
-    /// スナップショットの `recent` の部 (その部の閉じ括弧までではなく、部の始まりから最後まで)。
-    fn part_of(body: &str) -> &str {
-        let at = body
-            .find(",\"recent\":{\"schema\":")
-            .expect("recent の部が無い");
-        &body[at..]
-    }
-
-    /// スナップショットの `recent` の部の大きさ (`"hosts"` の部の手前まで)。
-    fn recent_bytes(body: &str) -> usize {
-        let p = part_of(body);
-        p.find(",\"hosts\":").expect("hosts の部が無い")
-    }
-
-    /// **T28.46 の受け入れ基準**: 日次の 1 枚 (`recent_max` = `DAILY_RECENT_MAX`) は
-    /// `recent` を 1 MiB まで持ち、ありがちな行なら**環の 2,000 件が全部入る**
-    /// (いつもの `/snapshot` は 256 KiB で切って 2,000 件を割る)。最悪の値の行は 1 MiB で切る。
-    #[test]
-    fn the_daily_snapshot_keeps_the_whole_ring_within_one_mib() {
-        let daily = Some(crate::snapshots::DAILY_RECENT_MAX);
-        assert_eq!(crate::snapshots::DAILY_RECENT_MAX, 1024 * 1024);
-        let m = Metrics::new();
-        fill(&m, false);
-        let (usual, day) = with_ep(&m, |ep| {
-            (
-                cut_snapshot(ep),
-                build_snapshot(ep, daily, false, crate::snapshots::DAILY_MAX_FILE as usize).2,
-            )
-        });
-        println!(
-            "T28.46 recent 2,000 件 (ありがちな行): いつものスナップショット {} B (recent {} B) / 日次 {} B (recent {} B)",
-            usual.len(),
-            recent_bytes(&usual),
-            day.len(),
-            recent_bytes(&day)
-        );
-        assert!(part_of(&usual).contains("\"truncated\":true"));
-        let p = part_of(&day);
-        assert!(p.contains("\"truncated\":false"), "{}", &p[..300]);
-        assert!(p.contains(&format!("\"shown\":{}", MAX_RECENT)));
-        assert!(recent_bytes(&day) <= crate::snapshots::DAILY_RECENT_MAX);
-        assert!(day.contains("\"dropped\":[]"));
-
-        // 最悪の値の行は 1 MiB で切る (停止の 1 枚のように 4 MiB までは持たない)
-        let m = Metrics::new();
-        fill(&m, true);
-        let day = with_ep(&m, |ep| {
-            build_snapshot(ep, daily, false, crate::snapshots::DAILY_MAX_FILE as usize).2
-        });
-        let p = part_of(&day);
-        assert!(p.contains("\"truncated\":true"), "{}", &p[..300]);
-        assert!(recent_bytes(&day) <= crate::snapshots::DAILY_RECENT_MAX);
-        assert!(recent_bytes(&day) > MAX_BODY, "256 KiB より多く持つ");
-    }
-
-    /// 停止のスナップショット (`recent_max` = [`MAX_SNAPSHOT`]) は `recent` の 2,000 件を切らずに全部入れ、
-    /// 部ごとに切る形 (T39.8 より前のいつもの `/snapshot`) は 256 KiB で切る (T28.20)。行は最悪の値で埋める。
-    #[test]
-    fn the_shutdown_snapshot_keeps_every_recent_row() {
-        let m = Metrics::new();
-        fill(&m, true);
-        let (usual, full, took) = with_ep(&m, |ep| {
-            let usual = cut_snapshot(ep);
-            let full = build_snapshot(ep, Some(MAX_SNAPSHOT), false, MAX_SNAPSHOT).2;
-            let t = Instant::now();
-            let _ = build_snapshot(ep, Some(MAX_SNAPSHOT), false, MAX_SNAPSHOT);
-            (usual, full, t.elapsed())
-        });
-        println!(
-            "T28.20 recent 2,000 件 (最悪の値): いつものスナップショット {} B / 停止のスナップショット {} B、停止の 1 枚を組むのに {:.1} ms (debug ビルド)",
-            usual.len(),
-            full.len(),
-            took.as_secs_f64() * 1000.0
-        );
-        assert!(part_of(&usual).contains("\"truncated\":true"));
-        let p = part_of(&full);
-        assert!(p.contains("\"truncated\":false"), "{}", &p[..300]);
-        assert!(p.contains(&format!("\"shown\":{}", MAX_RECENT)));
-        assert!(full.len() <= MAX_SNAPSHOT, "{} B", full.len());
-        assert!(
-            full.contains("\"dropped\":[]"),
-            "全部入れても何も落とさない"
-        );
-
-        // 全部入れて上限を越えるなら、切った `recent` に戻す (部ごと `null` にはしない)
-        let mut part = vec![("status", "s".repeat(100)), ("recent", "r".repeat(1000))];
-        let cut = |_: &str| "cut".to_string();
-        assert!(fit_whole_parts(&mut part, 4096, &["recent"], cut).is_empty());
-        assert_eq!(part[1].1.len(), 1000, "収まるなら全部のまま");
-        assert_eq!(
-            fit_whole_parts(&mut part, 1000, &["recent"], cut),
-            ["recent"]
-        );
-        assert_eq!(part[1], ("recent", "cut".to_string()));
-    }
-
-    /// **T29.16**: 日次の 1 枚だけ上限は 6 MiB (T43.1 から 8 MiB)。0.28.48 の日次 `2026-10-26` の大きさ (全体 3,692,328 B、
-    /// `history` 1,550,971 B・`recent` 896,914 B) に `history` が 60 万 B 増えて 4 MiB を越えても、日次なら
-    /// `recent` の 2,000 行を切らずに持つ (4 MiB の上限では 256 KiB の `recent` に黙って戻っていた)。
-    #[test]
-    fn the_daily_snapshot_has_room_above_four_mib() {
-        let daily = crate::snapshots::DAILY_MAX_FILE as usize;
-        assert!(daily >= 6 * 1024 * 1024, "{} B", daily);
-        let parts = || {
-            vec![
-                ("history.60", "h".repeat(1_550_971 + 600_000)),
-                ("hosts", "o".repeat(3_692_328 - 1_550_971 - 896_914)),
-                ("recent", "r".repeat(896_914)),
-            ]
-        };
-        let cut = |_: &str| "cut".to_string();
-        let mut four = parts();
-        assert_eq!(
-            fit_whole_parts(&mut four, 4 * 1024 * 1024, &["recent"], cut),
-            ["recent"]
-        );
-        let mut six = parts();
-        assert!(fit_whole_parts(&mut six, daily, &["recent"], cut).is_empty());
-        assert_eq!(six[2].1.len(), 896_914, "recent は全部のまま");
-        assert!(drop_to_fit(&mut six, daily).is_empty());
-        let total: usize = overhead_of(&six) + six.iter().map(|(_, v)| v.len()).sum::<usize>();
-        // 実際の 3,692,328 B は 6 MiB の 58.7% (受け入れ基準の 70% 以下)、60 万 B 増えても 68.2%
-        assert!(total * 100 <= daily * 70, "{} B", total);
-        assert!(3_692_328 * 100 <= daily * 70);
-    }
-
-    /// `recent`・`dns`・`hosts`・`profile` の 4 つの部を、どれも 256 KiB を越える中身で埋める (T38.7)。
-    ///
-    /// `dns` の表はプロセスに 1 つ (大域) なので、ほかの試験と混ざらない名前で置く。
-    fn fill_four_parts(m: &Metrics) {
-        use crate::metrics::{Detail, HostOutcome, MAX_HOSTS};
-        use crate::profile::{ROLES, RoleWindow, Sample};
-        use std::time::Duration;
-
-        fill(m, false);
-        for i in 0..MAX_HOSTS {
-            m.record_host_detail(
-                &format!("connect://host{:04}.t38-7.example.net:443", i),
-                HostOutcome::Bypass,
-                98_765_432,
-                Some(Duration::from_millis(12)),
-                Detail {
-                    dns_ms: 3,
-                    connect_ms: 9,
-                    family_v6: Some(false),
-                    ..Detail::default()
-                },
-            );
-        }
-        let v4: std::net::IpAddr = "93.184.216.34".parse().unwrap();
-        let v6: std::net::IpAddr = "2001:db8:85a3:8d3:1319:8a2e:370:7348".parse().unwrap();
-        for i in 0..1_200 {
-            crate::dns::put_answer_for_test(
-                &format!("name{:04}.t38-7-snapshot.example.com", i),
-                &[v4, v6],
-                Duration::from_secs(30),
-            );
-        }
-        let role = RoleWindow {
-            cpu_us: 123_456,
-            user_us: 98_765,
-            samples: 1_000,
-            states: [99; crate::profile::NSTATES],
-        };
-        for i in 0..crate::profile::RESOLUTIONS[0].1 as u64 {
-            m.profile.push(Sample {
-                t: 1_700_000_000 + i * 5,
-                requests: 1_234,
-                cpu_us: 456_789,
-                threads: [role; ROLES.len()],
-                ..Sample::default()
-            });
-        }
-    }
-
-    /// スナップショットの部 `name` の中身 (次の部 `next` の手前まで)。
-    fn section<'a>(body: &'a str, name: &str, next: &str) -> &'a str {
-        let from = body
-            .find(&format!(",\"{}\":{{\"schema\":", name))
-            .unwrap_or_else(|| panic!("{} の部が無い", name));
-        let rest = &body[from..];
-        let to = rest
-            .find(&format!(",\"{}\":", next))
-            .unwrap_or_else(|| panic!("{} の部が無い", next));
-        &rest[..to]
-    }
-
-    /// 部の末尾の `truncated` (行の中ではなく、その口の応答の最後の欄)。
-    fn cut_of(part: &str) -> bool {
-        let at = part.rfind("\"truncated\":").expect("truncated が無い");
-        part[at..].starts_with("\"truncated\":true")
-    }
-
-    /// 4 つの部の名前と、その次の部の名前 (部の並びは [`collect_parts`] の順)。
-    const FOUR: [(&str, &str); 4] = [
-        ("dns", "errors"),
-        ("recent", "hosts"),
-        ("hosts", "hosts_series"),
-        ("profile", "events"),
-    ];
-
-    /// **T38.7 の受け入れ基準**: 止めるときの 1 枚 (ディスクに書く 1 枚) は `recent`・`dns`・`hosts`・`profile` の
-    /// 4 つの部を `truncated` にせず全部入れ、全体の上限は 6 MiB (T43.1 から 8 MiB)。**T39.8 からいつもの `/snapshot` も同じ**
-    /// (前は 4 つとも 256 KiB で切っていた)。
-    #[test]
-    fn the_shutdown_snapshot_keeps_the_four_parts_whole() {
-        let daily = crate::snapshots::DAILY_MAX_FILE as usize;
-        let m = Metrics::new();
-        fill_four_parts(&m);
-        // 組む時間 (止めるときの後始末の上限は 3 秒。T43.1 で上限を 8 MiB にしても組む中身は同じ)
-        let (usual, (disk, took), cut) = with_ep(&m, |ep| {
-            let t = Instant::now();
-            let disk = disk_snapshot(ep, Some(daily), daily).2;
-            (snapshot(ep).2, (disk, t.elapsed()), cut_snapshot(ep))
-        });
-        let sizes: Vec<String> = FOUR
-            .iter()
-            .map(|(name, next)| format!("{} {} B", name, section(&disk, name, next).len()))
-            .collect();
-        println!(
-            "T38.7 4 つの部を埋めた 1 枚: いつもの /snapshot {} B / 止めるときの 1 枚 {} B ({}、組むのに {:?})",
-            usual.len(),
-            disk.len(),
-            sizes.join("、"),
-            took
-        );
-        assert!(disk.contains(&format!("\"limit_bytes\":{}", daily)));
-        assert!(disk.contains("\"dropped\":[]"), "{}", &disk[..300]);
-        assert!(disk.len() <= daily, "{} B", disk.len());
-        for (name, next) in FOUR {
-            let whole = section(&disk, name, next);
-            assert!(!cut_of(whole), "{} が切れている", name);
-            assert!(whole.len() > MAX_BODY, "{} は 256 KiB を越えて入る", name);
-            assert!(
-                !cut_of(section(&usual, name, next)),
-                "いつもの /snapshot の {} も切らない (T39.8)",
-                name
-            );
-            assert!(
-                cut_of(section(&cut, name, next)),
-                "前の形の {} は切る",
-                name
-            );
-        }
-        assert!(usual.len() <= MAX_SNAPSHOT, "{} B", usual.len());
-        assert_eq!(
-            MAX_SNAPSHOT, daily,
-            "/snapshot の上限はディスクの 1 枚と同じ (T39.8)"
-        );
-        assert!(usual.contains(&format!("\"limit_bytes\":{}", daily)));
-        assert!(usual.contains("\"dropped\":[]"), "{}", &usual[..300]);
-    }
-
-    /// 全部入れた 4 つの部で全体の上限を越えるなら、`profile` → `hosts` → `dns` → `recent` の順に
-    /// 1 つずつ切った形へ戻し、収まったらそこで止める (部ごと `null` にはしない。T38.7)。
-    #[test]
-    fn the_disk_snapshot_cuts_whole_parts_back_before_dropping() {
-        let daily = crate::snapshots::DAILY_MAX_FILE as usize;
-        let m = Metrics::new();
-        fill_four_parts(&m);
-        // 上限を、全部入れた 1 枚より 100,000 B 小さくする (`profile` を戻せば約 37 万 B 減るので収まり、
-        // ほかの 3 つは全部のまま)。前は 1 B だけ小さくしていたが、名前解決の表はプロセスで 1 つなので、
-        // 並んで走るほかの試験が 2 回組むあいだに表を変えると 2 回目が数 B 縮み、`profile` を戻さずに
-        // 収まって CI で落ちた (T39.8)
-        let (full, tight) = with_ep(&m, |ep| {
-            let full = disk_snapshot(ep, Some(daily), daily).2;
-            let limit = full.len() - 100_000;
-            (full.len(), disk_snapshot(ep, Some(daily), limit).2)
-        });
-        assert!(tight.len() < full);
-        assert!(tight.contains("\"dropped\":[]"), "{}", &tight[..300]);
-        assert!(
-            cut_of(section(&tight, "profile", "events")),
-            "profile は切った形"
-        );
-        for (name, next) in &FOUR[..3] {
-            assert!(
-                !cut_of(section(&tight, name, next)),
-                "{} は全部のまま",
-                name
-            );
-        }
-
-        // 作り物の部 (8 MiB を越える。T43.1 の前は 6 MiB で `history.60` が 2,700,000 B): 戻す順と、
-        // 戻したぶんで収まれば何も落とさないこと
-        let parts = || {
-            vec![
-                ("history.60", "h".repeat(4_700_000)),
-                ("dns", "d".repeat(1_500_000)),
-                ("recent", "r".repeat(1_000_000)),
-                ("hosts", "o".repeat(1_000_000)),
-                ("profile", "p".repeat(1_000_000)),
-                ("log", "l".repeat(200_000)),
-            ]
-        };
-        let opened = ["recent", "dns", "hosts", "profile"];
-        let cut = |name: &str| format!("cut-{}", name);
-        let mut part = parts();
-        assert_eq!(
-            fit_whole_parts(&mut part, daily, &opened, cut),
-            ["profile", "hosts"]
-        );
-        assert_eq!(part[4].1, "cut-profile");
-        assert_eq!(part[3].1, "cut-hosts");
-        assert_eq!(part[1].1.len(), 1_500_000, "dns は全部のまま");
-        assert_eq!(part[2].1.len(), 1_000_000, "recent は全部のまま");
-        assert!(drop_to_fit(&mut part, daily).is_empty());
-        // 4 つとも戻しても越えるなら、そのあとでいつもの順に落とす
-        let mut part = parts();
-        assert_eq!(
-            fit_whole_parts(&mut part, 2_000_000, &opened, cut),
-            ["profile", "hosts", "dns", "recent"]
-        );
-        assert_eq!(drop_to_fit(&mut part, 2_000_000), ["recent", "log"]);
-        // 部の上限を外していない部は戻さない (いつもの `/snapshot` の形の `recent_max` だけ)
-        let mut part = parts();
-        assert_eq!(
-            fit_whole_parts(&mut part, daily, &["recent"], cut),
-            ["recent"]
-        );
-        assert_eq!(part[4].1.len(), 1_000_000);
-    }
-
-    /// **T43.1 の受け入れ基準**: tokyo のスナップショット (2026-11-19〜12-11 の日次・起動・停止・いつもの
-    /// `/snapshot`、45 枚) の部ごとの最大を足した 1 枚 (6.07 MB) は、6 MiB では 96.6% で警告の線を越えるが、
-    /// 8 MiB なら 75% 以下で何も切らずに収まる。部はどれも行の数に上限がある (`dns` は表の 4,096 名前、
-    /// `history` は 3 つの環、`recent` 2,000 件、`hosts` 1,000 件、`profile` 720 標本) ので、これより育たない。
-    #[test]
-    fn the_snapshot_has_room_above_the_tokyo_parts() {
-        let daily = crate::snapshots::DAILY_MAX_FILE as usize;
-        assert_eq!(daily, 8 * 1024 * 1024);
-        // 部ごとの最大 (B)。`rest` は `status` の 3 通り・`errors`・`events`・`hosts_series` などの残り
-        let parts = || {
-            vec![
-                ("history.5", "a".repeat(522_194)),
-                ("history.60", "b".repeat(1_108_861)),
-                ("history.3600", "c".repeat(306_547)),
-                ("dns", "d".repeat(1_512_269)),
-                ("rest", "e".repeat(330_000)),
-                ("recent", "r".repeat(906_596)),
-                ("hosts", "o".repeat(455_362)),
-                ("profile", "p".repeat(748_605)),
-                ("log", "l".repeat(184_704)),
-            ]
-        };
-        let opened = ["recent", "dns", "hosts", "profile"];
-        let cut = |name: &str| format!("cut-{}", name);
-        let total = |part: &[(&'static str, String)]| {
-            overhead_of(part) + part.iter().map(|(_, v)| v.len()).sum::<usize>()
-        };
-        let mut eight = parts();
-        assert!(fit_whole_parts(&mut eight, daily, &opened, cut).is_empty());
-        assert!(drop_to_fit(&mut eight, daily).is_empty());
-        let size = total(&eight);
-        assert!(size * 100 <= daily * 75, "{} B", size);
-        // T43.1 の前の 6 MiB では、収まりはするが警告の線 (90%。`snapshot-summary.py --size-check`) を越え、
-        // 残りは 22 万 B ほど (欄を 1 つ足すか行の中身が長くなれば `profile` から切れ始める)
-        let six = 6 * 1024 * 1024;
-        assert!(size * 100 > six * 90, "{} B", size);
-        assert!(six - size < 250_000, "{} B", size);
-    }
-
-    /// 4 MiB を越えたら `/recent` → `/log` → `/history?res=5` の順に落とすこと (T14.4)。
-    #[test]
-    fn the_snapshot_drops_the_biggest_parts_in_order() {
-        let build = || {
-            vec![
-                ("status", "s".repeat(100)),
-                ("history.5", "a".repeat(400)),
-                ("history.60", "b".repeat(400)),
-                ("recent", "c".repeat(500)),
-                ("log", "d".repeat(300)),
-            ]
-        };
-        // 収まっていれば 1 つも落とさない
-        let mut part = build();
-        assert!(drop_to_fit(&mut part, MAX_SNAPSHOT).is_empty());
-        assert_eq!(part[3].1.len(), 500);
-
-        // いちばん大きい `recent` から順に落ちる
-        let total = overhead_of(&part) + 1700;
-        let mut part = build();
-        assert_eq!(drop_to_fit(&mut part, total - 1), ["recent"]);
-        assert_eq!(part[3], ("recent", "null".to_string()));
-        assert_eq!(part[4].1.len(), 300, "log はまだ残る");
-
-        let mut part = build();
-        assert_eq!(drop_to_fit(&mut part, total - 700), ["recent", "log"]);
-        let mut part = build();
-        assert_eq!(
-            drop_to_fit(&mut part, 1),
-            ["recent", "log", "history.5"],
-            "3 つ落としてもこれ以上は落とさない"
-        );
-        assert_eq!(part[0].1.len(), 100, "`/status` は落とさない");
-        assert_eq!(part[2].1.len(), 400, "60 秒の履歴は落とさない");
-    }
-
-    /// 偽の部を組むと、頭・`parts`・`dropped` と、`history.*` の入れ子がそのまま出る (T34.91)。
-    #[test]
-    fn the_snapshot_renders_parts_and_nests_history() {
-        let part = vec![
-            ("status", "{\"s\":1}".to_string()),
-            ("history.5", "[5]".to_string()),
-            ("history.60", "[60]".to_string()),
-            ("recent", "null".to_string()),
-            ("log", "{\"l\":2}".to_string()),
-        ];
-        let out = render_snapshot("1.2.\"3\"", 42, 1_700_000_000, 4096, &part, &["recent"]);
-        assert_eq!(
-            out,
-            concat!(
-                "{\"schema\":1,\"taken_at\":1700000000,\"version\":\"1.2.\\\"3\\\"\",",
-                "\"uptime_secs\":42,\"limit_bytes\":4096,",
-                "\"parts\":[\"status\",\"history.5\",\"history.60\",\"recent\",\"log\"],",
-                "\"dropped\":[\"recent\"],",
-                "\"status\":{\"s\":1},\"history\":{\"5\":[5],\"60\":[60]},",
-                "\"recent\":null,\"log\":{\"l\":2}}"
-            )
-        );
-    }
-
-    /// `history.*` が最後の部でも入れ子を閉じ、何も落とさなければ `dropped` は空 (T34.91)。
-    #[test]
-    fn the_snapshot_closes_a_trailing_history() {
-        let part = vec![
-            ("history.3600", "[1]".to_string()),
-            ("dns", "{}".to_string()),
-            ("history.5", "null".to_string()),
-        ];
-        let out = render_snapshot("v", 0, 0, 1, &part, &[]);
-        assert!(
-            out.ends_with(
-                "\"dropped\":[],\"history\":{\"3600\":[1]},\"dns\":{},\"history\":{\"5\":null}}"
-            ),
-            "{}",
-            out
-        );
-        // 部が 1 つも無くても形は崩れない
-        let empty = render_snapshot("v", 0, 0, 1, &[], &[]);
-        assert!(empty.ends_with("\"parts\":[],\"dropped\":[]}"), "{}", empty);
-    }
-
-    /// T44.8: `/snapshot` は `/status` の共通部を 1 回だけ組み立て、3 通りの部 (`status` / `status_errors` /
-    /// `status_dns`) に同じ殻と並び順ごとの `hosts[]` を出す。
-    #[test]
-    fn the_snapshot_computes_the_status_envelope_only_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::Duration;
-
-        let m = Metrics::new();
-        for _ in 0..4 {
-            m.record_host_detail(
-                "connect://a.example:443",
-                crate::metrics::HostOutcome::Bypass,
-                100,
-                Some(Duration::from_millis(5)),
-                crate::metrics::Detail::default(),
-            );
-        }
-        m.record_host_detail(
-            "connect://b.example:443",
-            crate::metrics::HostOutcome::Error,
-            0,
-            Some(Duration::from_millis(5)),
-            crate::metrics::Detail::default(),
-        );
-        m.record_host_detail(
-            "connect://c.example:443",
-            crate::metrics::HostOutcome::Bypass,
-            100,
-            Some(Duration::from_millis(5)),
-            crate::metrics::Detail {
-                dns_misses: 3,
-                dns_ms: 450,
-                ..crate::metrics::Detail::default()
-            },
-        );
-
-        let cache = crate::cache::Cache::new(crate::cache::CacheConfig::disabled());
-        let calls = AtomicUsize::new(0);
-        let concurrency = || {
-            calls.fetch_add(1, Ordering::Relaxed);
-            crate::metrics::Concurrency {
-                max_conns: 100,
-                max_threads: 16,
-                live_threads: 4,
-                idle_threads: 2,
-                queued_jobs: 0,
-            }
-        };
-        let ep = Endpoint {
-            metrics: &m,
-            cache: &cache,
-            conn_id: 0,
-            port: 8080,
-            host: None,
-            client: None,
-            pac_direct: &[],
-            lite: false,
-            readonly: false,
-            version: "test",
-            build: "test",
-            concurrency: &concurrency,
-        };
-
-        let body = snapshot(&ep).2;
-        assert_eq!(
-            calls.load(Ordering::Relaxed),
-            1,
-            "/snapshot 1 回で /status の共通計算は 1 回だけ"
-        );
-        let s_req = section(&body, "status", "status_errors");
-        let s_err = section(&body, "status_errors", "status_dns");
-        let s_dns = section(&body, "status_dns", "history");
-        assert!(s_req.contains("\"hosts\":[{\"host\":\"connect://a.example:443\","));
-        assert!(s_err.contains("\"hosts\":[{\"host\":\"connect://b.example:443\","));
-        assert!(s_dns.contains("\"hosts\":[{\"host\":\"connect://c.example:443\","));
-    }
-}
+mod tests;

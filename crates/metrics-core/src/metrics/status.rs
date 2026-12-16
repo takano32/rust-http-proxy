@@ -74,9 +74,8 @@ impl Metrics {
         // `cache.system` に `probed_at` 付きで今までどおり出る
         let rss = facts.rss();
         let clients_json: Vec<String> = self
-            .clients_sorted_by(ClientSort::Requests)
+            .clients_top_by(ClientSort::Requests, 50)
             .into_iter()
-            .take(50)
             .map(|(c, s)| {
                 format!(
                     "{{\"client\":\"{}\",{}{}}}",

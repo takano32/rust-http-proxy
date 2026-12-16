@@ -266,7 +266,7 @@ impl DiskProbe {
 
     fn save(&self) {
         let text = self.saved().to_text();
-        if let Err(e) = fs::write(&self.path, text) {
+        if let Err(e) = write_atomic(&self.path, &text) {
             log_warn!(
                 None,
                 "cannot write disk probe state {}: {}",
@@ -275,6 +275,25 @@ impl DiskProbe {
             );
         }
     }
+}
+
+/// 一時ファイルへ書き出してから `rename` で差し替える (保存途中の SIGTERM / ENOSPC で壊さない)。
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing file name"))?
+        .to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    if let Err(e) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -382,5 +401,29 @@ mod tests {
         let fourth = DiskProbe::load(&path, 8_000); // 2 回目 → 最低値
         assert_eq!(fourth.learned(), Some(FLOOR));
         assert_eq!(fourth.cap(), FLOOR);
+    }
+
+    #[test]
+    fn atomic_save_preserves_existing_state_file_on_write_failure() {
+        let dir = std::env::temp_dir().join("shp-probe-atomic-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("probe.state");
+        let tmp = dir.join("probe.state.tmp");
+
+        let mut p = DiskProbe::load(&path, 1_000);
+        let original = fs::read_to_string(&path).unwrap();
+        assert!(!tmp.exists(), "正常保存後に一時ファイルは残らない");
+
+        // 一時ファイル位置にディレクトリを置いて書き込みを失敗させる
+        fs::create_dir(&tmp).unwrap();
+        p.tick(1_000 + HEARTBEAT_SECS, START, false);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            original,
+            "保存失敗時も既存の状態ファイルは壊れない"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

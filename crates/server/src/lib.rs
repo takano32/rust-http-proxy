@@ -7,10 +7,12 @@
 
 mod conn;
 pub mod idle;
+mod listener;
 
 pub use conn::{Conn, Step, attach_origin_rtt, run_conn};
 use conn::{OpenGuard, OverflowGuard};
 
+use listener::{apply_client_keepalive, desired_inherited, inherit_on_listener, take_backlog};
 // 下の層をこのクレートの名前空間にも出す (`rust_http_proxy::config` のような書き方が、
 // 本体でも結合テストでもそのまま通るようにするため)。
 pub use proxy_base::{
@@ -270,25 +272,17 @@ fn serve_inner(
             drop(stream);
             continue;
         }
-        // 消えたクライアントを見つける (`PROXY_TCP_KEEPALIVE`、既定 `on` = 60:10:3。T14.52)。
-        // 端末のスリープや回線の切断では FIN も RST も来ないので、トンネルは
-        // `PROXY_TUNNEL_IDLE_SECS` (300 秒) の期限切れまで残り、閉じた理由が
-        // `idle_timeout` になって「本当に暇」と区別できない。keepalive を当てておけば
-        // 消えた相手は約 90 秒で `ETIMEDOUT` になり、`client_dead` として数えられる。
-        //
-        // 費用は**接続あたり `setsockopt` 4 回**。`TCP_NODELAY` などと違って待ち受けから
-        // 継承させていないのは、`.env` で変えたときに次の接続から効くようにするため
-        // (`off` なら 1 回も呼ばず、この `if` の分岐 1 回だけ)。**`--lite` でも当てる**
-        // (枠が無くても「消えた相手」はトンネルの終わり方として閉じたい)
-        if let Some(k) = cfg.tcp_keepalive {
-            set_client_keepalive(&stream, k);
+        // この接続が継承したのは「今 待ち受けに当たっている値」(タイムアウト + TCP keepalive。T45.17)。
+        // 定常時は待ち受けからの継承だけで完結し、接続あたりの `setsockopt` は 0 回になる。
+        // 非継承環境・起動/再読込直後のバックログ・.env の再読込で値が変わった直後だけは
+        // 食い違うので、その接続だけ従来どおり接続ごとに当て直す。
+        let want = desired_inherited(&cfg);
+        let matched = inherited.is_some_and(|cur| !from_backlog && cur == want);
+        let conn_inherited = matched.then_some(want.read);
+        if !matched {
+            apply_client_keepalive(&stream, cfg.tcp_keepalive, inherited.is_some());
         }
-        // この接続が継承したのは「今 待ち受けに当たっている値」。.env の再読込で timeout が
-        // 変わった直後だけは食い違うので、その接続は従来どおり接続ごとに設定する
-        let conn_inherited = inherited
-            .filter(|t| !from_backlog && *t == listener_timeouts(&cfg))
-            .map(|(_, read)| read);
-        if conn_inherited.is_none() && inherited.is_some() && !from_backlog {
+        if !matched && inherited.is_some() && !from_backlog {
             // 待ち受けに当て直す (次の接続から効く)。その前に握手を終えた分は古い値のままなので、
             // 起動時と同じく先に引き取って接続ごとに設定する
             inherited = inherit_on_listener(&listener, &cfg);
@@ -520,94 +514,6 @@ fn spawn_connection(
         // 渡せなかった仕事はここで落ちる。持ち分はその中の `OpenGuard` が返す (T9.6)
         log_error!(Some(conn_id), "failed to get a thread for the connection");
     }
-}
-
-/// 待ち受けソケットに「accept した接続へ引き継がせるオプション」を当てる。
-/// 当たったら継承させた `timeout` を返す (当たらなければ `None` = 接続ごとに設定する)。
-///
-/// `timeout` が `Duration::ZERO` (= 無期限) でも当たる。Linux の `timeval {0, 0}` が
-/// 「タイムアウト無し」そのものなので、無期限のときこそ継承させた方が安い
-/// (継承しないと接続ごとに `set_write_timeout(None)` / `set_nodelay` / `set_read_timeout(None)`
-/// の 3 回を払う。実測: 1 接続 1 要求 で setsockopt 3.00 → 0.00 回/接続)。
-fn inherit_on_listener(
-    listener: &TcpListener,
-    cfg: &Config,
-) -> Option<(std::time::Duration, std::time::Duration)> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let (write, read) = listener_timeouts(cfg);
-        match sys::inherit_socket_options(listener.as_raw_fd(), read, write) {
-            Ok(()) => return Some((write, read)),
-            Err(e) => log_debug!(
-                None,
-                "listener socket options not inherited ({}); setting them per connection",
-                e
-            ),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (listener, cfg);
-    None
-}
-
-/// いま accept 待ちの列に載っている接続を、待たずに全部引き取る (T28.30)。
-///
-/// 待ち受けを一時だけ非ブロッキングにして `WouldBlock` まで accept する。accept した接続は
-/// 非ブロッキングを引き継がない (`accept4` に `SOCK_NONBLOCK` を渡していない)。
-/// 非ブロッキングにできなければ何も引き取らない (今までどおり)。
-fn take_backlog(
-    listener: &TcpListener,
-) -> std::collections::VecDeque<(TcpStream, std::net::SocketAddr)> {
-    let mut out = std::collections::VecDeque::new();
-    if listener.set_nonblocking(true).is_err() {
-        return out;
-    }
-    loop {
-        match listener.accept() {
-            Ok(v) => out.push_back(v),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
-        }
-    }
-    if let Err(e) = listener.set_nonblocking(false) {
-        log_error!(None, "could not make the listener blocking again: {}", e);
-    }
-    out
-}
-
-/// 待ち受けに継承させる `(書き, 読み)` のタイムアウト (T28.0)。
-///
-/// 書きは `PROXY_TIMEOUT_SECS`、読みは 1 要求目の要求行の 1 バイト目を待つ長さ
-/// ([`config::first_read_timeout`])。読みを継承させておけば、黙った接続を
-/// `PROXY_HEADER_TIMEOUT_SECS` で切るのに接続ごとの `setsockopt` が要らない。
-fn listener_timeouts(cfg: &Config) -> (std::time::Duration, std::time::Duration) {
-    (
-        cfg.timeout,
-        config::first_read_timeout(cfg.timeout, cfg.header_timeout),
-    )
-}
-
-/// accept したクライアント側のソケットに TCP keepalive を当てる (T14.52)。
-///
-/// `setsockopt` 4 回 (`SO_KEEPALIVE` / `TCP_KEEPIDLE` / `TCP_KEEPINTVL` / `TCP_KEEPCNT`)。
-/// 失敗しても接続は続ける (当たらなければ「消えた相手」が今までどおり
-/// `idle_timeout` になるだけで、中継そのものには関係がない) が、**毎接続 warn を
-/// 出すと溢れる**ので `debug` に落とす。Linux 以外では何もしない。
-fn set_client_keepalive(stream: &TcpStream, k: config::TcpKeepalive) {
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        if let Err(e) = sys::set_keepalive(stream.as_raw_fd(), k.idle_secs, k.intvl_secs, k.count) {
-            log_debug!(
-                None,
-                "could not set TCP keepalive on the client socket: {}",
-                e
-            );
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (stream, k);
 }
 
 /// accept が失敗したときに次の試行まで待つ時間 (記述子切れでの空回りを止める)。

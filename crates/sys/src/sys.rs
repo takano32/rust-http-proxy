@@ -25,14 +25,18 @@ mod tcpinfo;
 #[cfg(test)]
 mod tests;
 
-pub use epoll::{EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLRDHUP, Epoll, EpollEvent, EventFd};
+pub use epoll::{
+    EPOLLERR, EPOLLHUP, EPOLLIN, EPOLLONESHOT, EPOLLRDHUP, Epoll, EpollEvent, EventFd,
+};
 pub use io::{
     POLLERR, POLLHUP, POLLIN, POLLOUT, Pipe, PollFd, peek, poll_fds, splice_block, splice_move,
 };
 pub use listen::listen_socket;
 pub use malloc::{fix_malloc_mmap_threshold, limit_malloc_arenas};
 pub use process::{boot_id, gettid, max_open_files, set_max_open_files};
-pub use sockopt::{Keepalive, inherit_socket_options, keepalive_of, set_keepalive};
+pub use sockopt::{
+    Keepalive, disable_keepalive, inherit_socket_options, keepalive_of, set_keepalive,
+};
 pub use tcpinfo::{TcpInfo, tcp_info};
 
 // 子が共有する定数と束縛 (値は asm-generic。子からは `super::…` で引く)

@@ -506,3 +506,22 @@ fn renders_the_boot_id_and_the_heap_baseline() {
     heap_baseline(&mut no_base, None);
     assert_eq!(no_base, "", "まだ 60 秒たっていない起動では出さない");
 }
+
+/// **T45.67**: 静的化した `le` 境界文字列が、従来の `f64 / 1000.0` 書式および `+Inf` と 1 バイトも違わないこと。
+#[test]
+fn static_le_labels_match_float_formatting_exactly() {
+    for (i, &le) in WINDOW_LE_LABELS.iter().enumerate() {
+        let expected = match crate::history::WINDOW_BOUNDS_MS.get(i) {
+            Some(b) => format!("{}", *b as f64 / 1000.0),
+            None => "+Inf".to_string(),
+        };
+        assert_eq!(le, expected, "WINDOW_LE_LABELS[{i}]");
+    }
+    for (i, &le) in tables::LATENCY_LE_LABELS.iter().enumerate() {
+        let expected = match crate::metrics::LATENCY_BOUNDS_MS.get(i) {
+            Some(b) => format!("{}", *b as f64 / 1000.0),
+            None => "+Inf".to_string(),
+        };
+        assert_eq!(le, expected, "LATENCY_LE_LABELS[{i}]");
+    }
+}

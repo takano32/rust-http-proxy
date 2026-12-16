@@ -9,22 +9,32 @@ pub struct PortSet {
 impl PortSet {
     /// `443,80,8080-8099` 形式を読む。空文字なら制限なし。書式が違う項目は無視する。
     pub fn parse(spec: &str) -> PortSet {
+        Self::parse_skipping(spec).0
+    }
+
+    /// `spec` を読み込み、有効な [`PortSet`] と、書式不正で読み飛ばした項目の一覧を返す (T45.43)。
+    pub fn parse_skipping(spec: &str) -> (PortSet, Vec<&str>) {
         let mut ranges = Vec::new();
+        let mut skipped = Vec::new();
         for item in spec.split(',').map(str::trim).filter(|i| !i.is_empty()) {
             match item.split_once('-') {
                 Some((lo, hi)) => {
                     if let (Ok(lo), Ok(hi)) = (lo.trim().parse::<u16>(), hi.trim().parse::<u16>()) {
                         ranges.push((lo.min(hi), lo.max(hi)));
+                    } else {
+                        skipped.push(item);
                     }
                 }
                 None => {
                     if let Ok(p) = item.parse::<u16>() {
                         ranges.push((p, p));
+                    } else {
+                        skipped.push(item);
                     }
                 }
             }
         }
-        PortSet { ranges }
+        (PortSet { ranges }, skipped)
     }
 
     pub fn is_empty(&self) -> bool {

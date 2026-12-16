@@ -410,3 +410,78 @@ fn boot_id_is_a_stable_uuid() {
     );
     assert_eq!(boot_id().as_deref(), Some(id.as_str()));
 }
+
+/// T45.17: 待ち受けソケットへ当てた TCP keepalive (有効化・値変更・無効化) が `accept()` で
+/// そのまま子ソケットへ引き継がれること (Linux カーネルの `sk_clone_lock` 挙動の固定)。
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+#[test]
+fn accepted_sockets_inherit_listener_keepalive_and_disable() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // 1. 有効化 (11:4:2) が accept へ継承される
+    set_keepalive(listener.as_raw_fd(), 11, 4, 2).expect("set_keepalive on listener");
+    let _c1 = TcpStream::connect(addr).unwrap();
+    let (a1, _) = listener.accept().unwrap();
+    assert_eq!(
+        keepalive_of(a1.as_raw_fd()).expect("getsockopt"),
+        Keepalive {
+            on: true,
+            idle_secs: 11,
+            intvl_secs: 4,
+            count: 2,
+        }
+    );
+
+    // 2. 値変更 (23:5:4) が次の accept へ継承される
+    set_keepalive(listener.as_raw_fd(), 23, 5, 4).expect("update keepalive on listener");
+    let _c2 = TcpStream::connect(addr).unwrap();
+    let (a2, _) = listener.accept().unwrap();
+    assert_eq!(
+        keepalive_of(a2.as_raw_fd()).expect("getsockopt"),
+        Keepalive {
+            on: true,
+            idle_secs: 23,
+            intvl_secs: 5,
+            count: 4,
+        }
+    );
+
+    // 3. 無効化 (`disable_keepalive`) が次の accept へ継承される
+    disable_keepalive(listener.as_raw_fd()).expect("disable_keepalive on listener");
+    let _c3 = TcpStream::connect(addr).unwrap();
+    let (a3, _) = listener.accept().unwrap();
+    assert!(
+        !keepalive_of(a3.as_raw_fd()).expect("getsockopt").on,
+        "disable_keepalive 後の新規接続は SO_KEEPALIVE=off"
+    );
+}
+
+/// T45.71: `EPOLLONESHOT` は 1 回通知後に自動で休眠し、`EPOLL_CTL_MOD` で再武装すると再び通知される。
+#[test]
+fn epoll_oneshot_fires_once_until_rearmed_with_modify() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut a = TcpStream::connect(addr).unwrap();
+    let (b, _) = listener.accept().unwrap();
+
+    let ep = Epoll::new().unwrap();
+    ep.add(b.as_raw_fd(), EPOLLIN | EPOLLRDHUP | EPOLLONESHOT, 10)
+        .unwrap();
+
+    a.write_all(b"x").unwrap();
+    let mut evs = [EpollEvent::default(); 4];
+    assert_eq!(ep.wait(&mut evs, 1000).unwrap(), 1);
+    assert_eq!(evs[0].token(), 10);
+    // まだ読んでいないが EPOLLONESHOT で休眠しているので 2 回目は来ない
+    assert_eq!(ep.wait(&mut evs, 10).unwrap(), 0);
+
+    // EPOLL_CTL_MOD で新しい token に再武装するとすぐ再び通知される
+    ep.modify(b.as_raw_fd(), EPOLLIN | EPOLLRDHUP | EPOLLONESHOT, 20)
+        .unwrap();
+    assert_eq!(ep.wait(&mut evs, 1000).unwrap(), 1);
+    assert_eq!(evs[0].token(), 20);
+
+    ep.delete(b.as_raw_fd()).unwrap();
+    assert_eq!(ep.wait(&mut evs, 10).unwrap(), 0);
+}

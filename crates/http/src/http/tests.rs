@@ -469,3 +469,82 @@ fn not_modified_conflicts_only_when_a_validator_differs() {
     let none = freshness::parse_cached_head(b"HTTP/1.1 200 OK\r\n\r\n");
     assert!(!not_modified_conflicts(&none, &pairs(&[("etag", "\"x\"")])));
 }
+
+/// T45.25: `Max-Forwards: 0` の `OPTIONS`/`TRACE` 応答時に接続統計 (`ConnTally`) と
+/// 転送バイト統計が計上され、200 応答が返ること。
+#[test]
+fn max_forwards_zero_records_metrics_and_tally() {
+    use std::cell::Cell;
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    let min_transfer = proxy_base::minrate::MinRate::default();
+    let workers = Arc::new(crate::workers::Workers::new(2));
+
+    for (req_line, expect_body) in [
+        ("OPTIONS http://example.com/ HTTP/1.1\r\n", false),
+        ("TRACE http://example.com/ HTTP/1.1\r\n", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut peer = TcpStream::connect(addr).unwrap();
+        let (server_side, _) = listener.accept().unwrap();
+
+        let metrics = Arc::new(crate::metrics::Metrics::default());
+        let cache = Arc::new(crate::cache::Cache::new(
+            crate::cache::CacheConfig::default(),
+        ));
+        let upstream = Arc::new(crate::Upstream {
+            pool: crate::pool::Pool::new(4, Duration::from_secs(30)),
+            tls: None,
+        });
+        let tally = Cell::new(crate::recent::ConnTally::default());
+        let shared = Shared {
+            timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(5),
+            min_transfer: &min_transfer,
+            keepalive: Duration::from_secs(30),
+            conn_id: 42,
+            metrics: Arc::clone(&metrics),
+            cache,
+            upstream,
+            workers: &workers,
+            resolved: None,
+            last: false,
+            stages: crate::metrics::StageMs::default(),
+            read_started: None,
+            tally: Some(&tally),
+            traced: false,
+        };
+        let raw_headers = vec![
+            "Host: example.com\r\n".to_string(),
+            "Max-Forwards: 0\r\n".to_string(),
+        ];
+        let mut cbuf = crate::clientio::ClientBuf::new();
+        let mut reader = cbuf.reader(&server_side);
+        let keep = handle_http_with_headers(
+            &server_side,
+            Some("127.0.0.1"),
+            req_line,
+            &raw_headers,
+            &mut reader,
+            &shared,
+        )
+        .unwrap();
+        assert!(!keep);
+        drop(server_side);
+
+        let mut resp = String::new();
+        peer.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "{}", resp);
+        if expect_body {
+            assert!(resp.contains("Content-Type: message/http\r\n"), "{}", resp);
+        } else {
+            assert!(resp.contains("Content-Length: 0\r\n"), "{}", resp);
+        }
+
+        let t = tally.get();
+        assert_eq!(t.status, 200);
+        assert_eq!(t.down, resp.len() as u64);
+    }
+}

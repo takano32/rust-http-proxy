@@ -95,10 +95,8 @@ impl Config {
             self.connect_negative = Duration::from_secs(secs);
             src.mark("PROXY_CONNECT_NEGATIVE_SECS");
         }
-        // 要求行とヘッダーの締め切り (T28.0)。書かなければ `Config::new` の既定のまま
-        if let Some(secs) =
-            envfile::var("PROXY_HEADER_TIMEOUT_SECS").and_then(|s| s.trim().parse::<u64>().ok())
-        {
+        // 要求行とヘッダーの締め切り (T28.0 / T45.44)。書かなければ `Config::new` の既定のまま
+        if let Some(secs) = bad.num::<u64>("PROXY_HEADER_TIMEOUT_SECS") {
             self.header_timeout = header_timeout_for(self.timeout, Some(Duration::from_secs(secs)));
             src.mark("PROXY_HEADER_TIMEOUT_SECS");
         }
@@ -255,7 +253,21 @@ impl Config {
     /// 誰を・どこへ通すか: CONNECT のポート・ローカル宛て・読み取り専用・接続元・追跡・SNI・記録・keepalive。
     fn read_access(&mut self, src: &mut Sources, bad: &mut EnvProblems) {
         if let Some(v) = envfile::var("PROXY_CONNECT_PORTS") {
-            self.connect_ports = PortSet::parse(&v);
+            let (ports, skipped) = PortSet::parse_skipping(&v);
+            if !skipped.is_empty() {
+                let joined = skipped.join(",");
+                crate::log_warn!(
+                    None,
+                    "PROXY_CONNECT_PORTS ignored invalid item(s): {:?}",
+                    joined
+                );
+                bad.note(
+                    "PROXY_CONNECT_PORTS",
+                    &joined,
+                    "comma-separated ports or ranges (e.g. 443,8080-8099)",
+                );
+            }
+            self.connect_ports = ports;
             src.mark("PROXY_CONNECT_PORTS");
         }
         if let Some(allow) = bad.allow_local("PROXY_ALLOW_LOCAL") {
@@ -267,7 +279,21 @@ impl Config {
             src.mark("PROXY_ENDPOINTS_READONLY");
         }
         if let Some(v) = envfile::var("PROXY_ALLOW_CLIENTS") {
-            self.allow_clients = ClientAcl::parse(&v);
+            let (clients, skipped) = ClientAcl::parse_skipping(&v);
+            if !skipped.is_empty() {
+                let joined = skipped.join(",");
+                crate::log_warn!(
+                    None,
+                    "PROXY_ALLOW_CLIENTS ignored invalid item(s): {:?}",
+                    joined
+                );
+                bad.note(
+                    "PROXY_ALLOW_CLIENTS",
+                    &joined,
+                    "comma-separated IP addresses or CIDRs",
+                );
+            }
+            self.allow_clients = clients;
             src.mark("PROXY_ALLOW_CLIENTS");
         }
         if let Some(n) = bad.num::<usize>("PROXY_MAX_CONNS_PER_CLIENT") {
@@ -461,5 +487,63 @@ impl Config {
         bad.find_unknown(&known);
         cfg.problems = bad;
         cfg
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// T45.43 / T45.44: `PROXY_ALLOW_CLIENTS` / `PROXY_CONNECT_PORTS` の不正項目と
+    /// `PROXY_HEADER_TIMEOUT_SECS=abc` が `EnvProblems::invalid` に載り、有効項目は生きること。
+    #[test]
+    fn from_env_records_invalid_client_acl_ports_and_header_timeout() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        envfile::set_overrides(vec![
+            (
+                "PROXY_ALLOW_CLIENTS".into(),
+                "127.0.0.1, bad-cidr/99".into(),
+            ),
+            ("PROXY_CONNECT_PORTS".into(), "443, nope, 8080-8090".into()),
+            ("PROXY_HEADER_TIMEOUT_SECS".into(), "abc".into()),
+        ]);
+        let cfg = Config::from_env().unwrap();
+        envfile::set_overrides(Vec::new());
+
+        // 有効な項目は生きている
+        assert!(cfg.allow_clients.allows("127.0.0.1".parse().unwrap()));
+        assert!(!cfg.allow_clients.allows("10.0.0.1".parse().unwrap()));
+        assert!(cfg.connect_ports.allows(443));
+        assert!(cfg.connect_ports.allows(8085));
+        assert!(!cfg.connect_ports.allows(22));
+
+        // 不正項目は EnvProblems::invalid に載る
+        assert!(
+            cfg.problems
+                .invalid
+                .iter()
+                .any(|v| v.key == "PROXY_ALLOW_CLIENTS" && v.value.contains("bad-cidr/99")),
+            "{:?}",
+            cfg.problems.invalid
+        );
+        assert!(
+            cfg.problems
+                .invalid
+                .iter()
+                .any(|v| v.key == "PROXY_CONNECT_PORTS" && v.value.contains("nope")),
+            "{:?}",
+            cfg.problems.invalid
+        );
+        assert!(
+            cfg.problems
+                .invalid
+                .iter()
+                .any(|v| v.key == "PROXY_HEADER_TIMEOUT_SECS" && v.value == "abc"),
+            "{:?}",
+            cfg.problems.invalid
+        );
     }
 }

@@ -6,8 +6,9 @@
 pub mod core;
 
 pub use core::{
-    Endpoint, array_within, has_flag, next_offset, num_param, offset_param, param, parse_query,
-    percent_decode, str_param,
+    Endpoint, array_within, array_within_fn, has_flag, has_flag_in, next_offset, num_param,
+    num_param_in, offset_param, offset_param_in, param, parse_query, percent_decode, str_param,
+    str_param_in,
 };
 
 // 下の層をこのクレートの名前空間にも出す (`crate::sync` のような書き方をそのまま通すため)。

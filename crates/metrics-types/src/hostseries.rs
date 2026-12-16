@@ -226,6 +226,17 @@ impl HostSeries {
         self.seeded = false;
     }
 
+    /// 次に窓が切り替わる epoch 秒 (`seeded` 前は 0。ロック前の高速スキップ用。T45.5)。
+    pub fn next_roll_epoch(&self) -> u64 {
+        if self.seeded {
+            self.cur_win
+                .saturating_add(1)
+                .saturating_mul(self.win.max(1))
+        } else {
+            0
+        }
+    }
+
     /// 窓の長さ (秒)。
     pub fn window_secs(&self) -> u64 {
         self.win

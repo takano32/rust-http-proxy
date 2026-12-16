@@ -44,18 +44,19 @@ impl AclConfig {
         if self.allow_hosts.is_empty() && self.deny_hosts.is_empty() {
             return true;
         }
-        let host = extract_host(host_or_addr).to_ascii_lowercase();
+        // T45.43: `to_ascii_lowercase()` で一時 String を作らず、`match_pattern` 側でバイト単位の小文字化比較を行う
+        let host = extract_host(host_or_addr);
 
         // 1. Check deny list first
         for pattern in &self.deny_hosts {
-            if match_pattern(pattern, &host) {
+            if match_pattern(pattern, host) {
                 return false;
             }
         }
 
         // 2. If allow list is configured, host must match at least one pattern
         if !self.allow_hosts.is_empty() {
-            return self.allow_hosts.iter().any(|p| match_pattern(p, &host));
+            return self.allow_hosts.iter().any(|p| match_pattern(p, host));
         }
 
         true
@@ -92,14 +93,10 @@ pub fn match_pattern(pattern: &str, host: &str) -> bool {
     false
 }
 
-/// `pattern` を ASCII の小文字にしたものが `host` とバイトで等しいか (確保しない)。
+/// `pattern` と `host` が ASCII の大小を無視してバイトで等しいか (確保しない。T45.43)。
 #[inline]
 fn eq_lowered(pattern: &[u8], host: &[u8]) -> bool {
-    pattern.len() == host.len()
-        && pattern
-            .iter()
-            .zip(host)
-            .all(|(p, h)| p.to_ascii_lowercase() == *h)
+    pattern.eq_ignore_ascii_case(host)
 }
 
 #[cfg(test)]

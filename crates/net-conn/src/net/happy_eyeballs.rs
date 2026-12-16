@@ -44,11 +44,16 @@ pub fn stagger() -> Duration {
 /// 上限が無いと、何十もの A / AAAA を返す名前への 1 接続がその数だけ記述子を使う。8 件あれば 250 ms 間隔で
 /// 2 秒ぶん試せ、交互に並べたあとで切るので両方の族が 4 件ずつ残る。
 pub(crate) const MAX_CANDIDATES: usize = 8;
+/// Happy Eyeballs 試行スレッドのスタックサイズ (256 KiB。T45.34)。
+/// OS 既定 (2〜8 MiB) による仮想アドレス空間の膨張を抑える。
+const HE_STACK_SIZE: usize = 256 * 1024;
 
 #[cfg(test)]
 thread_local! {
     /// このスレッドで Happy Eyeballs が起こした接続の試行の数 (**テストだけ**。T32.14)
     pub(super) static HE_LAUNCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 次の N 回のスレッド起動を擬似的に失敗させる回数 (**テストだけ**。T45.34)
+    pub(super) static FAIL_NEXT_SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// 上流ソケットの Nagle を切る (小さな応答が delayed ACK 待ちで止まらないように)。失敗は無視。
@@ -245,6 +250,13 @@ impl<'a, S: Send + 'static, F: Connect<S>> Race<'a, S, F> {
             let now = Instant::now();
             if self.should_launch(now) {
                 self.launch(now);
+                if self.pending == 0 {
+                    if self.launched == self.addrs.len() {
+                        break;
+                    }
+                    // スレッド起動失敗で走っている候補が無いときは待たずに次の候補を試す (T45.34)
+                    continue;
+                }
             }
             match self.wait(now) {
                 Ok((index, Ok(stream))) => return Ok((index, stream)),
@@ -281,7 +293,7 @@ impl<'a, S: Send + 'static, F: Connect<S>> Race<'a, S, F> {
         self.launched < self.addrs.len() && (self.pending == 0 || now >= self.next_launch)
     }
 
-    /// 次の候補へのスレッドを 1 本起こす。
+    /// 次の候補へのスレッドを 1 本起こす (256 KiB スタック・起動失敗耐性。T45.34)。
     fn launch(&mut self, now: Instant) {
         let addr = self.addrs[self.launched];
         let index = self.launched;
@@ -291,18 +303,49 @@ impl<'a, S: Send + 'static, F: Connect<S>> Race<'a, S, F> {
             d.saturating_duration_since(now)
                 .max(Duration::from_millis(1))
         });
-        if addr.is_ipv6() && !self.tried_v6 {
-            self.tried_v6 = true;
-            note_ipv6_attempt();
-        }
-        #[cfg(test)]
-        HE_LAUNCHED.set(HE_LAUNCHED.get() + 1);
-        thread::spawn(move || {
-            let _ = tx.send((index, connect(&addr, remaining)));
-        });
         self.launched += 1;
-        self.pending += 1;
         self.next_launch = now + self.stagger;
+
+        #[cfg(test)]
+        let simulated_err = FAIL_NEXT_SPAWNS.with(|c| {
+            let n = c.get();
+            if n > 0 {
+                c.set(n - 1);
+                Some(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "simulated he-connect spawn failure",
+                ))
+            } else {
+                None
+            }
+        });
+        #[cfg(not(test))]
+        let simulated_err: Option<io::Error> = None;
+
+        let spawned = match simulated_err {
+            Some(e) => Err(e),
+            None => thread::Builder::new()
+                .name("he-connect".into())
+                .stack_size(HE_STACK_SIZE)
+                .spawn(move || {
+                    let _ = tx.send((index, connect(&addr, remaining)));
+                }),
+        };
+        match spawned {
+            Ok(_) => {
+                if addr.is_ipv6() && !self.tried_v6 {
+                    self.tried_v6 = true;
+                    note_ipv6_attempt();
+                }
+                #[cfg(test)]
+                HE_LAUNCHED.set(HE_LAUNCHED.get() + 1);
+                self.pending += 1;
+            }
+            Err(e) => {
+                // スレッド起動失敗時はパニックせず記録して次の候補または終了判定へ進める (T45.34)
+                self.last_err = Some(e);
+            }
+        }
     }
 
     /// 次の結果を待つ。締め切りが無いときは、まだ launch していないぶんの間隔だけ待ち、

@@ -367,9 +367,10 @@ fn only_failures_to_peers_reached_before_are_counted_as_known() {
     assert_eq!(m.take_interval().known_web_errors, 0, "読んだら 0 に戻る");
 }
 
-/// **T41.1**: 満杯の表から追い出された相手は「分からない」ので数えない (新しい行として入り直す)。
+/// **T45.74** (T41.1 改善): 満杯の表から追い出された既知宛先でも再接続失敗を `known_peer_errors` に数える。
+/// 一度も成功していない宛先は追い出されたあとも既知として数えない。
 #[test]
-fn a_peer_evicted_from_the_full_table_is_not_counted_as_known() {
+fn a_peer_evicted_from_the_full_table_is_still_counted_as_known() {
     let m = Metrics::new();
     let now = crate::cache::now_epoch();
     let rows = (0..MAX_HOSTS)
@@ -398,7 +399,7 @@ fn a_peer_evicted_from_the_full_table_is_not_counted_as_known() {
         fail,
     );
     assert_eq!(m.totals().known_web_errors, 1);
-    // 新しい鍵で h0 (いちばん古い) を追い出してから、h0 に失敗しても数えない
+    // 新しい鍵で h0 (いちばん古い) を追い出してから、h0 に失敗しても既知宛先として数える
     m.record_host("connect://new.example:443", HostOutcome::Bypass, 0);
     assert!(m.hosts_evicted() >= 1);
     m.record_host_detail(
@@ -410,11 +411,11 @@ fn a_peer_evicted_from_the_full_table_is_not_counted_as_known() {
     );
     assert_eq!(
         m.totals().known_web_errors,
-        1,
-        "追い出された相手は分からない"
+        2,
+        "追い出された既知宛先も known_peer_errors に計上される"
     );
     assert_eq!(
         m.totals().known_errors_by_cause[ErrCause::Timeout as usize],
-        1
+        2
     );
 }

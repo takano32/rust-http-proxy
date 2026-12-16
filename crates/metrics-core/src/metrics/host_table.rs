@@ -3,7 +3,46 @@
 //!
 //! 行を動かしただけで中身は変えていない。外から見える名前は `metrics` の `pub use` でそのまま。
 
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+
 use super::*;
+
+/// `/hosts` から追い出された既知宛先 (一度でも `misses + bypass > 0` になった相手) の鍵を
+/// 軽量に保持する上限 (T45.74)。
+///
+/// 追い出しが起きるまでは 0 バイト。満杯でもキーのみ (約 2,048 件 × ~56 B ≈ 115 KiB) に収める。
+pub(super) const MAX_KNOWN_EVICTED: usize = 2048;
+
+/// `/hosts` から追い出された既知宛先キーの有界 FIFO 集合 (T45.74)。
+///
+/// 参照 (`contains`) は `&str` のままでゼロ確保、`Arc<str>` 共有でヒープ上の文字列複製も 1 回のみ。
+#[derive(Default)]
+pub(super) struct KnownEvicted {
+    set: HashSet<Arc<str>>,
+    order: VecDeque<Arc<str>>,
+}
+
+impl KnownEvicted {
+    #[inline]
+    pub(super) fn contains(&self, host: &str) -> bool {
+        !self.set.is_empty() && self.set.contains(host)
+    }
+
+    pub(super) fn remember(&mut self, host: String) {
+        if self.set.contains(host.as_str()) {
+            return;
+        }
+        while self.order.len() >= MAX_KNOWN_EVICTED {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+        let key: Arc<str> = host.into();
+        self.order.push_back(Arc::clone(&key));
+        self.set.insert(key);
+    }
+}
 
 /// 「その区間の」合計 (T12.4)。[`Metrics::take_interval`] が読んで 0 に戻す。
 ///
@@ -93,11 +132,36 @@ pub(super) struct HostTable {
     /// 443・80 宛てのエラーのいちばん多い宛先 (`/slo` の `error_rate` が外す。T30.4)。
     /// 同じ鍵の中で、触るのはエラーの経路と履歴スレッドだけ
     pub(super) dests: web_dest::DestTable,
-    /// 満杯の表から `last_seen` のいちばん古い行を捨てた数 (起動から。T32.10)
+    /// 満杯の表から古い行を捨てた数 (起動から。T32.10 / T45.16)
     pub(super) evicted: u64,
+    /// `/hosts` から追い出された既知宛先 (一度でも接続成功した鍵) の軽量集合 (T45.74)
+    pub(super) known_evicted: KnownEvicted,
 }
 
-/// 満杯のホスト表から `last_seen` のいちばん古い行 (同着は名前の小さい方) を 1 つ捨て、通算は `other` の行に足す (T32.10)。
+/// 追い出し優先度 (小さいほど先に落とす。T45.16)。
+///
+/// - 0: 要求数 1〜2 回かつ一度も成功していない短命エラー / スキャン宛先 (最優先で落とす)
+/// - 1: 要求数 1〜2 回の単発宛先 (成功あり)
+/// - 2: 要求数 3 回以上だが一度も成功していない宛先
+/// - 3: 要求数 3 回以上かつ接続成功履歴のある高頻度・既知正常ホスト (最も保護する)
+#[inline]
+fn evict_tier(s: &HostStats) -> u8 {
+    let low_freq = s.requests <= 2;
+    let ever_ok = s.misses + s.bypass > 0;
+    match (low_freq, ever_ok) {
+        (true, false) => 0,
+        (true, true) => 1,
+        (false, false) => 2,
+        (false, true) => 3,
+    }
+}
+
+/// 満杯のホスト表から追い出し優先度の高い行を 1 つ捨て、通算は `other` の行に足す (T32.10 / T45.16)。
+///
+/// 要求数 1〜2 回の短命エラー宛先を優先して落とし (Tier 0 → 1 → 2 → 3)、同 Tier 内は
+/// `last_seen` 最古 → 要求数昇順 → 名前の順で決める。
+/// 捨てた行に一度でも接続成功履歴 (`misses + bypass > 0`) があれば `known_evicted` に記録し、
+/// 追い出し後の再接続失敗でも `known_peer_errors` を計上できるようにする (T45.74)。
 ///
 /// `other` の行と、上位 16 の時系列の枠を持つ行 (`series_slot`) は捨てない。`other` の行を新しく
 /// 作ったときはもう 1 行捨てて、表を [`MAX_HOSTS`] 未満にする。捨てられたら `true`。
@@ -110,12 +174,21 @@ pub(super) fn evict_oldest_host(t: &mut HostTable) -> bool {
             .filter(|(k, s)| k.as_str() != "other" && s.series_slot.is_none())
             // 同着は名前の順で崩す (T34.145。HashMap の順に任せると実行ごとに捨てる行が変わる。
             // `record_reader` と同じ作法)
-            .min_by(|a, b| a.1.last_seen.cmp(&b.1.last_seen).then_with(|| a.0.cmp(b.0)))
+            .min_by(|a, b| {
+                evict_tier(a.1)
+                    .cmp(&evict_tier(b.1))
+                    .then_with(|| a.1.last_seen.cmp(&b.1.last_seen))
+                    .then_with(|| a.1.requests.cmp(&b.1.requests))
+                    .then_with(|| a.0.cmp(b.0))
+            })
             .map(|(k, _)| k.clone())
         else {
             return false;
         };
         if let Some(gone) = t.map.remove(&key) {
+            if gone.misses + gone.bypass != 0 {
+                t.known_evicted.remember(key);
+            }
             t.map.entry("other".to_string()).or_default().absorb(&gone);
             t.evicted += 1;
         }
@@ -166,9 +239,15 @@ impl Metrics {
     /// ホスト表の鍵 1 回と比較 1 回で戻る。`--lite` は履歴スレッドそのものが立たない
     /// (`PROXY_STATS_PERSIST=off` と同じ) ので、旗が立つことも配列を確保することも無い。
     pub fn roll_host_series(&self) {
+        let now = crate::cache::now_epoch();
+        if now < self.host_series_next.load(Ordering::Relaxed) {
+            return;
+        }
         let mut hosts = self.hosts.locked();
         let t = &mut *hosts;
-        t.series.rotate(crate::cache::now_epoch(), &mut t.map);
+        t.series.rotate(now, &mut t.map);
+        self.host_series_next
+            .store(t.series.next_roll_epoch(), Ordering::Relaxed);
     }
 
     /// 上位ホストの時系列の写し (`/hosts/series`。T14.22)。
@@ -181,6 +260,7 @@ impl Metrics {
     /// 時系列の窓を差し替える (**結合テスト用の口**。本番は 5 分。T14.22)。
     pub fn set_host_series_window(&self, secs: u64) {
         self.hosts.locked().series.set_window(secs);
+        self.host_series_next.store(0, Ordering::Relaxed);
     }
 
     /// 直近 1,024 本の正確な分位点 (`/status` の `recent_quantiles`。T14.31)。
@@ -345,6 +425,24 @@ impl Metrics {
                 HostSort::Slow => b.1.avg_ms().total_cmp(&a.1.avg_ms()).then(tie),
             }
         });
+        v
+    }
+
+    /// 条件 `predicate` に一致するホスト別統計だけを複製して返す (`/explain/host` 向け。T45.61)。
+    ///
+    /// 無関係な行を複製せず、一致した行だけを要求数降順 (同点は名前昇順、[`HostSort::Requests`] と同じ) で返す。
+    pub fn hosts_matching(
+        &self,
+        mut predicate: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, HostStats)> {
+        let hosts = self.hosts.locked();
+        let mut v: Vec<(String, HostStats)> = hosts
+            .map
+            .iter()
+            .filter(|(k, _)| predicate(k.as_str()))
+            .map(|(k, s)| (k.clone(), s.clone()))
+            .collect();
+        v.sort_by(|a, b| b.1.requests.cmp(&a.1.requests).then_with(|| a.0.cmp(&b.0)));
         v
     }
 

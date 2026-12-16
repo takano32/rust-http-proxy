@@ -154,10 +154,14 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
     }
     let ttl = ttl();
     if ttl.is_zero() {
-        MISSES.fetch_add(1, Ordering::Relaxed);
-        // 表を触らないので「直前の姿」も無い = いつも `cold` (T15.0)
-        MISS_COLD.fetch_add(1, Ordering::Relaxed);
-        return pool::resolve(host, port).map(|a| (a, None, false));
+        let result = pool::resolve(host, port);
+        // `pool::is_busy` は解決を実行していないのでミスに数えない (T45.31)
+        if !matches!(&result, Err(e) if pool::is_busy(e)) {
+            MISSES.fetch_add(1, Ordering::Relaxed);
+            // 表を触らないので「直前の姿」も無い = いつも `cold` (T15.0)
+            MISS_COLD.fetch_add(1, Ordering::Relaxed);
+        }
+        return result.map(|a| (a, None, false));
     }
     // 既に小文字なら確保せずに表を引く (T44.6)
     let key = lowercase_host(host);
@@ -219,19 +223,22 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
         Join::Leader(g) => g,
         Join::Waiter(f) => return wait_flight(&f),
     };
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    // 種類別も同じ場所で 1 つ (T15.0。**4 つの和は `MISSES` と一致する**)
-    miss_kind.counter().fetch_add(1, Ordering::Relaxed);
     // ミスのときだけ `Instant` を 2 回読む (当たりの経路は 1 命令も増えない。T12.4)
     let t0 = Instant::now();
     // 締め切りつきで別のスレッドに引かせる (T32.11。`PROXY_DNS_TIMEOUT_SECS=0` なら自分で引く)
     let result = pool::resolve(host, port);
-    let us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
-    RESOLVE_US_SUM.fetch_add(us, Ordering::Relaxed);
-    RESOLVE_COST.set({
-        let (s, n) = RESOLVE_COST.get();
-        (s + us, n + 1)
-    });
+    // `pool::is_busy` で `getaddrinfo` を実行しなかった回はミス統計・解決時間に混ぜない (T45.31)
+    if !matches!(&result, Err(e) if pool::is_busy(e)) {
+        MISSES.fetch_add(1, Ordering::Relaxed);
+        // 種類別も同じ場所で 1 つ (T15.0。**4 つの和は `MISSES` と一致する**)
+        miss_kind.counter().fetch_add(1, Ordering::Relaxed);
+        let us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        RESOLVE_US_SUM.fetch_add(us, Ordering::Relaxed);
+        RESOLVE_COST.set({
+            let (s, n) = RESOLVE_COST.get();
+            (s + us, n + 1)
+        });
+    }
     let out = store_answer(owned_key, now, pref, miss_kind, result);
     let outcome = match &out {
         Ok((addrs, pref, _)) => Ok((addrs.clone(), *pref)),
@@ -345,43 +352,64 @@ pub fn relookup_after_stale(
 }
 
 /// [`relookup_after_stale`] で表にまだ新しい答えが無いときに、同期で引いて表に書き戻す
-/// (T34.55 で出した。本体は変えていない)。引けなければ `None`。
+/// (T34.55 で出し、T45.32 で `join_flight` / `wait_flight` 統合と `is_busy`・失敗時更新を揃えた)。
+/// 引けなければ `None`。
 fn relookup_sync(host: &str, port: u16, key: &str) -> Option<(Vec<IpAddr>, Option<bool>)> {
-    // 同期で引く。数え方は `resolve_host` のミスの経路と同じ (4 種の和 = `misses`)
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    MISS_EXPIRED.fetch_add(1, Ordering::Relaxed);
+    // 同じホストへの同時引き直しを 1 本の解決に束ねる (T45.32)
+    let flight_guard = match join_flight(key.to_owned()) {
+        Join::Leader(g) => g,
+        Join::Waiter(f) => return wait_flight(&f).ok().map(|(addrs, pref, _)| (addrs, pref)),
+    };
     let t0 = Instant::now();
     let result = pool::resolve(host, port);
     let now = Instant::now();
-    let us = now
-        .saturating_duration_since(t0)
-        .as_micros()
-        .min(u64::MAX as u128) as u64;
-    RESOLVE_US_SUM.fetch_add(us, Ordering::Relaxed);
-    RESOLVE_COST.set({
-        let (s, n) = RESOLVE_COST.get();
-        (s + us, n + 1)
-    });
+    let busy = matches!(&result, Err(e) if pool::is_busy(e));
+    // `pool::is_busy` で `getaddrinfo` を実行しなかった回はミス統計・解決時間に混ぜない (T45.32)
+    if !busy {
+        // 同期で引く。数え方は `resolve_host` のミスの経路と同じ (4 種の和 = `misses`)
+        MISSES.fetch_add(1, Ordering::Relaxed);
+        MISS_EXPIRED.fetch_add(1, Ordering::Relaxed);
+        let us = now
+            .saturating_duration_since(t0)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
+        RESOLVE_US_SUM.fetch_add(us, Ordering::Relaxed);
+        RESOLVE_COST.set({
+            let (s, n) = RESOLVE_COST.get();
+            (s + us, n + 1)
+        });
+    }
     let mut changed = false;
     let mut pref = None;
-    {
+    if !busy {
         let mut guard = TABLE.locked();
         if let Some(e) = guard.as_mut().and_then(|t| t.get_mut(key)) {
             e.misses += 1;
             e.misses_by_kind[MissKind::Expired.index()] += 1;
             e.unchanged_streak = 0;
             pref = e.last_win_v6;
-            if let Ok(addrs) = &result {
-                changed = addrs_changed(&e.addrs, addrs);
-                e.changes += u64::from(changed);
-                e.addrs = addrs.clone();
-                e.resolved_at = now;
-                e.failed_at = None;
+            match &result {
+                Ok(addrs) => {
+                    changed = addrs_changed(&e.addrs, addrs);
+                    e.changes += u64::from(changed);
+                    e.addrs = addrs.clone();
+                    e.resolved_at = now;
+                    e.failed_at = None;
+                }
+                Err(err) => {
+                    // 通常の解決失敗時は通常経路 (`store_answer`) と揃えて負のキャッシュを記録する (T45.32)
+                    e.failed_at = Some((now, err.kind(), err.to_string()));
+                }
             }
         }
     }
     if changed {
         CHANGES.fetch_add(1, Ordering::Relaxed);
     }
+    let outcome = match &result {
+        Ok(addrs) => Ok((addrs.clone(), pref)),
+        Err(e) => Err((e.kind(), e.to_string())),
+    };
+    flight_guard.finish(outcome);
     Some((result.ok()?, pref))
 }

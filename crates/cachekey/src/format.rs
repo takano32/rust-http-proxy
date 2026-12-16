@@ -149,17 +149,60 @@ pub fn read_meta(path: &Path) -> Option<Meta> {
     read_header(&mut file).ok().flatten().map(|h| h.meta)
 }
 
+/// ヘッダー先読みの初回バッファサイズ (通常の URL を含む 3 行が 1 回の `read` で収まる)。
+const HEADER_INITIAL_READ: usize = 512;
+
 /// 開いたファイルからヘッダーを読み、ファイル位置をペイロードの先頭に合わせる。
 /// 形式が不正なら `Ok(None)`。
 pub fn read_header(file: &mut File) -> io::Result<Option<Header>> {
-    let mut buf = Vec::with_capacity(512);
-    file.by_ref()
-        .take(HEADER_MAX as u64)
-        .read_to_end(&mut buf)?;
-    let Some(h) = parse_header(&buf) else {
+    read_header_from(file)
+}
+
+fn read_header_from<R: Read + Seek>(reader: &mut R) -> io::Result<Option<Header>> {
+    let mut stack_buf = [0u8; HEADER_INITIAL_READ];
+    let mut filled = 0;
+    let mut newlines = 0usize;
+    loop {
+        match reader.read(&mut stack_buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                newlines += stack_buf[filled..filled + n]
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count();
+                filled += n;
+                if newlines >= 3 || filled == stack_buf.len() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let header = if newlines >= 3 || filled < stack_buf.len() {
+        parse_header(&stack_buf[..filled])
+    } else {
+        let mut buf = Vec::with_capacity(HEADER_INITIAL_READ * 2);
+        buf.extend_from_slice(&stack_buf[..filled]);
+        let mut chunk = [0u8; 4096];
+        while buf.len() < HEADER_MAX && newlines < 3 {
+            let want = (HEADER_MAX - buf.len()).min(chunk.len());
+            match reader.read(&mut chunk[..want]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    newlines += chunk[..n].iter().filter(|&&b| b == b'\n').count();
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        parse_header(&buf)
+    };
+    let Some(h) = header else {
         return Ok(None);
     };
-    file.seek(SeekFrom::Start(h.offset as u64))?;
+    reader.seek(SeekFrom::Start(h.offset as u64))?;
     Ok(Some(h))
 }
 
@@ -304,5 +347,85 @@ mod tests {
         assert!(read_meta(&path).is_none());
         assert!(read_entry(&path).unwrap().is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    struct CountingCursor {
+        inner: io::Cursor<Vec<u8>>,
+        reads: usize,
+        bytes_read: usize,
+        max_per_read: usize,
+    }
+
+    impl CountingCursor {
+        fn new(data: Vec<u8>, max_per_read: usize) -> Self {
+            Self {
+                inner: io::Cursor::new(data),
+                reads: 0,
+                bytes_read: 0,
+                max_per_read,
+            }
+        }
+    }
+
+    impl Read for CountingCursor {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let limit = buf.len().min(self.max_per_read);
+            let n = self.inner.read(&mut buf[..limit])?;
+            self.bytes_read += n;
+            Ok(n)
+        }
+    }
+
+    impl Seek for CountingCursor {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    /// T45.52: 512 バイト未満のヘッダーは 1 回の read で完了し、長い URL のみ追加読み込みする。
+    #[test]
+    fn read_header_reads_once_for_short_headers_and_extends_for_long_urls() {
+        let body = vec![b'x'; 20_000];
+        let short_blob = encode("http://example.com/short", &body, &meta(10, 20, true));
+        let mut r = CountingCursor::new(short_blob, usize::MAX);
+        let h = read_header_from(&mut r).unwrap().unwrap();
+        assert_eq!(
+            r.reads, 1,
+            "512 バイト未満のヘッダーは 1 回の read で終わる"
+        );
+        assert_eq!(r.bytes_read, HEADER_INITIAL_READ);
+        assert_eq!(h.meta, meta(10, 20, true));
+        assert_eq!(h.payload_len, Some(20_000));
+        let mut rest = Vec::new();
+        r.inner.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, body);
+
+        // 512 バイトを超える長い URL は追加読み込みしてペイロード先頭へ位置づける
+        let long_url = format!("http://example.com/{}", "a".repeat(2_000));
+        let long_blob = encode(&long_url, b"payload!", &meta(30, 40, false));
+        let mut r = CountingCursor::new(long_blob, usize::MAX);
+        let h = read_header_from(&mut r).unwrap().unwrap();
+        assert_eq!(r.reads, 2);
+        assert_eq!(h.meta, meta(30, 40, false));
+        assert_eq!(h.payload_len, Some(8));
+        let mut rest = Vec::new();
+        r.inner.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"payload!");
+
+        // HEADER_MAX を超えるヘッダーは None
+        let too_long_url = format!("http://example.com/{}", "b".repeat(HEADER_MAX));
+        let too_long_blob = encode(&too_long_url, b"z", &meta(1, 2, false));
+        let mut r = CountingCursor::new(too_long_blob, usize::MAX);
+        assert!(read_header_from(&mut r).unwrap().is_none());
+
+        // 短い読み込み (1 回 16 バイト) でも正しく 3 行分読んで位置づける
+        let small_blob = encode("http://example.com/tiny", b"ok", &meta(7, 8, true));
+        let mut r = CountingCursor::new(small_blob, 16);
+        let h = read_header_from(&mut r).unwrap().unwrap();
+        assert_eq!(h.meta, meta(7, 8, true));
+        let mut rest = Vec::new();
+        r.inner.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"ok");
     }
 }

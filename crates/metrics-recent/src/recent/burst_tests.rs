@@ -264,3 +264,35 @@ fn take_at_records_the_given_time_and_process_counts() {
         json
     );
 }
+
+/// **T45.69**: 同一宛先への多数接続や空宛先が混在しても、`BurstShot` の宛先集計と順位が正確であること。
+#[test]
+fn shot_tally_counts_repeated_and_empty_targets_accurately() {
+    let t = ConnTable::new();
+    let now = Instant::now();
+    // 同一宛先へ 20 本
+    for i in 0..20u64 {
+        let slot = t.register(i, "198.51.100.1", now).unwrap();
+        slot.begin_tunnel("hot.example:443");
+    }
+    // 別の宛先へ 5 本
+    for i in 20..25u64 {
+        let slot = t.register(i, "198.51.100.2", now).unwrap();
+        slot.set_first_target("warm.example:80");
+    }
+    // まだ宛先が決まっていない接続 3 本 (targets には数えない)
+    for i in 25..28u64 {
+        let _slot = t.register(i, "198.51.100.3", now).unwrap();
+    }
+    let shot = BurstShot::take(&t.snapshot(), 1, 28, 28, 64, 20, 0, 0);
+    assert_eq!(
+        shot.targets,
+        vec![
+            ("hot.example:443".to_string(), 20),
+            ("warm.example:80".to_string(), 5),
+        ]
+    );
+    assert_eq!(shot.targets_distinct, 2);
+    assert_eq!(shot.targets_other, 0);
+    assert_eq!((shot.connects, shot.https), (20, 8));
+}

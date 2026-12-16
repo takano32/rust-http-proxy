@@ -5,8 +5,8 @@
 //! 途中で落ちて壊れたレコードは読み飛ばす。ヘッダにカーソルは持たず、各レコードの時刻から
 //! 復元する (更新が 1 回の書込で済み、順序の問題が無い)。
 //!
-//! 領域の並びと大きさは [`Layout`] で決める。**版 2 のファイルは版 3 の形に詰め直して
-//! 読み戻す** ([`Rrd::open`]。T14.14 — 統計を捨てない)。版 1 以前と壊れたファイルは
+//! 領域の並びと大きさは [`Layout`] で決める。**版 3・版 2 のファイルは版 4 の形に詰め直して
+//! 読み戻す** ([`Rrd::open`]。T14.14 / T45.72 — 統計を捨てない)。版 1 以前と壊れたファイルは
 //! 今までどおり読み捨てて作り直す。
 //!
 //! T34.1 で割った: 割り付けの数は `layout`、ペイロードの符号は `codec`、環は `ring`、
@@ -27,34 +27,52 @@ pub use codec::{Dec, Enc};
 pub use crc::crc32;
 pub use layout::{
     BASELINE_RECORD, FILE_SIZE, Layout, OVERRIDE_RECORD, OVERRIDE_SLOTS, REGIONS, Region,
-    SAMPLE_RECORD, STATS_RECORD, STATS_SLOTS,
+    SAMPLE_RECORD, STATS_RECORD, STATS_SLOTS, V3_SAMPLE_RECORD,
 };
 
 /// ファイル先頭の識別子。レイアウトを変えたら末尾の版を上げる。
 ///
 /// - 版 2 (T12.4): ホスト別の区間を 24 段に、履歴の標本を 62 項目に増やした。
 /// - 版 3 (T14.14): 標本のレコードを 512 → 1,024 B、統計のスロットを 576 → 640 B、
-///   ファイルを 4 → 8 MiB にして**予備を持たせた**。
+///   ファイルを 4 → 8 MiB にして予備を持たせた (`baseline` を T24.4 で末尾に足した)。
+/// - 版 4 (T45.72): 標本のレコードを 1,024 → 2,048 B へ拡張 (予備 1 項目 → 129 項目)。
+///   ファイルは 8 MiB のまま収まる。
 ///
-/// **版 3 のまま領域を 1 つ足した** (`baseline`。T24.4)。足したのは領域の並びの**末尾**で、
-/// 8 MiB の余白の中に収まるので前の領域のオフセットは 1 バイトも動かない。古い版 3 の
-/// ファイルではその場所がゼロ = [`Layout::baseline`] は空として読める (版を上げない)。
-///
-/// **版 2 のファイルは読み戻して版 3 の形に詰め直す** ([`Rrd::open`]) ので、
-/// 通算の統計は消えない。版 1 以前・短いファイル・先頭が壊れたファイルは
-/// 今までどおり読み捨てて作り直す (そこまで面倒を見ると変換の道が増えるだけで、
-/// 版 1 はデプロイ先にもう無い)。
-const MAGIC: &[u8; 8] = b"SHPRRD03";
-/// 変換元の版の識別子 (T12.4 の版 2)。**これ 1 つだけ**を変換の入口にする。
+/// **版 3・版 2 のファイルは読み戻して版 4 の形に詰め直す** ([`Rrd::open`]) ので、
+/// 通算の統計と履歴は消えない。版 1 以前・短いファイル・先頭が壊れたファイルは
+/// 今までどおり読み捨てて作り直す。
+const MAGIC: &[u8; 8] = b"SHPRRD04";
+/// 変換元の版の識別子 (T14.14 の版 3)。
+const MAGIC_V3: &[u8; 8] = b"SHPRRD03";
+/// 変換元の版の識別子 (T12.4 の版 2)。
 const MAGIC_V2: &[u8; 8] = b"SHPRRD02";
 
 /// いまの版の番号 (`/status` の `state_file.version`)。印の末尾と食い違わないこと。
-pub const VERSION: u32 = 3;
-/// 変換元の版の番号 (`state_file.converted_from`)。
+pub const VERSION: u32 = 4;
+/// 変換元の版の番号 (`state_file.converted_from`、版 3)。
+pub const VERSION_V3: u32 = 3;
+/// 変換元の版の番号 (`state_file.converted_from`、版 2)。
 pub const VERSION_V2: u32 = 2;
 const _: () = assert!(MAGIC[6] == b'0' + (VERSION / 10) as u8);
 const _: () = assert!(MAGIC[7] == b'0' + (VERSION % 10) as u8);
+const _: () = assert!(MAGIC_V3[7] == b'0' + (VERSION_V3 % 10) as u8);
 const _: () = assert!(MAGIC_V2[7] == b'0' + (VERSION_V2 % 10) as u8);
+
+/// スタック上でレコードを組む上限長 (T45.68)。
+/// `.rrd` (最大 2,048 B) と `.recent` (最大 4,096 B) の全レコードがここに収まるため、
+/// 通常の書き込み・消去ではヒープ確保が 0 回になる。
+const STACK_RECORD_MAX: usize = 4096;
+
+/// [`Fixed::clear`] 用の静的ゼロ配列 (T45.68)。
+static ZERO_RECORD: [u8; STACK_RECORD_MAX] = [0u8; STACK_RECORD_MAX];
+
+/// ゼロ初期化済みの `rec` (`len == record_size`) にペイロードと末尾の CRC-32 を詰める。
+#[inline]
+fn fill_record(rec: &mut [u8], payload_size: usize, payload: &[u8]) {
+    rec[..payload.len()].copy_from_slice(payload);
+    let crc = crc32(&rec[..payload_size]);
+    rec[payload_size..].copy_from_slice(&crc.to_le_bytes());
+}
 
 /// 開いた固定長ファイル 1 本。読み書きはオフセット指定で、共有参照から行える。
 ///
@@ -97,7 +115,7 @@ impl Fixed {
         Ok((Fixed { file, total }, true))
     }
 
-    /// **作り直さずに**開く (古い版を読み戻すため。T14.14)。版の印か大きさが
+    /// **作り直さずに**開く (古い版を読み戻すため。T14.14 / T45.72)。版の印か大きさが
     /// 合わなければ `None` — 呼び出し側は今までどおり [`Fixed::open`] で作り直す。
     pub fn open_existing(path: &Path, magic: &[u8; 8], total: u64) -> io::Result<Option<Fixed>> {
         let file = match OpenOptions::new().read(true).open(path) {
@@ -123,16 +141,56 @@ impl Fixed {
         self.file.sync_all()
     }
 
+    /// 書き込んだデータをディスクへ同期する (緊急退避用。T45.73)。
+    pub fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
     /// 領域の `idx` 番目に書く。`payload` は `payload_size()` 以下 (残りはゼロ埋め)。
+    ///
+    /// [`STACK_RECORD_MAX`] (4,096 B) 以下はスタック配列で組み、ヒープ確保を避ける (T45.68)。
     pub fn write(&self, region: Region, idx: usize, payload: &[u8]) -> io::Result<()> {
         debug_assert!(idx < region.count);
         debug_assert!(payload.len() <= region.payload_size());
-        let mut rec = vec![0u8; region.record_size];
-        rec[..payload.len()].copy_from_slice(payload);
-        let crc = crc32(&rec[..region.payload_size()]);
-        rec[region.payload_size()..].copy_from_slice(&crc.to_le_bytes());
-        self.file
-            .write_all_at(&rec, region.offset + (idx * region.record_size) as u64)
+        let off = region.offset + (idx * region.record_size) as u64;
+        if region.record_size <= STACK_RECORD_MAX {
+            let mut stack = [0u8; STACK_RECORD_MAX];
+            let rec = &mut stack[..region.record_size];
+            fill_record(rec, region.payload_size(), payload);
+            self.file.write_all_at(rec, off)
+        } else {
+            let mut rec = vec![0u8; region.record_size];
+            fill_record(&mut rec, region.payload_size(), payload);
+            self.file.write_all_at(&rec, off)
+        }
+    }
+
+    /// 連続する複数レコードを 1 回の `write_all_at` でまとめて書く (T45.10)。
+    ///
+    /// `start_idx + payloads.len() <= region.count` を満たすこと (`Ring::push_batch` が
+    /// 折り返しで最大 2 分割して呼ぶ)。`scratch` は呼び出し側で使い回す。
+    pub fn write_contiguous(
+        &self,
+        region: Region,
+        start_idx: usize,
+        payloads: &[Vec<u8>],
+        scratch: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        if payloads.is_empty() {
+            return Ok(());
+        }
+        debug_assert!(start_idx + payloads.len() <= region.count);
+        let total_bytes = payloads.len() * region.record_size;
+        scratch.clear();
+        scratch.resize(total_bytes, 0);
+        let payload_size = region.payload_size();
+        for (i, payload) in payloads.iter().enumerate() {
+            debug_assert!(payload.len() <= payload_size);
+            let rec = &mut scratch[i * region.record_size..(i + 1) * region.record_size];
+            fill_record(rec, payload_size, payload);
+        }
+        let off = region.offset + (start_idx * region.record_size) as u64;
+        self.file.write_all_at(&scratch[..total_bytes], off)
     }
 
     /// 領域の全レコードを読み、CRC が合うものだけ `(idx, payload)` で返す。
@@ -151,10 +209,18 @@ impl Fixed {
     }
 
     /// レコードを消す (ゼロ埋め; CRC も合わなくなる)。
+    ///
+    /// [`STACK_RECORD_MAX`] (4,096 B) 以下は静的ゼロ配列を使い、ヒープ確保を避ける (T45.68)。
     pub fn clear(&self, region: Region, idx: usize) -> io::Result<()> {
-        let rec = vec![0u8; region.record_size];
-        self.file
-            .write_all_at(&rec, region.offset + (idx * region.record_size) as u64)
+        debug_assert!(idx < region.count);
+        let off = region.offset + (idx * region.record_size) as u64;
+        if region.record_size <= STACK_RECORD_MAX {
+            self.file
+                .write_all_at(&ZERO_RECORD[..region.record_size], off)
+        } else {
+            let rec = vec![0u8; region.record_size];
+            self.file.write_all_at(&rec, off)
+        }
     }
 }
 
@@ -164,7 +230,7 @@ pub struct Rrd {
     pub layout: Layout,
 }
 
-/// 状態ファイルを開いた結果 (T14.14)。`/status` の `state_file` に出す。
+/// 状態ファイルを開いた結果 (T14.14 / T45.72)。`/status` の `state_file` に出す。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Opened {
     /// 作り直した (無い・短い・版 1 以前・壊れている)。**変換したときは `false`**
@@ -177,17 +243,17 @@ pub struct Opened {
 
 impl Rrd {
     /// 開く。無い・小さい・識別子が違う (= 版が違う) なら作り直す。
-    /// **版 2 のファイルだけは中身を読み戻し、版 3 の形に詰め直して書き戻す**
-    /// (T14.14。通算の統計を捨てないため)。
+    /// **版 3・版 2 のファイルだけは中身を読み戻し、版 4 の形に詰め直して書き戻す**
+    /// (T14.14 / T45.72。通算の統計と履歴を捨てないため)。
     pub fn open(path: &Path) -> io::Result<(Rrd, Opened)> {
         let layout = Layout::current();
         let started = std::time::Instant::now();
-        // 版 2 なら、作り直す前に領域ごとに読んでおく (ファイルはこのあと 8 MiB に
+        // 版 3・版 2 なら、作り直す前に領域ごとに読んでおく (ファイルはこのあと版 4 に
         // 作り直されるので、退避を残さずその場で書き換えられる)
-        let old = read_v2(path);
+        let old = read_old(path);
         let (inner, created) = Fixed::open(path, MAGIC, layout.total)?;
         let rrd = Rrd { inner, layout };
-        let Some(old) = old else {
+        let Some((from_ver, old)) = old else {
             return Ok((
                 rrd,
                 Opened {
@@ -209,7 +275,7 @@ impl Rrd {
             rrd,
             Opened {
                 created: false,
-                converted_from: Some(VERSION_V2),
+                converted_from: Some(from_ver),
                 convert_ms: started.elapsed().as_millis() as u64,
             },
         ))
@@ -219,15 +285,21 @@ impl Rrd {
 /// 領域 1 つぶんの `(添字, ペイロード)` の列 (変換の途中で持つもの)。
 type Records = Vec<(usize, Vec<u8>)>;
 
-/// 版 2 のファイルなら領域ごとの `(添字, ペイロード)` を返す (それ以外は `None`)。
+/// 変換対象の古い版 (版 3 または版 2) なら `(元の版, 領域ごとのレコード)` を返す。
+fn read_old(path: &Path) -> Option<(u32, [Records; REGIONS])> {
+    read_layout(path, MAGIC_V3, Layout::v3())
+        .map(|recs| (VERSION_V3, recs))
+        .or_else(|| read_layout(path, MAGIC_V2, Layout::v2()).map(|recs| (VERSION_V2, recs)))
+}
+
+/// 指定した版・割り付けのファイルなら領域ごとの `(添字, ペイロード)` を返す (それ以外は `None`)。
 ///
 /// 読めない・壊れている・別の版はすべて `None` = 「今までどおり作り直す」。
-/// **中身は 1 バイトも読み替えない**: どちらの版のレコードも「固定の順 + 予備」で、
-/// 版 3 のレコードは版 2 より長いだけなので、**末尾がゼロで伸びれば**そのまま
+/// **中身は 1 バイトも読み替えない**: どの版のレコードも「固定の順 + 予備」で、
+/// 新しい版のレコードは古い版より長いだけなので、**末尾がゼロで伸びれば**そのまま
 /// 同じ意味になる (足りない欄を 0 にするのは [`Dec`] の仕事)。
-fn read_v2(path: &Path) -> Option<[Records; REGIONS]> {
-    let layout = Layout::v2();
-    let f = Fixed::open_existing(path, MAGIC_V2, layout.total)
+fn read_layout(path: &Path, magic: &[u8; 8], layout: Layout) -> Option<[Records; REGIONS]> {
+    let f = Fixed::open_existing(path, magic, layout.total)
         .ok()
         .flatten()?;
     let mut out: [Records; REGIONS] = Default::default();

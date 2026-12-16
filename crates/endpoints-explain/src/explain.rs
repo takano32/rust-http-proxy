@@ -59,13 +59,12 @@ const MAX_NAME: usize = 80;
 /// どちらも書いていなければ 400 (`/lookup` と同じ方針: 引数が要る口は案内を返す)。
 pub fn explain(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
     let params = parse_query(query.unwrap_or(""));
-    let value = |key: &str| param(&params, key).unwrap_or_default().to_string();
-    let host = value("host");
-    let client = value("client");
+    let host = param(&params, "host").unwrap_or_default();
+    let client = param(&params, "client").unwrap_or_default();
     if !host.is_empty() {
-        (200, "application/json", host::host_body(ep, &host))
+        (200, "application/json", host::host_body(ep, host))
     } else if !client.is_empty() {
-        (200, "application/json", client::client_body(ep, &client))
+        (200, "application/json", client::client_body(ep, client))
     } else {
         (
             400,
@@ -78,7 +77,17 @@ pub fn explain(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, St
     }
 }
 
+/// 配列を 1 つ直接書き出す (`MAX_BODY` に収まる分だけ。T45.62)。
+fn array_within_fn<T>(
+    out: &mut String,
+    items: impl IntoIterator<Item = T>,
+    write_item: impl FnMut(&mut String, T),
+) -> bool {
+    proxy_endpoints_core::array_within_fn(out, items, MAX_BODY - TRAILER, write_item).1
+}
+
 /// 配列を 1 つ書く (`MAX_BODY` に収まる分だけ。`array_within` の 64 KiB 版)。
+#[cfg(test)]
 fn array_within(out: &mut String, items: impl IntoIterator<Item = String>) -> bool {
     // 並べ方は個票の口と 1 つ (T34.94)
     proxy_endpoints_core::array_within(out, items, MAX_BODY - TRAILER).1

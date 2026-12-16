@@ -3,40 +3,48 @@
 //! IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`)、旧 RFC 850 (`Sunday, 06-Nov-94 08:49:37 GMT`)、
 //! asctime (`Sun Nov  6 08:49:37 1994`) の 3 形式を受け付け、UNIX 時刻 (秒) を返す。
 
-/// 解析できなければ `None`。1970 年より前も `None`。
+/// 解析できなければ `None`。1970 年より前も `None` (T45.21: ゼロアロケーション)。
 pub fn parse(s: &str) -> Option<u64> {
-    let tokens: Vec<&str> = s
-        .split([' ', ',', '\t'])
-        .filter(|t| !t.is_empty())
-        .collect();
-    match tokens.as_slice() {
+    let mut tokens = [""; 8];
+    let mut n = 0usize;
+    for tok in s.split([' ', ',', '\t']).filter(|t| !t.is_empty()) {
+        if n == tokens.len() {
+            return None;
+        }
+        tokens[n] = tok;
+        n += 1;
+    }
+    match &tokens[..n] {
         // IMF-fixdate: Sun, 06 Nov 1994 08:49:37 GMT
-        [_wkday, dd, mon, yyyy, time, _tz] if yyyy.len() == 4 => civil(yyyy, mon, dd, time),
+        [_wkday, dd, mon, yyyy, time, _tz] if yyyy.len() == 4 => {
+            civil(yyyy.parse().ok()?, mon, dd, time)
+        }
         // 曜日無しの寛容な形
-        [dd, mon, yyyy, time, _tz] if yyyy.len() == 4 => civil(yyyy, mon, dd, time),
+        [dd, mon, yyyy, time, _tz] if yyyy.len() == 4 => civil(yyyy.parse().ok()?, mon, dd, time),
         // asctime: Sun Nov  6 08:49:37 1994
-        [_wkday, mon, dd, time, yyyy] if yyyy.len() == 4 => civil(yyyy, mon, dd, time),
+        [_wkday, mon, dd, time, yyyy] if yyyy.len() == 4 => {
+            civil(yyyy.parse().ok()?, mon, dd, time)
+        }
         // RFC 850: Sunday, 06-Nov-94 08:49:37 GMT
         [_wkday, dmy, time, _tz] => {
             let mut p = dmy.split('-');
             let (dd, mon, yy) = (p.next()?, p.next()?, p.next()?);
-            let year = match yy.len() {
+            let year: i64 = match yy.len() {
                 2 => {
                     let y: u32 = yy.parse().ok()?;
                     // RFC 9110: 2 桁年は 20 世紀末を境に解釈する
-                    if y >= 70 { 1900 + y } else { 2000 + y }
+                    i64::from(if y >= 70 { 1900 + y } else { 2000 + y })
                 }
                 4 => yy.parse().ok()?,
                 _ => return None,
             };
-            civil(&year.to_string(), mon, dd, time)
+            civil(year, mon, dd, time)
         }
         _ => None,
     }
 }
 
-fn civil(year: &str, mon: &str, day: &str, time: &str) -> Option<u64> {
-    let y: i64 = year.parse().ok()?;
+fn civil(y: i64, mon: &str, day: &str, time: &str) -> Option<u64> {
     let m = month(mon)?;
     let d: u32 = day.parse().ok()?;
     let mut hms = time.split(':');
@@ -53,10 +61,9 @@ fn month(s: &str) -> Option<u32> {
     const NAMES: [&str; 12] = [
         "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
     ];
-    let lower = s.to_ascii_lowercase();
     NAMES
         .iter()
-        .position(|n| *n == lower.as_str())
+        .position(|n| n.eq_ignore_ascii_case(s))
         .map(|i| i as u32 + 1)
 }
 
@@ -199,6 +206,28 @@ mod tests {
         assert_eq!(parse("Sun, 32 Nov 1994 08:49:37 GMT"), None);
         assert_eq!(parse("Sun, 06 Foo 1994 08:49:37 GMT"), None);
         assert_eq!(parse("Sun, 06 Nov 1969 08:49:37 GMT"), None);
+        // スタック配列 [..; 8] の上限を超えるトークン数でもパニックせず None
+        assert_eq!(parse("a b c d e f g h i"), None);
+    }
+
+    /// T45.21: 月名の大文字小文字と RFC 850 の境界年 (69 → 2069, 70 → 1970, 4 桁年) を正しく扱う。
+    #[test]
+    fn parses_case_insensitive_months_and_rfc850_boundary_years() {
+        let expected = 784_111_777;
+        assert_eq!(parse("Sun, 06 NOV 1994 08:49:37 GMT"), Some(expected));
+        assert_eq!(parse("Sun, 06 nOv 1994 08:49:37 GMT"), Some(expected));
+        assert_eq!(parse("Sunday, 06-nov-94 08:49:37 GMT"), Some(expected));
+        assert_eq!(parse("Sunday, 06-Nov-1994 08:49:37 GMT"), Some(expected));
+        // RFC 850 の 2 桁年境界: 70 は 1970、69 は 2069
+        assert_eq!(parse("Thursday, 01-Jan-70 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            parse("Tuesday, 01-Jan-69 00:00:00 GMT"),
+            epoch_from_civil(2069, 1, 1, 0, 0, 0)
+        );
+        assert_eq!(
+            parse("Saturday, 01-Jan-00 00:00:00 GMT"),
+            epoch_from_civil(2000, 1, 1, 0, 0, 0)
+        );
     }
 
     #[test]

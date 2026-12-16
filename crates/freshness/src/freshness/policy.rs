@@ -177,7 +177,8 @@ pub fn revalidated_policy(
         })
         .cloned()
         .collect();
-    let has = |hs: &[(String, String)], name: &str| hs.iter().any(|(k, _)| k == name);
+    let has =
+        |hs: &[(String, String)], name: &str| hs.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let fill = |hs: &mut Vec<(String, String)>, name: &str, value: Option<&String>| {
         if !has(hs, name)
             && let Some(v) = value

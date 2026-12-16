@@ -223,3 +223,19 @@ fn test_hop_by_hop_removal() {
             .any(|h| h.to_ascii_lowercase().starts_with("x-foo"))
     );
 }
+
+/// T45.24: `obs-fold` 継続行 (空継続行や複数行連続を含む) の畳み込みが `sanitize_response_head` と一致する。
+#[test]
+fn write_response_head_unfolds_multiline_without_reallocating() {
+    let head = b"HTTP/1.1 200 OK\r\nX-A: first\r\n   \r\n second\r\n\tthird\r\nX-B: tail\r\n\r\n";
+    let mut out = Vec::with_capacity(256);
+    let ptr = out.as_ptr();
+    write_response_head::<&str>(&mut out, head, None, &[], &[]);
+    assert_eq!(out.as_ptr(), ptr, "十分な容量の out を再確保しない");
+    let expected = sanitize_response_head(head).assemble(&[] as &[&str]);
+    assert_eq!(out, expected);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "HTTP/1.1 200 OK\r\nX-A: first second third\r\nX-B: tail\r\n\r\n"
+    );
+}

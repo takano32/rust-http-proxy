@@ -43,7 +43,7 @@
 //! **捨てても正しさは崩れない** (その項目は次の要求で普通のミスとして取り直されるだけ)。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 use crate::sync::LockExt;
 use crate::{log_debug, log_error, log_info};
 
-type Job = Box<dyn FnOnce() + Send + 'static>;
+pub type Job = Box<dyn FnOnce() + Send + 'static>;
 
 /// 空きスレッドを積んでおく上限 (これを超えたぶんは仕事が終わり次第終了する)。
 const MAX_IDLE: usize = 64;
@@ -63,8 +63,8 @@ const STACK_SIZE: usize = 256 * 1024;
 
 #[derive(Default)]
 struct Inner {
-    /// 空いているスレッドへの送り口 (後入れ先出し)
-    idle: Vec<Sender<Job>>,
+    /// 空いているスレッドへの送り口 (後入れ先出し。先頭の u64 はワーカー識別子。T45.30)
+    idle: Vec<(u64, Sender<Job>)>,
     /// 上限に達したので待たせている仕事 (先入れ先出し)。**捨てない**。
     /// 積んだ時刻も一緒に持ち、取り出すときに待った時間を数える (T14.3)
     queue: VecDeque<(Instant, Job)>,
@@ -81,6 +81,8 @@ pub struct Workers {
     /// 読むのは `Inner` の鍵を持っているあいだ (数と突き合わせるため) と、
     /// 接続ごとの比較 ([`Workers::max_threads`]) の 2 か所だけ
     max_live: AtomicUsize,
+    /// 各ワーカーへ割り振る通し番号 (タイムアウト終了時の `idle` 掃除に使う。T45.30)
+    next_id: AtomicU64,
 }
 
 impl Workers {
@@ -89,6 +91,7 @@ impl Workers {
         Workers {
             inner: Mutex::new(Inner::default()),
             max_live: AtomicUsize::new(max_live),
+            next_id: AtomicU64::new(1),
         }
     }
 
@@ -100,6 +103,58 @@ impl Workers {
     /// 仕事の中に入れ、落ちたら同時接続数の持ち分が戻るようにしてある)。
     pub fn run(self: &Arc<Self>, job: Job) -> Result<(), Job> {
         self.submit(job, true)
+    }
+
+    /// 複数の仕事を 1 回のロック取得でまとめて空きワーカーへ振り分ける (T45.6)。
+    ///
+    /// `idle-watch` が 1 回の `epoll_wait` で複数本の接続を起こしたとき、`LOCK_WORKERS` の
+    /// 取得回数を本数分から 1 回へ減らす。スレッドを起動できなかった仕事だけを返す。
+    pub fn run_batch(self: &Arc<Self>, jobs: &mut Vec<Job>) -> Vec<Job> {
+        let mut failed = Vec::new();
+        if jobs.is_empty() {
+            return failed;
+        }
+        if jobs.len() == 1 {
+            if let Some(job) = jobs.pop()
+                && let Err(j) = self.submit(job, true)
+            {
+                failed.push(j);
+            }
+            return failed;
+        }
+        let mut ready: Vec<(Sender<Job>, Job)> = Vec::new();
+        let mut to_spawn: Vec<Job> = Vec::new();
+        {
+            let mut inner = self
+                .inner
+                .locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_WORKERS]);
+            let cap = self.max_threads();
+            let mut queued_at: Option<Instant> = None;
+            for job in jobs.drain(..) {
+                if let Some((_, tx)) = inner.idle.pop() {
+                    ready.push((tx, job));
+                } else if cap == 0 || inner.live < cap {
+                    inner.live += 1;
+                    to_spawn.push(job);
+                } else {
+                    let now = *queued_at.get_or_insert_with(Instant::now);
+                    inner.queue.push_back((now, job));
+                }
+            }
+        }
+        for (tx, job) in ready {
+            if let Err(returned) = tx.send(job)
+                && let Err(j) = self.submit(returned.0, true)
+            {
+                failed.push(j);
+            }
+        }
+        for job in to_spawn {
+            if let Err(j) = self.start(job) {
+                failed.push(j);
+            }
+        }
+        failed
     }
 
     /// [`Workers::run`] と同じだが、**上限に達しているときは待ち行列に積まず `Err(job)` を返す**。
@@ -141,7 +196,7 @@ impl Workers {
             let mut inner = self
                 .inner
                 .locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_WORKERS]);
-            let Some(tx) = inner.idle.pop() else {
+            let Some((_, tx)) = inner.idle.pop() else {
                 let cap = self.max_threads();
                 if cap == 0 || inner.live < cap {
                     // これから起こす 1 本ぶんの席を先に取る (取ってから鍵を放す)
@@ -347,6 +402,7 @@ fn worker_loop_with(
     rx: Receiver<Job>,
     idle_timeout: Duration,
 ) {
+    let my_id = workers.next_id.fetch_add(1, Ordering::Relaxed);
     let mut job = match rx.recv() {
         Ok(j) => j,
         Err(_) => return,
@@ -383,13 +439,31 @@ fn worker_loop_with(
                 );
                 return;
             }
-            inner.idle.push(tx.clone());
+            inner.idle.push((my_id, tx.clone()));
         }
         match rx.recv_timeout(idle_timeout) {
             Ok(j) => job = j,
-            // 時間切れ・送り口が全部落ちた: 自分の送り口は置き場に残るが、
-            // 次に取り出した側の send が失敗して捨てられる (遅延回収)
-            Err(_) => return,
+            Err(_) => {
+                // T45.30: 時間切れ・チャネル断で抜ける前に自 tx を `inner.idle` から外し、
+                // 死んだ Sender が滞留するのを防ぐ。既に submit が自 tx を pop 済みだった
+                // 場合は、直後に届く仕事を取りこぼさずに受け取って続行する。
+                let removed = {
+                    let mut inner = workers
+                        .inner
+                        .locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_WORKERS]);
+                    if let Some(pos) = inner.idle.iter().rposition(|(id, _)| *id == my_id) {
+                        inner.idle.remove(pos);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !removed && let Ok(j) = rx.recv_timeout(Duration::from_secs(1)) {
+                    job = j;
+                    continue;
+                }
+                return;
+            }
         }
     }
 }

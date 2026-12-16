@@ -127,3 +127,149 @@ fn the_baseline_is_written_once_and_taken_again_after_a_restart() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(crate::persist_recent::path_next_to(&path));
 }
+
+/// 版 3 の `.rrd` ファイルを `Store::open` で開くと自動で版 4 へ変換され、
+/// 履歴標本とホスト統計が欠損なく引き継がれること (T45.72)。
+#[test]
+fn store_open_converts_version_three_rrd_to_version_four_with_history_and_hosts() {
+    let path = tmp("v3-to-v4-store");
+    // 版 3 の割り付けで履歴 2 標本 + ホスト 1 件を直接書き込む
+    const V3_FILE_SIZE: u64 = 8 * 1024 * 1024;
+    const V3_SAMPLE_REC: usize = crate::rrd::V3_SAMPLE_RECORD;
+    let fine_v3 = Region {
+        offset: 4096,
+        record_size: V3_SAMPLE_REC,
+        count: 720,
+    };
+    let minute_v3 = Region {
+        offset: fine_v3.offset + fine_v3.bytes(),
+        record_size: V3_SAMPLE_REC,
+        count: 1440,
+    };
+    let hour_v3 = Region {
+        offset: minute_v3.offset + minute_v3.bytes(),
+        record_size: V3_SAMPLE_REC,
+        count: 720,
+    };
+    let hosts_v3 = Region {
+        offset: hour_v3.offset + hour_v3.bytes(),
+        record_size: crate::rrd::STATS_RECORD,
+        count: crate::rrd::STATS_SLOTS,
+    };
+    {
+        let (f, created) = crate::rrd::Fixed::open(&path, b"SHPRRD03", V3_FILE_SIZE).unwrap();
+        assert!(created);
+        let s1 = Sample {
+            t: 1_700_000_005,
+            requests: 123,
+            bytes: 45_678,
+            web_dns_slow_misses: 4,
+            gauge_n: 1,
+            ..Sample::default()
+        };
+        let s2 = Sample {
+            t: 1_700_000_010,
+            requests: 200,
+            bytes: 90_000,
+            known_peer_web_errors: 2,
+            gauge_n: 1,
+            ..Sample::default()
+        };
+        f.write(fine_v3, 0, &s1.encode()).unwrap();
+        f.write(fine_v3, 1, &s2.encode()).unwrap();
+        let h = HostStats {
+            requests: 77,
+            last_seen: 1_700_000_010,
+            ..HostStats::default()
+        };
+        f.write(hosts_v3, 0, &h.encode("v3-host.example")).unwrap();
+    }
+
+    let (store, loaded) = Store::open(path.clone()).unwrap();
+    assert_eq!(loaded.opened.converted_from, Some(3));
+    assert!(!loaded.opened.created);
+    assert_eq!(loaded.history[0].len(), 2);
+    assert_eq!(loaded.history[0][0].requests, 123);
+    assert_eq!(loaded.history[0][0].web_dns_slow_misses, 4);
+    assert_eq!(loaded.history[0][1].known_peer_web_errors, 2);
+    assert_eq!(loaded.hosts.len(), 1);
+    assert_eq!(loaded.hosts[0].0, "v3-host.example");
+    assert_eq!(loaded.hosts[0].1.requests, 77);
+    assert!(
+        store
+            .status_json()
+            .contains("\"version\":4,\"converted_from\":3")
+    );
+    drop(store);
+
+    // 再オープン時は版 4 のまま変換なし
+    let (_, loaded2) = Store::open(path.clone()).unwrap();
+    assert_eq!(loaded2.opened.converted_from, None);
+    assert!(!loaded2.opened.created);
+    assert_eq!(loaded2.history[0].len(), 2);
+    assert_eq!(loaded2.hosts.len(), 1);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(crate::persist_recent::path_next_to(&path));
+}
+
+/// OOM 直前・異常終了模擬: `memory_danger_from` 判定と `emergency_flush` で
+/// ログ末尾・メモリ内訳が `.recent` へ退避され、再起動 (再オープン) 後に読み戻せること (T45.73)。
+#[test]
+fn emergency_flush_persists_memory_breakdown_and_log_tail_across_abrupt_restart() {
+    // 閾値判定
+    assert_eq!(
+        memory_danger_from(Some(100 << 20), Some(256 << 20), 0.0, 0.0),
+        None,
+        "平常時は発火しない"
+    );
+    assert!(
+        memory_danger_from(Some(220 << 20), Some(256 << 20), 0.0, 0.0)
+            .is_some_and(|r| r.contains("cgroup")),
+        "85% 以上で発火"
+    );
+    assert!(
+        memory_danger_from(None, None, 12.5, 0.0).is_some_and(|r| r.contains("psi some")),
+        "PSI some >= 10% で発火"
+    );
+    assert!(
+        memory_danger_from(None, None, 0.0, 3.0).is_some_and(|r| r.contains("psi full")),
+        "PSI full >= 2% で発火"
+    );
+
+    // 緊急退避 → 即時 drop (異常終了模擬) → 再オープンでログ末尾とメモリ内訳が読み戻せる
+    let path = tmp("emergency-flush");
+    let cache = cache();
+    let metrics = Metrics::new();
+    let (store, _) = Store::open(path.clone()).unwrap();
+    crate::log_warn!(None, "pre-crash sentinel log line T4573");
+    let written = store.emergency_flush(&metrics, &cache, "cgroup 92%");
+    assert!(written > 0, "ログと出来事が退避される");
+    // 正常終了の flush を通さずにそのまま drop (SIGKILL / OOM kill 模擬)
+    drop(store);
+
+    let (_, loaded) = Store::open(path.clone()).unwrap();
+    let recent = loaded.recent.expect(".recent が読み戻せる");
+    assert!(
+        recent
+            .log
+            .iter()
+            .any(|l| l.msg.contains("pre-crash sentinel log line T4573")),
+        "直前のログ末尾が読み戻せる"
+    );
+    assert!(
+        recent
+            .log
+            .iter()
+            .any(|l| l.msg.contains("emergency flush (cgroup 92%)") && l.msg.contains("rss=")),
+        "詳細メモリ内訳がログに読み戻せる"
+    );
+    assert!(
+        recent
+            .events
+            .iter()
+            .any(|e| e.text.contains("emergency flush (cgroup 92%)")),
+        "出来事リングにも残る"
+    );
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(crate::persist_recent::path_next_to(&path));
+}

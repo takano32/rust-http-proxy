@@ -30,8 +30,8 @@ pub use fs::{
     preallocate,
 };
 pub use malloc::{
-    MallocInfo, TrimStats, arena_max, malloc_info, set_arena_max, set_trim_every_secs, trim_if_due,
-    trim_stats,
+    MallocInfo, TrimStats, arena_max, malloc_info, set_arena_max, set_trim_every_secs,
+    trim_adaptive_if_due, trim_if_due, trim_stats,
 };
 pub use mem::{
     CgroupMem, MemInfo, MemPressure, ProcessRss, cgroup_mem_limits, mem_info, mem_pressure,

@@ -64,13 +64,13 @@ pub use cost::{
 use entry::effective_negative_ttl;
 use entry::{
     Entry, OVERLAP_BACKOFF_CAP, addrs_changed, addrs_overlap, effective_ttl, evict_oldest,
-    sweep_expired_negatives_in,
+    sweep_expired_negatives_in, sweep_idle_entries_in,
 };
 pub use lookup::{relookup_after_stale, resolve_host_marked};
 pub use pool::{
-    TIMEOUT_DEFAULT, counters as resolver_counters, is_timeout, limit as resolver_limit,
-    limit_for_threads as resolver_limit_for_threads, set_limit as set_resolver_limit, set_timeout,
-    timeout,
+    REFRESH_TIMEOUT_DEFAULT, TIMEOUT_DEFAULT, counters as resolver_counters, is_timeout,
+    limit as resolver_limit, limit_for_threads as resolver_limit_for_threads, refresh_timeout,
+    set_limit as set_resolver_limit, set_refresh_timeout, set_timeout, timeout,
 };
 #[cfg(test)]
 use resolved::resolve_with_pref;
@@ -117,6 +117,11 @@ pub const WARM_DEFAULT: Duration = Duration::ZERO;
 /// **21,600 秒が 3 枚とも「`expired` が半分以下・引き直し +10% 以内」を満たすいちばん短い窓**だった
 /// (長いほど古い番地に繋ぎに行く見込みが増えるので、満たす中で短い方を採る)。
 pub const SERVE_STALE: Duration = Duration::from_secs(21_600);
+/// `serve_stale` 窓を超えた通常エントリを掃除する前の猶予 (2 時間。T45.11)。
+/// 既定 (`serve_stale = 6 時間`) では未使用 8 時間で掃除し、`serve_stale` ヒットを損なわない。
+pub(crate) const IDLE_GRACE: Duration = Duration::from_secs(2 * 3600);
+/// `last_win_v6` 記憶を持つエントリや族の記憶のみの行を保持する未使用上限 (24 時間。T45.11)。
+pub const IDLE_MAX: Duration = Duration::from_secs(24 * 3600);
 /// 保持するホスト数の上限 (超えたら最も古いものを捨てる)。
 const MAX_ENTRIES: usize = 4096;
 /// 同時に warm でいられる名前の上限 (超えたら最後の使用が最も古いものを外す)。
@@ -357,6 +362,12 @@ pub fn remember_family(host: &str, v6: bool) {
     table.insert(key.into_owned(), Entry::empty(Instant::now(), Some(v6)));
 }
 
+/// `serve_stale` 窓 + 猶予 (族の記憶を持つ行は [`IDLE_MAX`] = 24 時間) を過ぎた
+/// 長期未使用エントリを表から掃除する (T45.11)。掃除した行数を返す。
+pub fn sweep_idle() -> usize {
+    warm::sweep_idle_entries(Instant::now())
+}
+
 /// 覚えている結果を全部捨てる (`.env` の TTL 変更やテスト用)。warm の待ち行列も空にする。
 pub fn clear() {
     let mut guard = TABLE.locked();
@@ -378,3 +389,7 @@ mod tests;
 /// keep-warm と裏の引き直しの単体テスト (T34.62 で `tests` から分けた)。
 #[cfg(test)]
 mod warm_tests;
+
+/// 表上限・掃除・single-flight・解決プールの単体テスト (T45.75 で `tests` から分けた)。
+#[cfg(test)]
+mod flight_tests;

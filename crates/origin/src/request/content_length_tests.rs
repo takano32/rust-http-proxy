@@ -185,3 +185,17 @@ fn every_used_field_is_picked_up() {
     assert!(h.dup_host && h.obs_fold);
     assert_eq!(h.host.as_deref(), Some("a"));
 }
+
+/// T45.38: `Cache-Control` / `Pragma` の小文字・大文字混在・複数行が正しく小文字結合される。
+#[test]
+fn cache_control_and_pragma_lowercase_without_temp_string() {
+    let h = parse(&["Cache-Control: max-age=60, must-revalidate"]);
+    assert_eq!(h.cache_control, "max-age=60, must-revalidate");
+
+    let h = parse(&[
+        "Cache-Control: NO-STORE, Max-Age=0",
+        "Pragma: No-Cache",
+        "Cache-Control: public",
+    ]);
+    assert_eq!(h.cache_control, "no-store, max-age=0,no-cache,public");
+}

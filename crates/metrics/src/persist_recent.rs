@@ -80,14 +80,14 @@ pub const BURST_SLOTS: usize = 128;
 pub const EVENT_SLOTS: usize = 512;
 pub const LOG_SLOTS: usize = 3568;
 
-/// 1 周期 (5 秒) に書くレコードの上限。**合計ちょうど 64 KiB** で、越えた分は
-/// 古い方から落とす (メモリのリングには残っている。落とした数は `/status` の `dropped`)。
-/// 閉じた接続の 80 件/5 秒 = 16 本/秒 は、デプロイ先の実測 (43 本/時) の 1,300 倍。
-const TICK_CLOSED: usize = 80;
-const TICK_ERRORS: usize = 32;
-const TICK_BURSTS: usize = 2;
-const TICK_EVENTS: usize = 8;
-const TICK_LOG: usize = 24;
+/// 1 周期 (5 秒) に書くレコードの上限。**合計ちょうど 1 MiB** (T45.10)。
+/// 従来の 64 KiB (閉じた接続 80 / エラー 32 / ログ 24) ではバースト時にドロップが発生していたため、
+/// 連続バッチ書込 (`Ring::push_batch`) と合わせて上限を 16 倍へ引き上げ、バースト時の欠落を防ぐ。
+const TICK_CLOSED: usize = 1280;
+const TICK_ERRORS: usize = 512;
+const TICK_BURSTS: usize = 16;
+const TICK_EVENTS: usize = 256;
+const TICK_LOG: usize = 512;
 
 /// 4 本の領域の割り付け。
 #[derive(Debug, Clone, Copy)]
@@ -226,6 +226,8 @@ struct Rings {
     log: Ring,
     /// 閉じた接続 / エラー / 写真 / 出来事 / ログ の次の通し番号 (1 始まり)
     seq: [u64; 5],
+    /// 連続バッチ書込で使い回す一時バッファ (T45.10)
+    scratch: Vec<u8>,
 }
 
 /// 開いた個票のファイル。
@@ -280,6 +282,7 @@ impl RecentFile {
                 events,
                 log,
                 seq,
+                scratch: Vec::new(),
             }),
             writes: AtomicU64::new(0),
             records: AtomicU64::new(0),
@@ -319,25 +322,55 @@ impl RecentFile {
         {
             let mut r = self.rings.locked();
             let g = &mut *r;
-            for e in &closed {
-                let p = encode_closed(bump(&mut g.seq[0]), e);
-                self.note("closed", g.closed.push(&self.file, &p));
+            if !closed.is_empty() {
+                let payloads: Vec<Vec<u8>> = closed
+                    .iter()
+                    .map(|e| encode_closed(bump(&mut g.seq[0]), e))
+                    .collect();
+                self.note(
+                    "closed",
+                    g.closed.push_batch(&self.file, &payloads, &mut g.scratch),
+                );
             }
-            for e in &errors {
-                let p = encode_error(bump(&mut g.seq[1]), e);
-                self.note("errors", g.errors.push(&self.file, &p));
+            if !errors.is_empty() {
+                let payloads: Vec<Vec<u8>> = errors
+                    .iter()
+                    .map(|e| encode_error(bump(&mut g.seq[1]), e))
+                    .collect();
+                self.note(
+                    "errors",
+                    g.errors.push_batch(&self.file, &payloads, &mut g.scratch),
+                );
             }
-            for s in &bursts {
-                let p = encode_shot(bump(&mut g.seq[2]), s);
-                self.note("bursts", g.bursts.push(&self.file, &p));
+            if !bursts.is_empty() {
+                let payloads: Vec<Vec<u8>> = bursts
+                    .iter()
+                    .map(|s| encode_shot(bump(&mut g.seq[2]), s))
+                    .collect();
+                self.note(
+                    "bursts",
+                    g.bursts.push_batch(&self.file, &payloads, &mut g.scratch),
+                );
             }
-            for e in &events {
-                let p = encode_event(bump(&mut g.seq[3]), e);
-                self.note("events", g.events.push(&self.file, &p));
+            if !events.is_empty() {
+                let payloads: Vec<Vec<u8>> = events
+                    .iter()
+                    .map(|e| encode_event(bump(&mut g.seq[3]), e))
+                    .collect();
+                self.note(
+                    "events",
+                    g.events.push_batch(&self.file, &payloads, &mut g.scratch),
+                );
             }
-            for line in &lines {
-                let p = encode_log(bump(&mut g.seq[4]), line);
-                self.note("log", g.log.push(&self.file, &p));
+            if !lines.is_empty() {
+                let payloads: Vec<Vec<u8>> = lines
+                    .iter()
+                    .map(|line| encode_log(bump(&mut g.seq[4]), line))
+                    .collect();
+                self.note(
+                    "log",
+                    g.log.push_batch(&self.file, &payloads, &mut g.scratch),
+                );
             }
         }
         let us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
@@ -366,6 +399,15 @@ impl RecentFile {
 
     pub fn write_errors(&self) -> u64 {
         self.write_errors.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// 緊急退避時に `.recent` のデータをディスクへ同期する (T45.73)。
+    pub fn sync_data(&self) -> io::Result<()> {
+        self.file.sync_data()
     }
 
     /// `/status` の `state_file.recent` 要素。

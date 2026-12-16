@@ -105,7 +105,12 @@ impl RingBytes {
         let bursts = (MAX_BURSTS * p.burst) as u64;
         let log = (MAX_LOG_LINES * p.log) as u64;
         let events = (MAX_EVENTS * p.event) as u64;
-        let trace = (crate::trace::MAX_TRACE * p.trace) as u64;
+        // `PROXY_TRACE_CLIENT` が無効かつ記録 0 件なら 1 バイトも確保していないので 0 とする (T45.8)。
+        let trace = if crate::trace::active() {
+            (crate::trace::MAX_TRACE * p.trace) as u64
+        } else {
+            0
+        };
         let hostseries = (crate::hostseries::SLOTS * p.host_slot) as u64;
         let readers = (MAX_READERS * p.reader) as u64;
         let quantiles = crate::quantiles::BYTES as u64;
@@ -312,7 +317,11 @@ mod tests {
                 used.0[i],
                 full.0[i]
             );
-            assert!(full.0[i] > 0, "{}", name);
+            if *name == "trace" && !crate::trace::active() {
+                assert_eq!(full.0[i], 0, "未使用の trace は見積もり 0 (T45.8)");
+            } else {
+                assert!(full.0[i] > 0, "{}", name);
+            }
         }
         assert!(
             used.0[1] > 0 && used.0[9] > 0,
@@ -338,5 +347,27 @@ mod tests {
                 "\"total\":66}"
             )
         );
+    }
+
+    /// **T45.8**: `trace` 未使用時は `rings.trace == 0`、有効化時は満杯見積もりに切り替わり `used <= full` を保つ。
+    #[test]
+    fn trace_ring_estimate_is_zero_when_inactive_and_full_when_enabled() {
+        let m = Metrics::new();
+        crate::trace::set_enabled(false);
+        crate::trace::clear();
+        let off = RingBytes::full();
+        assert_eq!(off.0[5], 0, "未使用時は trace 見積もり 0");
+        assert_eq!(RingBytes::used(&m).0[5], 0);
+
+        crate::trace::set_enabled(true);
+        let on = RingBytes::full();
+        assert_eq!(
+            on.0[5],
+            (crate::trace::MAX_TRACE * crate::trace::MAX_LINE_ESTIMATE) as u64
+        );
+        assert!(on.total() - off.total() >= 500_000, "533 KB 削減");
+        assert!(RingBytes::used(&m).0[5] <= on.0[5]);
+        crate::trace::set_enabled(false);
+        crate::trace::clear();
     }
 }

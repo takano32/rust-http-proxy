@@ -285,16 +285,16 @@ fn a_closed_record_reads_back_field_by_field() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// 1 周期に書くのは 64 KiB まで (越えた分は古い方から落ち、メモリには残る)。
+/// 1 周期に書くのは 1 MiB まで (T45.10。越えた分は古い方から落ち、メモリには残る)。
 #[test]
-fn one_tick_writes_at_most_sixty_four_kib() {
+fn one_tick_writes_at_most_one_mib() {
     assert_eq!(
         TICK_CLOSED * CLOSED_RECORD
             + TICK_ERRORS * SMALL_RECORD
             + TICK_BURSTS * SHOT_RECORD
             + TICK_EVENTS * SMALL_RECORD
             + TICK_LOG * SMALL_RECORD,
-        64 * 1024
+        1024 * 1024
     );
     let path = tmp("tick");
     let metrics = Metrics::new();
@@ -349,5 +349,40 @@ fn restored_records_are_not_written_again() {
     drop(file);
     let (_, restored) = RecentFile::open(path.clone()).unwrap();
     assert_eq!(restored.closed.len(), 4);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// バースト時 (1,000 件の閉じた接続 + 500 件のエラー) でも 1 周期でドロップ 0 で永続化できる (T45.10)。
+#[test]
+fn burst_of_closed_and_errors_drops_zero_records() {
+    let path = tmp("burst-zero-drop");
+    let metrics = Metrics::new();
+    let (file, _) = RecentFile::open(path.clone()).unwrap();
+    for id in 0..1_000u64 {
+        metrics.closed.push(closed_entry(id));
+    }
+    for i in 0..500u64 {
+        metrics.errors.push(ErrorEntry::new(
+            EntryKind::Connect,
+            &format!("burst-{i}.invalid:443"),
+            "198.51.100.9",
+            502,
+            EntryCause::Blocked(BlockCause::Blocklist),
+            10,
+            20,
+        ));
+    }
+    let w = file.write_new(&metrics);
+    assert_eq!(w.closed, 1_000);
+    assert_eq!(w.errors, 500);
+    assert_eq!(file.dropped(), 0, "バーストでもドロップ 0");
+    assert_eq!(file.write_errors(), 0);
+    drop(file);
+
+    let (_, restored) = RecentFile::open(path.clone()).unwrap();
+    assert_eq!(restored.closed.len(), 1_000);
+    assert_eq!(restored.errors.len(), 500);
+    assert_eq!(restored.closed.first().unwrap().id, 0);
+    assert_eq!(restored.closed.last().unwrap().id, 999);
     let _ = std::fs::remove_file(&path);
 }

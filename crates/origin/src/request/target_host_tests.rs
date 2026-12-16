@@ -195,3 +195,44 @@ fn the_scheme_is_case_insensitive() {
     // 多バイト文字の途中で切っても落ちない
     assert_eq!(strip_scheme("日本語://h"), None);
 }
+
+/// T45.37: 不正な IPv6 リテラルとポート 0 は速い道・遅い道ともに `InvalidInput` で拒否し、
+/// 正当な IPv6 リテラルとポート 1..=65535 は通す。
+#[test]
+fn strict_ipv6_and_zero_port_rejection() {
+    for bad in [
+        "[:::1]",
+        "[::1::2]",
+        "[::1::2]:443",
+        ":::1",
+        "::1::2",
+        "[2001:db8::1]:0",
+        "example.com:0",
+        "example.com:000",
+        "127.0.0.1:0",
+    ] {
+        let err = check_authority(bad).expect_err(bad);
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{:?}", bad);
+        let err_slow = check_authority_slow(bad).expect_err(bad);
+        assert_eq!(
+            err_slow.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "slow {:?}",
+            bad
+        );
+    }
+    assert_eq!(
+        check_authority("example.com:0").unwrap_err().to_string(),
+        "invalid port in request target"
+    );
+    for good in [
+        "[::1]:443",
+        "[2001:db8::1]",
+        "[::ffff:192.0.2.1]:80",
+        "2001:db8::1",
+        "example.com:80",
+    ] {
+        assert_eq!(check_authority(good).unwrap(), good, "{:?}", good);
+        assert_eq!(check_authority_slow(good).unwrap(), good, "slow {:?}", good);
+    }
+}

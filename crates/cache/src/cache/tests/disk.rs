@@ -559,3 +559,33 @@ fn concurrent_disk_writes_do_not_overcommit_in_flight_past_entry_capacity() {
     assert_eq!(winners, 1);
     assert_eq!(cache.disk.in_flight_bytes(), 0);
 }
+
+/// `Cache::peek` はペイロード長不一致の破損ファイルに対して `None` を返し、
+/// 正常ファイルでは正確な応答長を返す (T45.58)。
+#[test]
+fn peek_returns_none_for_truncated_disk_file_and_exact_size_for_valid_file() {
+    let cache = fresh("shp-test-peek-truncated", 0, 4 * MIB);
+    let url = "http://example.com/peek-trunc";
+    let key = cache_key("GET", url);
+    let payload = wire(b"0123456789abcdef");
+    cache.put(key, url, payload.clone(), Duration::from_secs(60), 1);
+
+    // 正常ファイルでは応答長が返る
+    let info = cache.peek(key).expect("valid disk entry");
+    assert!(!info.memory);
+    assert!(info.disk);
+    assert_eq!(info.size, payload.len() as u64);
+
+    // ディスク上のファイルを途中で切り詰めて破損させる
+    let path = cache.disk_path(key).expect("disk path");
+    let len = fs::metadata(&path).unwrap().len();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(len - 3)
+        .unwrap();
+
+    // 破損ファイルに対して peek はキャッシュありと誤報告せず None を返す
+    assert!(cache.peek(key).is_none());
+}

@@ -292,3 +292,108 @@ fn arrays_stop_at_the_budget_and_names_are_clipped() {
     assert_eq!(clip("short"), "short");
     assert_eq!(clip(&"a".repeat(200)).len(), 80);
 }
+
+/// T45.61: `ClientFacts::gather` は `Metrics::client_stats` で該当 IP のみ取得し、
+/// `HostFacts::gather` は `Metrics::hosts_matching` で該当ホストのみ要求数降順で集計する。
+#[test]
+fn gather_uses_targeted_metrics_lookups_for_client_and_host() {
+    use crate::cache::{Cache, CacheConfig};
+    use crate::metrics::{Concurrency, Detail, HostOutcome, Metrics};
+    use std::time::Duration;
+
+    let m = Metrics::new();
+    m.record_client(
+        "10.0.0.1",
+        HostOutcome::Bypass,
+        100,
+        (40, 60),
+        None,
+        Some("a.test:443"),
+    );
+    m.record_client(
+        "10.0.0.1",
+        HostOutcome::Bypass,
+        200,
+        (80, 120),
+        None,
+        Some("b.test:443"),
+    );
+    m.record_client(
+        "10.0.0.2",
+        HostOutcome::Bypass,
+        300,
+        (100, 200),
+        None,
+        Some("c.test:443"),
+    );
+
+    for _ in 0..3 {
+        m.record_host_detail(
+            "connect://target.test:443",
+            HostOutcome::Bypass,
+            100,
+            Some(Duration::from_millis(10)),
+            Detail::default(),
+        );
+    }
+    m.record_host_detail(
+        "http://target.test:80",
+        HostOutcome::Miss,
+        50,
+        Some(Duration::from_millis(5)),
+        Detail::default(),
+    );
+    m.record_host_detail(
+        "connect://other.test:443",
+        HostOutcome::Bypass,
+        999,
+        Some(Duration::from_millis(20)),
+        Detail::default(),
+    );
+
+    let cache = Cache::new(CacheConfig::disabled());
+    let concurrency = || Concurrency::default();
+    let ep = Endpoint {
+        metrics: &m,
+        cache: &cache,
+        conn_id: 0,
+        port: 8080,
+        host: None,
+        client: None,
+        pac_direct: &[],
+        lite: false,
+        readonly: false,
+        version: "test",
+        build: "test",
+        concurrency: &concurrency,
+    };
+
+    let cf = ClientFacts::gather(&ep, "10.0.0.1");
+    let (ip, cstats) = cf.row.as_ref().expect("10.0.0.1 が見つかる");
+    assert_eq!(ip, "10.0.0.1");
+    assert_eq!(cstats.stats().requests, 2);
+    assert!(ClientFacts::gather(&ep, "10.0.0.99").row.is_none());
+
+    let hf = HostFacts::gather(&ep, "target.test");
+    assert_eq!(hf.stats.requests, 4);
+    assert_eq!(hf.connects, 3);
+    assert_eq!(hf.forwards, 1);
+    assert_eq!(
+        hf.keys,
+        vec![
+            ("connect://target.test:443".to_string(), 3),
+            ("http://target.test:80".to_string(), 1),
+        ]
+    );
+    assert_eq!(hf.keys_total, 2);
+
+    // ポート指定は一致するポートのみ
+    let hf_port = HostFacts::gather(&ep, "target.test:80");
+    assert_eq!(hf_port.stats.requests, 1);
+    assert_eq!(hf_port.connects, 0);
+    assert_eq!(hf_port.forwards, 1);
+
+    // IP リテラル宛ては DNS 表を引かずに None
+    let hf_ip = HostFacts::gather(&ep, "203.0.113.10:443");
+    assert!(hf_ip.dns_row.is_none());
+}

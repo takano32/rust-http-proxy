@@ -90,6 +90,8 @@ pub struct Store {
     tables: Mutex<[Slots; 2]>,
     /// 表のレコードを書いた・消した回数 (試験と `/status` の説明用。T32.22)
     table_writes: AtomicU64,
+    /// 直近の緊急退避時刻 (epoch 秒。連打防止用。T45.73)
+    last_emergency_at: AtomicU64,
 }
 
 impl Store {
@@ -171,6 +173,7 @@ impl Store {
             baseline: Mutex::new(None),
             tables: Mutex::new(tables),
             table_writes: AtomicU64::new(0),
+            last_emergency_at: AtomicU64::new(0),
         });
         Ok((store, loaded))
     }
@@ -212,12 +215,9 @@ impl Store {
         self.write_table(l.hosts, hosts, |f| {
             metrics.visit_top_hosts(l.hosts.count, f)
         });
-        // 接続元別は記録の形から直す必要があるので、今までどおり並べた写しから
-        let rows = metrics.clients_sorted();
+        // 接続元別も統計の鍵の内側で写さず上位だけ見る (T45.60)
         self.write_table(l.clients, clients, |f| {
-            for (name, s) in rows.iter().take(l.clients.count) {
-                f(name, s);
-            }
+            metrics.visit_top_clients(l.clients.count, f)
         });
         drop(tables);
         self.flushes.fetch_add(1, Ordering::Relaxed);
@@ -322,6 +322,39 @@ impl Store {
         self.rrd
             .read_all(self.rrd.layout.overrides)
             .unwrap_or_default()
+    }
+
+    /// メモリ圧迫・OOM 危険域を検知したとき、直近ログ末尾と詳細メモリ内訳を `.recent` へ即時退避する (T45.73)。
+    ///
+    /// 平常時は `cache.snapshot()` の既存参照だけで戻るため追加の `/proc` I/O・ディスク I/O は発生しない。
+    pub fn emergency_flush_if_critical(
+        &self,
+        metrics: &Metrics,
+        cache: &Cache,
+        now_secs: u64,
+    ) -> Option<usize> {
+        let reason = memory_danger_reason(cache)?;
+        let last = self.last_emergency_at.load(Ordering::Relaxed);
+        if now_secs.saturating_sub(last) < EMERGENCY_COOLDOWN_SECS {
+            return None;
+        }
+        self.last_emergency_at.store(now_secs, Ordering::Relaxed);
+        Some(self.emergency_flush(metrics, cache, &reason))
+    }
+
+    /// 異常終了・パニック・OOM 直前に詳細メモリ内訳と直近ログ末尾を `.recent` へ即時フラッシュして同期する (T45.73)。
+    pub fn emergency_flush(&self, metrics: &Metrics, cache: &Cache, reason: &str) -> usize {
+        let breakdown = format_memory_breakdown(cache, metrics);
+        log_warn!(None, "emergency flush ({}): {}", reason, breakdown);
+        crate::events::push(
+            crate::events::EventKind::Pressure,
+            &format!("emergency flush ({}): {}", reason, breakdown),
+        );
+        let written = self.write_recent(metrics);
+        if let Some(r) = self.recent.as_ref() {
+            let _ = r.sync_data();
+        }
+        written
     }
 
     /// `/status` の `"state_file"` 要素。`"version"` は保存形式の版、
@@ -456,13 +489,102 @@ pub fn start(path: PathBuf, metrics: &Arc<Metrics>) -> Option<(Arc<Store>, JoinH
     let handle = thread::Builder::new()
         .name("persist".into())
         .spawn(move || {
+            let mut last_flushed: Option<(u64, u64)> = None;
             loop {
                 thread::sleep(FLUSH_INTERVAL);
+                // 要求数・転送量ともに変化がないアイドル周期は統計表の走査・書込を省く (T45.5)
+                let cur = (
+                    m.total_requests.load(Ordering::Relaxed),
+                    m.bytes_forwarded.load(Ordering::Relaxed),
+                );
+                if last_flushed == Some(cur) {
+                    continue;
+                }
                 st.flush_stats(&m);
+                last_flushed = Some(cur);
             }
         })
         .ok()?;
     Some((store, handle))
+}
+
+/// OOM 直前退避を発火する cgroup メモリ使用率閾値 (%) (T45.73)。
+pub const EMERGENCY_MEM_PCT: u64 = 85;
+/// OOM 直前退避を発火する PSI memory some avg10 閾値 (%) (T45.73)。
+pub const EMERGENCY_PSI_SOME: f64 = 10.0;
+/// OOM 直前退避を発火する PSI memory full avg10 閾値 (%) (T45.73)。
+pub const EMERGENCY_PSI_FULL: f64 = 2.0;
+/// 緊急退避の連打を抑えるクールダウン間隔 (秒。T45.73)。
+pub const EMERGENCY_COOLDOWN_SECS: u64 = 30;
+
+/// cgroup メモリ使用率または PSI 圧力が危険域に達していれば理由文字列を返す (T45.73)。
+pub fn memory_danger_reason(cache: &Cache) -> Option<String> {
+    let snap = cache.snapshot();
+    let mem = snap.mem.as_ref()?;
+    let psi = mem.max_pressure();
+    memory_danger_from(
+        mem.cgroup_unreclaimable().or_else(|| mem.cgroup_usage()),
+        mem.cgroup_limit(),
+        psi.map_or(0.0, |p| p.some_avg10),
+        psi.map_or(0.0, |p| p.full_avg10),
+    )
+}
+
+/// 純粋な閾値判定 (試験用にも公開。T45.73)。
+pub(crate) fn memory_danger_from(
+    cgroup_used: Option<u64>,
+    cgroup_limit: Option<u64>,
+    psi_some: f64,
+    psi_full: f64,
+) -> Option<String> {
+    if let (Some(used), Some(limit)) = (cgroup_used, cgroup_limit)
+        && limit > 0
+    {
+        let pct = used.saturating_mul(100) / limit;
+        if pct >= EMERGENCY_MEM_PCT {
+            return Some(format!(
+                "cgroup {}% ({}/{} MiB)",
+                pct,
+                used >> 20,
+                limit >> 20
+            ));
+        }
+    }
+    if psi_full >= EMERGENCY_PSI_FULL {
+        return Some(format!("psi full {:.1}%", psi_full));
+    }
+    if psi_some >= EMERGENCY_PSI_SOME {
+        return Some(format!("psi some {:.1}%", psi_some));
+    }
+    None
+}
+
+/// 緊急退避用の詳細メモリ内訳と直近ログ件数を 1 行にまとめる (T45.73)。
+/// `crates/base/src/log.rs` の既存読み出し API (`crate::log::recent`) をそのまま使う。
+pub fn format_memory_breakdown(cache: &Cache, metrics: &Metrics) -> String {
+    let snap = cache.snapshot();
+    let rss_mib = snap.rss.or_else(crate::sysinfo::process_rss).unwrap_or(0) >> 20;
+    let (cache_mem, _) = cache.mem_usage();
+    let (heap_used, heap_free, heap_mmap) = match crate::sysinfo::malloc_info() {
+        Some(h) => (h.used >> 20, h.free >> 20, h.mmap >> 20),
+        None => (0, 0, 0),
+    };
+    let active = metrics.active_connections.load(Ordering::Relaxed);
+    let threads = crate::sysinfo::process_threads().unwrap_or(0);
+    let (fds, _) = crate::sysinfo::process_fds().unwrap_or((0, 0));
+    let (recent_lines, _) = crate::log::recent(16);
+    format!(
+        "rss={}MiB heap_u={}MiB heap_f={}MiB mmap={}MiB cache={}MiB active={} thr={} fds={} log_tail={}",
+        rss_mib,
+        heap_used,
+        heap_free,
+        heap_mmap,
+        cache_mem >> 20,
+        active,
+        threads,
+        fds,
+        recent_lines.len()
+    )
 }
 
 #[cfg(test)]

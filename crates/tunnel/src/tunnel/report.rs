@@ -3,7 +3,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::open::Info;
+use super::open::{ConnectKey, Info};
 use crate::log::{Access, access};
 use crate::metrics::{Detail, HostOutcome};
 use crate::recent::{
@@ -194,10 +194,10 @@ fn record_stats(
     if !crate::selfbench::is_target(&o.addr_str) {
         o.metrics.add_bytes(transferred);
     }
-    let host_key = format!("connect://{}", o.addr_str);
+    let host_key = ConnectKey::new(&o.addr_str);
     // 読んだ壁時計は接続元の個票にも渡す (トンネル 1 本で 1 回。T34.146)
     let now = o.metrics.record_host_detail(
-        &host_key,
+        host_key.as_str(),
         HostOutcome::Bypass,
         transferred,
         Some(o.connect_took),
@@ -217,7 +217,7 @@ fn record_stats(
     // オリジン側の RTT はホスト別、クライアント側は接続元別へ (どちらも行が
     // できたあと = 上の 2 つより後に呼ぶこと。読めなければ鍵も取らない。T14.5)
     o.metrics
-        .record_host_rtt(&host_key, rtt_us[ORIGIN_SIDE], retrans[ORIGIN_SIDE]);
+        .record_host_rtt(host_key.as_str(), rtt_us[ORIGIN_SIDE], retrans[ORIGIN_SIDE]);
     o.metrics
         .record_client_rtt(&o.client_ip, rtt_us[CLIENT_SIDE], retrans[CLIENT_SIDE]);
 }

@@ -202,3 +202,42 @@ fn parses_ranges() {
     assert_eq!(parse_range("items=0-1", 10), RangeSpec::Ignore);
     assert_eq!(parse_range("bytes=x-1", 10), RangeSpec::Ignore);
 }
+
+/// T45.23: `Range` の単位名 `bytes` は大小を区別しない (RFC 9110 §14.1.2)。
+#[test]
+fn parses_ranges_case_insensitively() {
+    assert_eq!(
+        parse_range("Bytes=0-9", 20),
+        RangeSpec::Bytes { start: 0, end: 9 }
+    );
+    assert_eq!(
+        parse_range("BYTES=-5", 20),
+        RangeSpec::Bytes { start: 15, end: 19 }
+    );
+    assert_eq!(
+        parse_range("  ByTeS=5- ", 10),
+        RangeSpec::Bytes { start: 5, end: 9 }
+    );
+    // `=` の直前に空白がある形は単位名 `bytes` と一致しない
+    assert_eq!(parse_range("bytes =0-4", 10), RangeSpec::Ignore);
+}
+
+/// T45.22: 先頭・末尾の空白を含むチャンクサイズは `InvalidData` で拒否する。
+#[test]
+fn chunked_rejects_whitespace_around_chunk_size() {
+    for raw in [
+        &b" 5\r\nhello\r\n0\r\n\r\n"[..],
+        b"\t5\r\nhello\r\n0\r\n\r\n",
+        b"5 \r\nhello\r\n0\r\n\r\n",
+        b"5\t\r\nhello\r\n0\r\n\r\n",
+    ] {
+        let (out, clean) = read_all(&mut BufReader::new(raw), Framing::Chunked);
+        assert_eq!(
+            out.unwrap_err().kind(),
+            io::ErrorKind::InvalidData,
+            "{:?}",
+            String::from_utf8_lossy(raw)
+        );
+        assert!(!clean);
+    }
+}

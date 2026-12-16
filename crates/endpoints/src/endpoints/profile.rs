@@ -26,12 +26,12 @@
 
 use std::fmt::Write as _;
 
-use super::{Endpoint, has_flag, next_offset, offset_param, param, parse_query};
+use super::{Endpoint, has_flag_in, next_offset, offset_param_in, param, parse_query};
 use crate::metrics::{SCHEMA, SCHEMA_HEAD};
 use crate::profile::{self, Profile};
 
 /// 標本を書ける上限 (末尾のキーの並びぶんを空ける)。
-const HEADER_ROOM: usize = 4096;
+pub(super) const HEADER_ROOM: usize = 4096;
 
 /// `?summary=1` が畳む 3 段 (名前と秒数。`all` = 環に残っている全部)。
 const SPANS: [(&str, u64); 3] = [("5m", 300), ("1h", 3600), ("all", 0)];
@@ -68,12 +68,13 @@ struct Page {
 /// 既定の上限は [`super::recent::MAX_BODY`] (256 KiB)。`?all=1` を付けたときだけ上限を
 /// [`crate::snapshots::DAILY_MAX_FILE`] (8 MiB = `/snapshot` と同じ) に広げて 1 回で全標本を返す (T44.8)。
 pub fn profile(ep: &Endpoint<'_>, query: Option<&str>) -> (u16, &'static str, String) {
-    let limit = if has_flag(query, "all") {
+    let params = parse_query(query.unwrap_or(""));
+    let limit = if has_flag_in(&params, "all") {
         crate::snapshots::DAILY_MAX_FILE as usize
     } else {
         super::recent::MAX_BODY
     };
-    profile_within(ep, query, limit)
+    profile_within_params(ep, &params, limit)
 }
 
 /// [`profile`](fn@profile) の本体。`limit` は応答の上限 (ふだんは 256 KiB、ディスクに書く
@@ -83,6 +84,16 @@ pub(super) fn profile_within(
     query: Option<&str>,
     limit: usize,
 ) -> (u16, &'static str, String) {
+    let params = parse_query(query.unwrap_or(""));
+    profile_within_params(ep, &params, limit)
+}
+
+/// 解いた問い合わせから `/profile` の本文を組む (1 リクエストで `parse_query` は 1 回。T45.63)。
+fn profile_within_params(
+    ep: &Endpoint<'_>,
+    params: &[(String, String)],
+    limit: usize,
+) -> (u16, &'static str, String) {
     if ep.lite {
         return (
             200,
@@ -90,19 +101,18 @@ pub(super) fn profile_within(
             format!("{{\"schema\":{},\"profile\":\"off\"}}", SCHEMA),
         );
     }
-    let params = parse_query(query.unwrap_or(""));
-    let num = |key: &str| param(&params, key).and_then(|v| v.parse::<u64>().ok());
+    let num = |key: &str| param(params, key).and_then(|v| v.parse::<u64>().ok());
     let res = num("res").map(Profile::index_for).unwrap_or(0);
     let p = &ep.metrics.profile;
     // 標本を返さない要約 (**重い口ではない**。T15.0)
-    if has_flag(query, "summary") {
+    if has_flag_in(params, "summary") {
         return (200, "application/json", summary(ep, res));
     }
     // `n=` と `offset=` の端はその解像度の環の大きさ (720 本 / 1,440 本)
     let cap = profile::RESOLUTIONS[res].1;
     let n = num("n").map_or(cap, |v| (v as usize).clamp(1, cap));
-    // `offset=` の読み方は 3 つの口で 1 か所 (`super::offset_param`)
-    let offset = offset_param(query, cap);
+    // `offset=` の読み方は 3 つの口で 1 か所 (`super::offset_param_in`)
+    let offset = offset_param_in(params, cap);
     let budget = limit.saturating_sub(HEADER_ROOM);
     let (rows, shown, total, cut) = p.rows_within_page(res, budget, n, offset);
 

@@ -24,36 +24,13 @@ impl TlsStream {
     pub(super) fn describe_error(&self, ret: c_int) -> String {
         // SAFETY: 直前の呼び出しの結果を問い合わせるだけ。
         let code = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
-        match code {
-            SSL_ERROR_SYSCALL => {
-                let e = io::Error::last_os_error();
-                if e.raw_os_error() == Some(0) {
-                    "connection closed during TLS".to_string()
-                } else {
-                    e.to_string()
-                }
-            }
-            SSL_ERROR_SSL => self.api.last_error(),
-            other => format!("SSL error {}", other),
-        }
+        describe_error_code(code, || self.api.last_error())
     }
 
     fn map_error(&self, ret: c_int) -> io::Error {
         // SAFETY: 直前の呼び出しの結果を問い合わせるだけ。
         let code = unsafe { (self.api.ssl_get_error)(self.ssl, ret) };
-        match code {
-            SSL_ERROR_ZERO_RETURN => io::Error::new(io::ErrorKind::UnexpectedEof, "TLS closed"),
-            SSL_ERROR_SYSCALL => {
-                let e = io::Error::last_os_error();
-                if e.raw_os_error() == Some(0) {
-                    io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed during TLS")
-                } else {
-                    e
-                }
-            }
-            SSL_ERROR_SSL => io::Error::other(self.api.last_error()),
-            other => io::Error::other(format!("SSL error {}", other)),
-        }
+        map_error_code(code, || self.api.last_error())
     }
 }
 
@@ -108,5 +85,64 @@ impl Drop for TlsStream {
             (self.api.ssl_shutdown)(self.ssl);
             (self.api.ssl_free)(self.ssl);
         }
+    }
+}
+
+/// `SSL_get_error` のコードを診断文字列へ変換する (T45.39)。
+fn describe_error_code(code: c_int, last_ssl_error: impl FnOnce() -> String) -> String {
+    match code {
+        SSL_ERROR_WANT_READ => "TLS operation would block (want read)".to_string(),
+        SSL_ERROR_WANT_WRITE => "TLS operation would block (want write)".to_string(),
+        SSL_ERROR_SYSCALL => {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(0) {
+                "connection closed during TLS".to_string()
+            } else {
+                e.to_string()
+            }
+        }
+        SSL_ERROR_SSL => last_ssl_error(),
+        other => format!("SSL error {}", other),
+    }
+}
+
+/// `SSL_get_error` のコードを `io::Error` へ変換する (T45.39)。
+fn map_error_code(code: c_int, last_ssl_error: impl FnOnce() -> String) -> io::Error {
+    match code {
+        SSL_ERROR_ZERO_RETURN => io::Error::new(io::ErrorKind::UnexpectedEof, "TLS closed"),
+        SSL_ERROR_WANT_READ => io::Error::new(io::ErrorKind::WouldBlock, "TLS want read"),
+        SSL_ERROR_WANT_WRITE => io::Error::new(io::ErrorKind::WouldBlock, "TLS want write"),
+        SSL_ERROR_SYSCALL => {
+            let e = io::Error::last_os_error();
+            if e.raw_os_error() == Some(0) {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed during TLS")
+            } else {
+                e
+            }
+        }
+        SSL_ERROR_SSL => io::Error::other(last_ssl_error()),
+        other => io::Error::other(format!("SSL error {}", other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T45.39: `SSL_ERROR_WANT_READ` / `SSL_ERROR_WANT_WRITE` が `WouldBlock` に変換されること。
+    #[test]
+    fn want_read_and_want_write_map_to_would_block() {
+        let r = map_error_code(SSL_ERROR_WANT_READ, || unreachable!());
+        assert_eq!(r.kind(), io::ErrorKind::WouldBlock);
+        let w = map_error_code(SSL_ERROR_WANT_WRITE, || unreachable!());
+        assert_eq!(w.kind(), io::ErrorKind::WouldBlock);
+
+        assert!(describe_error_code(SSL_ERROR_WANT_READ, || unreachable!()).contains("want read"));
+        assert!(
+            describe_error_code(SSL_ERROR_WANT_WRITE, || unreachable!()).contains("want write")
+        );
+
+        let z = map_error_code(SSL_ERROR_ZERO_RETURN, || unreachable!());
+        assert_eq!(z.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

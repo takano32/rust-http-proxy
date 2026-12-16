@@ -36,7 +36,7 @@ mod closed;
 
 use crate::twores::{push_num_array, push_str_array};
 pub use closed::ClosedWindows;
-pub use codec::{SAMPLE_ITEMS, SAMPLE_SPARE_ITEMS, V3_SPARE_ITEMS};
+pub use codec::{SAMPLE_ITEMS, SAMPLE_SPARE_ITEMS, V3_SPARE_ITEMS, V4_SPARE_ITEMS};
 pub use sample::{KEY_KINDS, KEYS, Sample};
 
 /// 1 回の記録で各解像度に加わった標本 (状態ファイルへの書込用)。
@@ -81,17 +81,21 @@ impl History {
         if last_to.is_some_and(|t| t >= prev) {
             return None;
         }
-        let src = self.rings[from].locked();
-        let window: Vec<Sample> = src
-            .iter()
-            .filter(|s| s.t >= prev && s.t < window_start)
-            .copied()
-            .collect();
-        drop(src);
-        if window.is_empty() {
-            return None;
-        }
-        let agg = Sample::downsample(&window, prev);
+        // 後ろから境界を探し、`Vec<Sample>` を確保せず直接畳み込む (T45.66)
+        let agg = {
+            let src = self.rings[from].locked();
+            let start = src
+                .iter()
+                .rposition(|s| s.t < prev)
+                .map_or(0, |idx| idx + 1);
+            Sample::downsample_iter(
+                src.iter()
+                    .skip(start)
+                    .take_while(|s| s.t < window_start)
+                    .filter(|s| s.t >= prev),
+                prev,
+            )?
+        };
         Self::append(&self.rings[to], agg, Self::capacity(to));
         Some(agg)
     }
@@ -266,6 +270,10 @@ mod tests;
 /// 標本 1 本の `.rrd` のレコードと予備 (T34.28 で `tests.rs` から割った)。
 #[cfg(test)]
 mod codec_tests;
+
+/// 標本 1 本の `.rrd` 拡張列の互換試験 (T45.75 で `codec_tests` から分けた)。
+#[cfg(test)]
+mod codec_compat_tests;
 
 /// 閉じた接続の分布の窓 (T14.6)。**`.rrd` には載せない**メモリ上の窓。
 #[cfg(test)]

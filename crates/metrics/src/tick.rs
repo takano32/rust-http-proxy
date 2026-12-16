@@ -47,6 +47,19 @@ pub fn spawn_every(
         .expect("spawn history thread")
 }
 
+/// 変化がない 5 秒窓 (要求増分 0・転送増分 0・接続数 0・エラー 0) かを判定する (T45.5)。
+fn is_idle_window(sample: &Sample, has_prev: bool) -> bool {
+    has_prev
+        && sample.requests_delta == 0
+        && sample.bytes_delta == 0
+        && sample.active == 0
+        && sample.active_peak == 0
+        && sample.errors == 0
+        && sample.connect.count == 0
+        && sample.forward.count == 0
+        && sample.dns_misses == 0
+}
+
 /// `history` スレッドの 1 周 (T34.37 で `spawn_every` の閉包から名前の付く段に割った)。
 ///
 /// 段の順は割る前と同じ: 転送速度 → 窓を閉じる → 標本 → 標本を配る → 状態ファイル → 待ちの小仕事。
@@ -57,6 +70,10 @@ struct Tick {
     /// リングから引き算で作らないのは、再起動の段差と欠けた標本で狂うため。
     /// 1 回目は `None` = 控えるだけで差は出さない (`swept` と同じ形)
     totals: Option<(u64, u64)>,
+    /// 前回ティック時にアクティブ接続があったか (0 接続継続中は `update_rates` を省く。T45.5)
+    had_active: bool,
+    /// 直前に `slo::observe_destinations` を更新した時間バケット (`t / 3600`。T45.5)
+    last_slo_hour: u64,
     store: Option<Arc<crate::persist::Store>>,
 }
 
@@ -65,34 +82,58 @@ impl Tick {
         Tick {
             swept: None,
             totals: None,
+            had_active: false,
+            last_slo_hour: 0,
             store,
         }
     }
 
     /// 1 周ぶんの仕事をする。
     fn run(&mut self, metrics: &Arc<Metrics>, cache: &Cache) {
-        self.sweep_rates(metrics);
-        roll_windows(metrics, cache);
+        let active_now = metrics.active_connections.load(Ordering::Relaxed);
+        let pre_idle = self.totals
+            == Some((
+                metrics.total_requests.load(Ordering::Relaxed),
+                metrics.bytes_forwarded.load(Ordering::Relaxed),
+            ))
+            && active_now == 0
+            && !self.had_active;
+        let check_burst = active_now > 0 || self.had_active;
+        self.sweep_rates(metrics, active_now);
+        roll_windows(metrics, cache, pre_idle, check_burst);
+        let has_prev = self.totals.is_some();
         let sample = self.sample(metrics, cache);
-        let pushed = publish(metrics, cache, sample);
+        let idle = is_idle_window(&sample, has_prev);
+        let sample_t = sample.t;
+        let pushed = self.publish(metrics, cache, sample, idle);
         if let Some(st) = &self.store {
-            persist(st, metrics, cache, &pushed);
+            persist(st, metrics, cache, &pushed, sample_t);
         }
         // 利用者の要求が無い時間帯も待ちを測る (T14.10)。**ここでは測らない**
         // (名前解決と接続は `canary` スレッド 1 本の仕事で、この周期は止めない)
         crate::canary::tick(metrics);
-        // 1 時間に 1 回、返していない空きのヒープを OS へ返す (T29.25。間隔に満たなければ原子 1 回)
-        crate::sysinfo::trim_if_due(now_epoch());
+        // 定期 1 時間 + 空き 4 MiB / 使用量超えの前倒し適応トリムで OS へ返す (T29.25 / T45.9)
+        crate::sysinfo::trim_adaptive_if_due(now_epoch());
+        // 1 分ごとに期限切れの接続ネガティブキャッシュを掃除する (T45.33)
+        if pushed.minute.is_some() {
+            proxy_net::net::sweep_connect_negative();
+        }
     }
 
     /// いまの転送速度 (`/connections` の `rate_bps`。T14.39)。全 slot の `bytes` を
-    /// 控えて差分 ÷ この周期を書く。**書くのはこのスレッドだけ**で、接続の経路は 0 増
-    fn sweep_rates(&mut self, metrics: &Metrics) {
-        metrics.conns.update_rates(
-            self.swept
-                .map_or(0, |t: Instant| t.elapsed().as_millis() as u64),
-        );
-        self.swept = Some(Instant::now());
+    /// 控えて差分 ÷ この周期を書く。**書くのはこのスレッドだけ**で、接続の経路は 0 増。
+    /// 接続数 0 が続いている間はロック取得とスロット走査を省く (T45.5)。
+    fn sweep_rates(&mut self, metrics: &Metrics, active_now: usize) {
+        let now = Instant::now();
+        if active_now > 0 || self.had_active {
+            metrics
+                .conns
+                .update_rates(self.swept.map_or(0, |t: Instant| {
+                    now.saturating_duration_since(t).as_millis() as u64
+                }));
+            self.had_active = active_now > 0;
+        }
+        self.swept = Some(now);
     }
 
     /// 5 秒の標本を取り、通算を標本化した 2 列 (`requests` / `bytes`) の**区間の値**を埋める
@@ -106,60 +147,83 @@ impl Tick {
         self.totals = Some((sample.requests, sample.bytes));
         sample
     }
+
+    /// 標本を履歴に積み、日次・スナップショット・異常・SLO に配る。戻り値は各解像度に加わった標本。
+    fn publish(
+        &mut self,
+        metrics: &Metrics,
+        cache: &Cache,
+        sample: Sample,
+        idle: bool,
+    ) -> crate::history::Pushed {
+        // 日付が変わっていたら前日の要約を 1 行残す (T14.20)。書かない設定なら原子の読み 1 回
+        crate::daily::tick(metrics, &sample);
+        // 同じ境目で前日ぶんの `/snapshot` を 1 ファイル残す (T14.34)。こちらも
+        // 書かない設定なら原子の読み 1 回で戻る (組むのは日付が変わったときだけ)
+        crate::snapshots::tick(cache, &sample);
+        // 5 秒標本の連続性はアイドル窓でも必ず保つ (T45.5)
+        let pushed = metrics.history.push(sample);
+        // 積んだあとに、直近 5 分が直近 1 時間の基準値から外れていないかを見る (T14.23)。
+        // 変化がない 5 秒窓は 1 分境界のときだけ走査し、通常 5 秒ごとの全走査を省く (T45.5)
+        if !idle || pushed.minute.is_some() {
+            crate::anomaly::check(metrics, &sample);
+        }
+        // 同じ標本を SLO の 4 つの閾に当て、時間ごとの達成率に 1 本足す (`/slo`。T14.50)。
+        // 変化がない 5 秒窓では `judge` が無操作なのでロックごと省く (T45.5)
+        if !idle {
+            crate::slo::observe(&sample);
+        }
+        // その時間の 443・80 宛てのエラーのいちばん多い宛先も渡す (`error_rate` が外す。T30.4)。
+        // 変化がない 5 秒窓では時間境界を跨いだときだけ確定させる (T45.5)
+        let cur_hour = sample.t / 3600;
+        if !idle || cur_hour != self.last_slo_hour {
+            let (prev, cur) = metrics.web_error_hours(sample.t);
+            crate::slo::observe_destinations(prev.as_ref(), &cur);
+            self.last_slo_hour = cur_hour;
+        }
+        // 起動から 60 秒 (下の heap の基準と同じ待ち時間) で `/snapshot` を 1 枚残す (T28.20。
+        // 締めの「0 時間」)。書かない設定と 2 回目からは原子の読み 1〜2 回で戻る
+        crate::snapshots::take_start_if_due(
+            cache,
+            metrics.start_time.elapsed().as_secs() >= crate::persist::baseline_after_secs(),
+        );
+        pushed
+    }
 }
 
 /// 標本より先に閉じる窓 (山の写真・出来事・閉じた接続・速さと半閉じ・ホスト別の時系列)。
-fn roll_windows(metrics: &Metrics, cache: &Cache) {
-    // 山の写真と、閉じた接続の分布の窓 (T14.6)。**標本より先に**撮るのは、
-    // 越えてから撮るまでを 1 周期より短くするため
-    metrics.take_burst_shot();
+fn roll_windows(metrics: &Metrics, cache: &Cache, pre_idle: bool, check_burst: bool) {
+    // 山の写真と、閉じた接続の分布の窓 (T14.6)。接続数 0 継続中は撮る対象が無い (T45.5)
+    if check_burst {
+        metrics.take_burst_shot();
+    }
     // 下の層 (IPv4 優先の切替・圧迫・バラスト) の変わり目を出来事に 1 件 (T14.11)
     crate::events::poll(cache);
     let now = crate::cache::now_epoch();
     metrics.history.closed.roll(now);
     // 速さと半閉じの窓も同じ境目で閉じる (`closed` と時刻で突き合わせる。T14.25)
     metrics.history.transfer.roll(now);
-    // ホスト別の時系列の窓送りと上位 16 の入れ替え (T14.22)。**5 分の境目でだけ**動く
+    // ホスト別の時系列の窓送りと上位 16 の入れ替え (T14.22)。
+    // 窓境界以外は原子読み 1 回で抜けるためアイドル時でも窓送りを止めない (T45.5)
+    let _ = pre_idle;
     metrics.roll_host_series();
 }
 
-/// 標本を履歴に積み、日次・スナップショット・異常・SLO に配る。戻り値は各解像度に加わった標本。
-fn publish(metrics: &Metrics, cache: &Cache, sample: Sample) -> crate::history::Pushed {
-    // 日付が変わっていたら前日の要約を 1 行残す (T14.20)。書かない設定なら原子の読み 1 回
-    crate::daily::tick(metrics, &sample);
-    // 同じ境目で前日ぶんの `/snapshot` を 1 ファイル残す (T14.34)。こちらも
-    // 書かない設定なら原子の読み 1 回で戻る (組むのは日付が変わったときだけ)
-    crate::snapshots::tick(cache, &sample);
-    let pushed = metrics.history.push(sample);
-    // 積んだあとに、直近 5 分が直近 1 時間の基準値から外れていないかを見る (T14.23)
-    crate::anomaly::check(metrics, &sample);
-    // 同じ標本を SLO の 4 つの閾に当て、時間ごとの達成率に 1 本足す (`/slo`。T14.50)
-    crate::slo::observe(&sample);
-    // その時間の 443・80 宛てのエラーのいちばん多い宛先も渡す (`error_rate` が外す。T30.4)。
-    // 時間の区切りを越えていればここで確定させる (エラーの来ない時間も確定する)
-    let (prev, cur) = metrics.web_error_hours(sample.t);
-    crate::slo::observe_destinations(prev.as_ref(), &cur);
-    // 起動から 60 秒 (下の heap の基準と同じ待ち時間) で `/snapshot` を 1 枚残す (T28.20。
-    // 締めの「0 時間」)。書かない設定と 2 回目からは原子の読み 1〜2 回で戻る
-    crate::snapshots::take_start_if_due(
-        cache,
-        metrics.start_time.elapsed().as_secs() >= crate::persist::baseline_after_secs(),
-    );
-    pushed
-}
-
-/// 状態ファイルへ書く (標本・個票・起動 60 秒の heap の基準)。
+/// 状態ファイルへ書く (標本・個票・起動 60 秒の heap の基準・OOM 危険域の緊急退避)。
 fn persist(
     st: &crate::persist::Store,
     metrics: &Metrics,
     cache: &Cache,
     pushed: &crate::history::Pushed,
+    sample_t: u64,
 ) {
     st.write_samples(pushed);
     st.write_recent(metrics);
     // 起動から 60 秒たった時点の heap を 1 回だけ状態ファイルに残す (T24.4)。
     // **キャッシュを知っているのはこのスレッド**なので、ここで読んで渡す
     st.write_baseline_if_due(cache, metrics.start_time.elapsed());
+    // cgroup メモリ使用率・PSI が危険域に達していれば直近ログ末尾とメモリ内訳を即時退避 (T45.73)
+    st.emergency_flush_if_critical(metrics, cache, sample_t);
 }
 
 /// 5 秒の標本を 1 本取る (`history` スレッドと状態ファイルが使う 1 本)。
@@ -275,5 +339,40 @@ mod tests {
             got.push((s.requests, s.requests_delta, s.bytes, s.bytes_delta))
         });
         assert_eq!(got, vec![(3, 0, 1_000, 0), (8, 5, 1_234, 234)]);
+    }
+
+    /// 変化がない 5 秒窓でも履歴標本は連続して記録され、アイドル判定が正しく働く (T45.5)。
+    #[test]
+    fn idle_windows_preserve_sample_continuity_and_detect_activity() {
+        let idle = Sample {
+            t: 1_700_000_005,
+            gauge_n: 1,
+            ..Sample::default()
+        };
+        assert!(!is_idle_window(&idle, false), "初回はアイドル扱いしない");
+        assert!(is_idle_window(&idle, true), "増分 0 かつ接続 0 はアイドル");
+        assert!(
+            !is_idle_window(
+                &Sample {
+                    requests_delta: 1,
+                    ..idle
+                },
+                true
+            ),
+            "要求増分があれば非アイドル"
+        );
+        assert!(
+            !is_idle_window(&Sample { active: 1, ..idle }, true),
+            "アクティブ接続があれば非アイドル"
+        );
+
+        let metrics = Arc::new(Metrics::new());
+        let cache = Cache::new(crate::cache::CacheConfig::disabled());
+        let mut tick = Tick::new(None);
+        // 3 回連続でアイドル周回しても 5 秒標本が 3 本連続で残る
+        for _ in 0..3 {
+            tick.run(&metrics, &cache);
+        }
+        assert_eq!(metrics.history.len(), 3, "5 秒標本の連続性を保つ");
     }
 }

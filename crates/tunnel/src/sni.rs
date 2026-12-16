@@ -42,13 +42,21 @@ pub fn peek_on(port: u16) -> bool {
     p != 0 && (port == TLS_PORT || u32::from(port) == p)
 }
 
+/// CONNECT の宛先 (`host:port`) のホスト部が IP リテラル (IPv4 / IPv6) か (T45.16)。
+pub fn is_ip_literal(target: &str) -> bool {
+    let (host, _) = crate::net::split_host_port_ref(target);
+    host.parse::<std::net::IpAddr>().is_ok()
+}
+
 /// CONNECT の宛先 (`host:port`) と SNI が食い違うか (大小同一視、末尾の `.` は無視)。
 ///
-/// IP リテラル宛て (T14.7 の `literal_targets`) は必ず食い違うので、
-/// `/status` の `sni_mismatches` は「**宛先の名前が CONNECT から読めなかった本数**」
-/// も含む (README の読み方に書いてある)。
+/// IP リテラル宛て (T14.7 の `literal_targets`) は CONNECT 側にホスト名が無いため
+/// SNI 補完のみとし、`sni_mismatches` には混ぜない (`false` を返す。T45.16)。
 pub fn differs(target: &str, sni: &str) -> bool {
     let (host, _) = crate::net::split_host_port_ref(target);
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
     let host = host.strip_suffix('.').unwrap_or(host);
     let sni = sni.strip_suffix('.').unwrap_or(sni);
     !host.eq_ignore_ascii_case(sni)
@@ -271,7 +279,17 @@ mod tests {
     fn the_host_of_the_connect_is_compared_without_case() {
         assert!(!differs("example.test:443", "EXAMPLE.test"));
         assert!(!differs("example.test:443", "example.test."));
-        assert!(differs("93.184.216.34:443", "example.test"));
         assert!(differs("other.test:443", "example.test"));
+    }
+
+    /// **T45.16**: IP リテラル宛て (IPv4 / IPv6) は SNI 補完のみとし `sni_mismatches` に混ぜない。
+    #[test]
+    fn ip_literal_targets_are_not_counted_as_sni_mismatch() {
+        assert!(is_ip_literal("93.184.216.34:443"));
+        assert!(is_ip_literal("[2001:db8::1]:443"));
+        assert!(!is_ip_literal("example.test:443"));
+        assert!(!differs("93.184.216.34:443", "example.test"));
+        assert!(!differs("[2001:db8::1]:443", "example.test"));
+        assert!(differs("front.example:443", "real.example"));
     }
 }

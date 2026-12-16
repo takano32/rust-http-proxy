@@ -553,17 +553,11 @@ fn splice_body(
 ) -> Stage<(u64, bool)> {
     use std::os::fd::AsRawFd;
     let conn_id = x.ctx.conn_id;
-    let mut moved_prefix = 0u64;
     let client_fd = client.get_ref().get_ref().as_raw_fd();
-    // 応答ヘッダーを読むときに一緒に読んでしまった本文の先頭は自分で書く
-    // (ヘッダーと同じ 1 回の sendto に載る)
-    let buffered = server.buffer().len().min(total as usize);
-    if buffered > 0 {
-        let prefix = server.buffer()[..buffered].to_vec();
-        client.write_all(&prefix)?;
-        server.consume(buffered);
-        moved_prefix = buffered as u64;
-    }
+    // 応答ヘッダーを読むときに一緒に読んでしまった本文の先頭は、一時 Vec へ複製せずそのまま書く
+    // (ヘッダーと同じ 1 回の sendto に載る。T45.20)
+    let buffered = flush_buffered_prefix(client, server, total)?;
+    let moved_prefix = buffered as u64;
     client.flush()?;
     // 最小の速さを見るときだけ、運ぶ間クライアントを待たない形にする (T29.34)
     let nonblocking = client.get_ref().is_on();
@@ -585,157 +579,21 @@ fn splice_body(
     Ok((moved_prefix + moved, ok))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// クライアント向けの枠組み: 長さが分かればそのまま、分からなければ 1.1 には再 chunk、1.0 には閉じるまで。
-    /// 最後が chunked でない TE の応答は版に関わらず閉じるまで (TE の行は残す。T28.35)。
-    #[test]
-    fn client_framing_follows_the_version() {
-        for f in [Framing::None, Framing::Length(5)] {
-            assert_eq!(client_framing(f, false, true), f);
-            assert_eq!(client_framing(f, false, false), f);
-        }
-        assert_eq!(
-            client_framing(Framing::Chunked, false, true),
-            Framing::Chunked
-        );
-        assert_eq!(
-            client_framing(Framing::Chunked, false, false),
-            Framing::Close
-        );
-        assert_eq!(
-            client_framing(Framing::Close, false, true),
-            Framing::Chunked
-        );
-        assert_eq!(client_framing(Framing::Close, false, false), Framing::Close);
-        assert_eq!(client_framing(Framing::Close, true, true), Framing::Close);
-        assert_eq!(client_framing(Framing::Close, true, false), Framing::Close);
+/// 応答ヘッダーと一緒に先読みしてしまった本文の先頭を、一時 `Vec` 複製なしで書き出す (T45.20)。
+#[cfg(any(target_os = "linux", test))]
+#[inline]
+fn flush_buffered_prefix<R: Read>(
+    client: &mut impl Write,
+    server: &mut io::BufReader<R>,
+    total: u64,
+) -> io::Result<usize> {
+    let buffered = server.buffer().len().min(total as usize);
+    if buffered > 0 {
+        client.write_all(&server.buffer()[..buffered])?;
+        server.consume(buffered);
     }
-
-    /// クライアント向けの先頭: 枠組みの行 → (`Date`) → (`Age`) → `Via` → `Connection` の順に足し、
-    /// オリジンの枠組みと hop-by-hop の名前は落ちる。HEAD は TE か `Content-Length` をそのまま伝える。
-    #[test]
-    fn client_head_adds_the_framing_date_age_via_and_connection() {
-        let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nKeep-Alive: timeout=5\r\n\r\n";
-        let out = build_client_head(
-            head,
-            None,
-            Framing::Length(5),
-            None,
-            false,
-            true,
-            false,
-            Some(3),
-            "Connection: keep-alive",
-        );
-        let text = String::from_utf8(out).unwrap();
-        assert!(
-            text.starts_with(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nDate: "
-            ),
-            "{}",
-            text
-        );
-        assert!(
-            text.ends_with(&format!(
-                "\r\nAge: 3\r\nVia: {}\r\nConnection: keep-alive\r\n\r\n",
-                crate::via::token()
-            )),
-            "{}",
-            text
-        );
-        assert!(!text.contains("Keep-Alive"), "{}", text);
-        // `Date` があれば足さない。chunked は `Transfer-Encoding: chunked`、TE の並びはそのまま
-        let dated = b"HTTP/1.1 200 OK\r\nDate: Mon, 01 Jan 2024 00:00:00 GMT\r\n\r\n";
-        let out = build_client_head(
-            dated,
-            None,
-            Framing::Chunked,
-            None,
-            false,
-            true,
-            true,
-            None,
-            "Connection: close",
-        );
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!(
-                "HTTP/1.1 200 OK\r\nDate: Mon, 01 Jan 2024 00:00:00 GMT\r\nTransfer-Encoding: chunked\r\nVia: {}\r\nConnection: close\r\n\r\n",
-                crate::via::token()
-            )
-        );
-        let out = build_client_head(
-            dated,
-            None,
-            Framing::Close,
-            Some("Transfer-Encoding: gzip"),
-            false,
-            true,
-            true,
-            None,
-            "Connection: close",
-        );
-        assert!(
-            String::from_utf8(out)
-                .unwrap()
-                .contains("\r\nTransfer-Encoding: gzip\r\nVia: "),
-            "TE の並びをそのまま"
-        );
-        // HEAD: TE があれば (1.1 だけ) それを、無ければ `Content-Length` をオリジンの値のまま
-        let head_te = b"HTTP/1.1 200 OK\r\nDate: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
-        let out = build_client_head(
-            head_te,
-            None,
-            Framing::None,
-            None,
-            true,
-            true,
-            true,
-            None,
-            "Connection: close",
-        );
-        assert!(
-            String::from_utf8(out)
-                .unwrap()
-                .contains("\r\nTransfer-Encoding: chunked\r\n")
-        );
-        let out = build_client_head(
-            head_te,
-            None,
-            Framing::None,
-            None,
-            true,
-            false,
-            true,
-            None,
-            "Connection: close",
-        );
-        assert!(
-            !String::from_utf8(out)
-                .unwrap()
-                .contains("Transfer-Encoding"),
-            "1.0 には TE を伝えない"
-        );
-        let head_cl = b"HTTP/1.1 200 OK\r\nDate: x\r\nContent-Length: 0012\r\n\r\n";
-        let out = build_client_head(
-            head_cl,
-            None,
-            Framing::None,
-            None,
-            true,
-            true,
-            true,
-            None,
-            "Connection: close",
-        );
-        assert!(
-            String::from_utf8(out)
-                .unwrap()
-                .contains("\r\nContent-Length: 0012\r\n"),
-            "値はそのまま"
-        );
-    }
+    Ok(buffered)
 }
+
+#[cfg(test)]
+mod tests;

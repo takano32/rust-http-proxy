@@ -54,7 +54,7 @@ fn test_integration_an_old_state_file_is_replaced_by_the_new_fixed_size_one() {
     let status = status_json(port);
     // 作り直しは「変換」ではない (新規起動の `converted_from` は null。T14.14)
     assert!(
-        status.contains("\"version\":3,\"converted_from\":null"),
+        status.contains("\"version\":4,\"converted_from\":null"),
         "新規起動の版と変換元: {}",
         status
     );
@@ -249,7 +249,7 @@ fn test_integration_a_version_two_state_file_is_converted_to_version_three() {
 
     let status = status_json(port);
     assert!(
-        status.contains("\"version\":3,\"converted_from\":2"),
+        status.contains("\"version\":4,\"converted_from\":2"),
         "版と変換元: {}",
         status
     );
@@ -321,7 +321,7 @@ fn test_integration_a_version_two_state_file_is_converted_to_version_three() {
     );
     let status2 = status_json(port2);
     assert!(
-        status2.contains("\"version\":3,\"converted_from\":null"),
+        status2.contains("\"version\":4,\"converted_from\":null"),
         "2 回目の変換元は null: {}",
         status2
     );

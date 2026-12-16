@@ -99,15 +99,60 @@ for f in ${HOSTS_FROM[@]+"${HOSTS_FROM[@]}"}; do
   [ -r "$f" ] || { echo "deployed-like: --hosts-from $f が読めません" >&2; exit 2; }
 done
 if [ -n "${HOSTS_FROM[*]+x}" ] && [ ${#HOSTS_FROM[@]} -gt 0 ]; then
-  # `"target":"host:port"` の host だけを拾う。scheme (`connect://`) とポートを落とし、
-  # IP リテラル (v4 / v6) と空の宛先は足さない (名前解決を通らないので要らない)
+  # JSON から `"target"` / `"host"` のホスト名だけを拾う (整形空白・改行・`/hosts` 形式に対応。T45.80)。
+  # scheme (`connect://`) とポートを落とし、IP リテラル (v4 / v6) と空の宛先は足さない
   names=$(
-    grep -ho '"target":"[^"]*"' ${HOSTS_FROM[@]+"${HOSTS_FROM[@]}"} |
-      sed -e 's/^"target":"//' -e 's/"$//' -e 's#^[a-z][a-z0-9+.-]*://##' -e 's/:[0-9]*$//' |
-      grep -Ev '^(\[|$)' |
-      grep -E '^[A-Za-z0-9_.-]+$' |
-      grep -Ev '^([0-9]{1,3}\.){3}[0-9]{1,3}$' |
-      LC_ALL=C sort -u
+    python3 -c '
+import ipaddress, json, re, sys
+
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+HOST_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+names = set()
+
+
+def extract(val, key):
+    if not isinstance(val, str):
+        return
+    s = SCHEME.sub("", val.strip()).split("/", 1)[0]
+    if not s or s.startswith("["):
+        return
+    if ":" in s:
+        s = re.sub(r":[0-9]*$", "", s)
+    if key == "host" and s == "other":
+        return
+    if not HOST_RE.fullmatch(s):
+        return
+    try:
+        ipaddress.ip_address(s)
+        return
+    except ValueError:
+        pass
+    names.add(s)
+
+
+def walk(obj):
+    if isinstance(obj, dict):
+        for k in ("target", "host"):
+            if k in obj:
+                extract(obj[k], k)
+        for v in obj.values():
+            walk(v)
+    elif isinstance(obj, list):
+        for item in obj:
+            walk(item)
+
+
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            walk(json.load(f))
+    except (OSError, ValueError) as exc:
+        print(f"deployed-like: --hosts-from {path}: {exc}", file=sys.stderr)
+        sys.exit(2)
+
+for n in sorted(names):
+    print(n)
+' ${HOSTS_FROM[@]+"${HOSTS_FROM[@]}"}
   )
   if [ -n "$names" ]; then
     while IFS= read -r n; do
@@ -116,7 +161,7 @@ if [ -n "${HOSTS_FROM[*]+x}" ] && [ ${#HOSTS_FROM[@]} -gt 0 ]; then
     done <<<"$names"
   fi
   if [ "$REPLAY_NAMES" -eq 0 ]; then
-    echo "deployed-like: --hosts-from に名前の宛先がありません (\"target\":\"host:port\" を探します)" >&2
+    echo "deployed-like: --hosts-from に名前の宛先がありません (\"target\" または \"host\" を探します)" >&2
     exit 2
   fi
 fi

@@ -1,9 +1,10 @@
 //! `Cache` 全体 (両層 + 予算 + 再検証) の結合テスト。各層の単体テストはそれぞれのモジュールにある。
-//! 補助関数はここに置き、テスト本体は basic / disk / budget に分ける。
+//! 補助関数はここに置き、テスト本体は basic / disk / budget / quota に分ける。
 
 mod basic;
 mod budget;
 mod disk;
+mod quota;
 
 use std::env;
 use std::fs;

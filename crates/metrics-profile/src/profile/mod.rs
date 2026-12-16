@@ -231,17 +231,24 @@ pub fn spawn<M: Source>(metrics: std::sync::Arc<M>, sample_ms: u64) -> JoinHandl
                 ms => Duration::from_millis(ms.clamp(MIN_SAMPLE_MS, MAX_SAMPLE_MS)),
             };
             let mut waited = Duration::ZERO;
+            let mut prev_reqs = metrics.total_requests();
+            let mut low_load_streak = 0u32;
             loop {
                 thread::sleep(step);
-                if let Some(s) = sampler.as_mut() {
-                    s.sample_unless_idle(
-                        metrics.profile(),
-                        metrics.total_requests(),
-                        metrics.conn_table(),
-                    );
-                }
                 waited += step;
-                if waited >= TICK {
+                let end_of_window = waited >= TICK;
+                if let Some(s) = sampler.as_mut() {
+                    let reqs = metrics.total_requests();
+                    let req_delta = reqs.saturating_sub(prev_reqs);
+                    prev_reqs = reqs;
+                    // 低負荷帯は中間ティックの `/proc` 読みを省き、5 秒窓末尾で必ず 1 回読む (T45.4)
+                    if should_decimate(step, req_delta, end_of_window, &mut low_load_streak) {
+                        s.repeat_or_sample(metrics.profile(), reqs, metrics.conn_table());
+                    } else {
+                        s.sample_unless_idle(metrics.profile(), reqs, metrics.conn_table());
+                    }
+                }
+                if end_of_window {
                     waited = Duration::ZERO;
                     tick(&*metrics, &mut prev, sampler.as_mut());
                 }
@@ -280,4 +287,27 @@ fn tick<M: Source>(metrics: &M, prev: &mut Tick, sampler: Option<&mut Sampler>) 
     };
     *prev = now;
     metrics.profile().push(s);
+}
+
+/// 低負荷帯の間引き判定に使う 1 ティックあたりの要求数閾値 (T45.4)。
+pub(crate) const LOW_LOAD_REQ_THRESHOLD: u64 = 5;
+
+/// 低負荷帯 (要求増分が [`LOW_LOAD_REQ_THRESHOLD`] 未満) の中間ティックで `/proc` 読みを
+/// 間引くべきかを判定する (T45.4)。
+///
+/// 5 秒窓の末尾 (`end_of_window == true`) では必ず `false` (= 読む) を返すため、
+/// 累積カウンタである `schedstat` の CPU・`run_delay`・`conn_split`・`cpu_source` は欠損しない。
+pub(crate) fn should_decimate(
+    step: Duration,
+    req_delta: u64,
+    end_of_window: bool,
+    low_load_streak: &mut u32,
+) -> bool {
+    if req_delta >= LOW_LOAD_REQ_THRESHOLD {
+        *low_load_streak = 0;
+        return false;
+    }
+    let was_low = *low_load_streak >= 1;
+    *low_load_streak = low_load_streak.saturating_add(1);
+    !end_of_window && step < TICK && was_low
 }

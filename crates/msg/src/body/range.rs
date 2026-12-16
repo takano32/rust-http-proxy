@@ -13,9 +13,13 @@ pub enum RangeSpec {
 
 /// 単一範囲の `Range: bytes=...` を `total` バイトの表現に当てはめる (RFC 9110 §14)。
 pub fn parse_range(header: &str, total: u64) -> RangeSpec {
-    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+    // 単位名は大小を区別しない (RFC 9110 §14.1.2。T45.23)
+    let Some((unit, spec)) = header.trim().split_once('=') else {
         return RangeSpec::Ignore;
     };
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return RangeSpec::Ignore;
+    }
     if spec.contains(',') {
         return RangeSpec::Ignore;
     }

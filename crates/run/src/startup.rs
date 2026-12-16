@@ -3,14 +3,13 @@
 //! [`run`] が上から順に呼ぶ: malloc の調整 → 実行時の調整値 → 待ち受け → `.env` の監視 →
 //! 統計と記録 → TLS → オリジンの接続 → 停止シグナル → 起動ログ → accept。
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener};
 use std::process;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use proxy_server::cache::{Cache, MIB};
+use proxy_server::cache::Cache;
 use proxy_server::config::Config;
-use proxy_server::log;
 use proxy_server::metrics::Metrics;
 use proxy_server::net;
 use proxy_server::persist::Store;
@@ -21,6 +20,12 @@ use proxy_server::signal;
 use proxy_server::tls::TlsClient;
 use proxy_server::{Upstream, log_warn};
 use proxy_server::{log_debug, log_error, log_info};
+
+mod logging;
+mod self_bench;
+
+use logging::{log_startup, log_tls_loaded};
+use self_bench::{loopback_target, run_self_bench};
 
 /// オリジンへのアイドル接続を保持する時間 (長いほどプールのヒット率が上がる)。
 const ORIGIN_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -38,6 +43,7 @@ pub(crate) fn run(config: Config) {
     let (metrics, cache, store) = start_records(&config);
     let tls = build_tls(&config);
     let pool = build_upstream(&config, tls, &metrics, &sweeper);
+    install_panic_flush(&cache, &metrics, &store);
     install_shutdown(&config, &cache, &metrics, &store);
     log_startup(&config, &listeners, &cache);
     serve_all(live, config, listeners, self_bench, metrics, cache, pool);
@@ -128,12 +134,16 @@ fn bind_listeners(config: &Config) -> (Vec<TcpListener>, Option<SocketAddr>) {
 
 /// 設定をプロセス全体に置き、`.env` の監視スレッドを起こす。
 fn start_reload(config: Config) -> (Arc<reload::Live>, Sweeper) {
+    // 追跡リングの使用有無を初期設定に合わせる (T45.8)
+    proxy_server::trace::set_enabled(config.trace_client.is_some());
     let live = reload::Live::new(config);
     // 接続プールの掃除は専用スレッドを立てず、.env の監視スレッドの一巡ごとに行う
     let sweeper: Arc<std::sync::OnceLock<Arc<Upstream>>> = Arc::new(std::sync::OnceLock::new());
     let _reload = {
         let sweeper = Arc::clone(&sweeper);
+        let live_trace = Arc::clone(&live);
         reload::spawn(Arc::clone(&live), move || {
+            proxy_server::trace::set_enabled(live_trace.config().trace_client.is_some());
             if let Some(up) = sweeper.get() {
                 let n = up.pool.sweep();
                 if n > 0 {
@@ -276,6 +286,25 @@ fn build_upstream(
     pool
 }
 
+/// パニックによる異常終了の直前に詳細メモリ内訳と直近ログ末尾を `.recent` へ退避するフックを張る (T45.73)。
+fn install_panic_flush(cache: &Arc<Cache>, metrics: &Arc<Metrics>, store: &Option<Arc<Store>>) {
+    let Some(st) = store.clone() else {
+        return;
+    };
+    let m = Arc::clone(metrics);
+    let c = Arc::clone(cache);
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".to_string());
+        log_error!(None, "panic at {}: {}", loc, info);
+        st.emergency_flush(&m, &c, &format!("panic@{loc}"));
+        prev(info);
+    }));
+}
+
 /// 停止シグナルの後始末 (`/snapshot` を 1 枚撮り、統計と個票を書き、`/profile?res=60` を隣に書き、ballast を空にする)。
 fn install_shutdown(
     config: &Config,
@@ -336,162 +365,6 @@ fn install_shutdown(
             }
         }),
     );
-}
-
-/// 起動ログ (待ち受け・出来事の `start`・設定ファイル・キャッシュ・締め切りと上限・許可の一覧)。
-fn log_startup(config: &Config, listeners: &[TcpListener], cache: &Cache) {
-    log_listening(config, listeners);
-    log_cache(cache);
-    log_limits(config);
-}
-
-/// 待ち受けの 1 行、出来事の時系列の 1 件目、設定ファイル。
-fn log_listening(config: &Config, listeners: &[TcpListener]) {
-    log_info!(
-        None,
-        // 版を先頭に出す: デプロイ先でどのコミットが動いているかをログだけでも
-        // 追えるようにするため (同じ文字列が `-V` と `/status` の `version` に出る。T12.6)。
-        // 待ち受けのあとの backlog は T14.47 (128 では足りないことがあるので、効いている値が
-        // ログだけで分かるようにする。カーネルは somaxconn で頭打ちにする)
-        "rust-http-proxy {} listening on {} (backlog {}, log level: {})",
-        proxy_server::VERSION,
-        listeners
-            .iter()
-            .map(net::describe_listener)
-            .collect::<Vec<_>>()
-            .join(", "),
-        config.listen_backlog,
-        log::current_level().as_str().trim()
-    );
-    // 出来事の時系列の 1 件目 (`/events`。T14.11)。再デプロイの時刻を
-    // `since_start_secs` から逆算しなくて済むように、版と設定の要約をここで残す。
-    // **ホストの起動ごとに変わる `boot_id` の先頭 12 文字も載せる** (T24.0): 1 件の枠は 128 B で
-    // 全体 (36 文字) は入らず末尾の設定が切れてしまうので、同じ起動かどうかが分かる先頭だけにする
-    // (全体と、ホストの再起動の切り分けは `/status` の `boot.id`)。
-    let boot = match server_boot_id() {
-        Some(id) => format!(" boot {}", id.chars().take(12).collect::<String>()),
-        None => String::new(),
-    };
-    proxy_server::events::push(
-        proxy_server::events::EventKind::Start,
-        &format!(
-            "version {} on port {}{} (profile {}, cache {}, timeout {}s, max conns {})",
-            proxy_server::VERSION,
-            config.port,
-            boot,
-            if config.lite { "lite" } else { "default" },
-            if config.cache.enabled { "on" } else { "off" },
-            config.timeout.as_secs(),
-            config.max_conns,
-        ),
-    );
-    if let Some(path) = proxy_server::envfile::loaded_path() {
-        log_info!(
-            None,
-            "settings file {} loaded ({} variables; file values override the real environment)",
-            path.display(),
-            proxy_server::envfile::loaded_count()
-        );
-    }
-}
-
-/// キャッシュの予算 (と Pterodactyl の割り当て)。
-fn log_cache(cache: &Cache) {
-    // 設定ではなくキャッシュの側から読む (既定の候補を開けずに次の候補へ回ったとき、
-    // `dir` は開けた方になっている。T36.10)
-    let c = cache.config();
-    log_info!(
-        None,
-        "cache: {} (memory {}, disk {}, reserve {}, probe every {}s, dir {}, default TTL {}s, max object {} MiB)",
-        if c.enabled { "enabled" } else { "disabled" },
-        c.mem_limit,
-        c.disk_limit,
-        c.reserve,
-        c.probe_interval.as_secs(),
-        c.dir.display(),
-        c.default_ttl.as_secs(),
-        c.max_object_size / MIB
-    );
-    if c.pterodactyl {
-        log_info!(
-            None,
-            "Pterodactyl detected (memory allocation {}, disk quota {})",
-            c.mem_alloc
-                .map(|m| format!("{} MiB", m / MIB))
-                .unwrap_or_else(|| "unknown".to_string()),
-            format!(
-                "{} under {}",
-                cache.disk_quota(),
-                c.quota_root
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            )
-        );
-    }
-}
-
-/// 締め切り・上限・許可の一覧。
-fn log_limits(config: &Config) {
-    log_info!(
-        None,
-        "timeout: {}s, keep-alive: {}s, origin pool: {} per host, DNS cache: {}s (keep-warm {}), canary: {} (every {}s), IPv6: {}",
-        config.timeout.as_secs(),
-        config.keepalive.as_secs(),
-        config.pool_per_host,
-        config.dns_ttl.as_secs(),
-        if config.dns_warm.is_zero() {
-            "off".to_string()
-        } else {
-            format!("{}s", config.dns_warm.as_secs())
-        },
-        if config.stats_persist {
-            config.canary.clone()
-        } else {
-            format!("{} (no history thread)", config.canary)
-        },
-        config.canary_secs.as_secs(),
-        if config.ipv6 {
-            "on"
-        } else {
-            "off (PROXY_IPV6=on to enable)"
-        }
-    );
-    // 上限の根拠を追えるように、決まった値と元になった記述子の上限を出す (T8.5)
-    log_info!(
-        None,
-        "max connections: {} (open file limit {}, {} descriptors per connection)",
-        if config.max_conns == 0 {
-            "unlimited".to_string()
-        } else {
-            config.max_conns.to_string()
-        },
-        nofile_limit()
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "unknown".to_string()),
-        proxy_server::config::FDS_PER_CONN
-    );
-    // 生きている接続スレッドの上限 (T10.5)。上限に達したら仕事は待たせる (捨てない)。
-    // `.env` の再読込で変えられる (T11.6) ので、これは起動時の値
-    log_info!(
-        None,
-        "max connection threads: {}",
-        if config.max_threads == 0 {
-            "unlimited".to_string()
-        } else {
-            config.max_threads.to_string()
-        }
-    );
-    if !config.acl.allow_hosts.is_empty() {
-        log_info!(None, "allowed hosts: {:?}", config.acl.allow_hosts);
-    }
-    if !config.acl.deny_hosts.is_empty() {
-        log_info!(None, "denied hosts: {:?}", config.acl.deny_hosts);
-    }
-    // 読めた項目をそのまま出す (書き損じた項目は消えているので、ここで気づける。T14.18)
-    if !config.allow_clients.is_empty() {
-        log_info!(None, "allowed clients: {}", config.allow_clients);
-    }
 }
 
 /// 接続の受け口を立てて回す (最後の 1 つの待ち受けはこのスレッドで回すので、戻らない)。
@@ -587,120 +460,5 @@ fn start_park(
         }
     } else {
         None
-    }
-}
-
-/// 起動ログ用に `RLIMIT_NOFILE` の soft limit を引く (読めない環境では `None`)。
-fn nofile_limit() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        proxy_server::sys::max_open_files()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
-/// ホスト (カーネル) の起動ごとに変わる識別子 (`/proc/sys/kernel/random/boot_id`。T24.0)。
-///
-/// **ホストの再起動とプロセスだけの再起動を切り分ける**ために、起動の出来事の文面と
-/// `/status` の `boot.id` に載せる。読めない環境は `None` (どちらも `null` / 文面から省く)。
-fn server_boot_id() -> Option<String> {
-    #[cfg(target_os = "linux")]
-    {
-        proxy_server::sys::boot_id()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
-}
-
-/// 最初の https:// オリジンで OpenSSL を読んだ結果を 1 行 (T32.5)。起動で読んでいたときと同じ文面。
-fn log_tls_loaded(r: &Result<Option<String>, String>) {
-    match r {
-        Ok(Some(version)) => log_info!(None, "TLS: {} loaded", version),
-        Ok(None) => log_warn!(
-            None,
-            "TLS: libssl not found; https:// origins are unavailable"
-        ),
-        Err(e) => log_error!(
-            None,
-            "TLS setup failed: {}; https:// origins are unavailable",
-            e
-        ),
-    }
-}
-
-/// 待ち受けアドレスを「自分に繋ぎに行けるアドレス」に直す (T14.43)。
-///
-/// `0.0.0.0` / `[::]` で待っているときはループバックに読み替える。特定のアドレスで
-/// 待っているならそのアドレスへ繋ぐ (そこが唯一の入口なので、loopback では届かない)。
-fn loopback_target(addr: SocketAddr) -> SocketAddr {
-    if !addr.ip().is_unspecified() {
-        return addr;
-    }
-    match addr {
-        SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::LOCALHOST, addr.port())),
-        SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::LOCALHOST, addr.port())),
-    }
-}
-
-/// 起動時の自己ベンチを 1 回だけ回す (`PROXY_SELF_BENCH=on`。T14.43)。
-///
-/// 待ち受けが accept を始めるのを少しだけ待ってから、**loopback だけで 3 秒**
-/// (内蔵のオリジンへ forward 8 並列 1.5 秒 + CONNECT 8 並列 1.5 秒)。外へは 1 バイトも出さない。
-/// 結果は `/status` の `self_bench` と `/events` の `start` に残る。
-///
-/// **測っている間だけログ水準を warn に下げる**: 既定プロファイル (info) のままだと
-/// アクセスログが数万行出て、コンソールにも CPU/要求 にも乗ってしまう (1 行 7.2 us。T10.10)。
-/// `docs/status.md` の表も warn で測ってあるので、下げた方が**同じ物差し**になる。
-fn run_self_bench(addr: SocketAddr) {
-    // accept ループが回り出すのを待つ (待ち受けは既に開いているので、繋ぎに行っても
-    // 取りこぼしはしない。測る前の 100 ms は起動直後のばたつきを避けるためのもの)
-    thread::sleep(std::time::Duration::from_millis(100));
-    let level = log::current_level();
-    if level > log::Level::Warn {
-        log::set_level(log::Level::Warn);
-    }
-    let report = proxy_server::selfbench::run(addr, &|ports| {
-        proxy_server::acl::set_self_bench_ports(ports)
-    });
-    log::set_level(level);
-    log_info!(None, "{}", report.summary());
-    // 出来事の時系列にも 1 件 (種類は増やさず、起動の `start` に添える。T14.11 / T14.43)
-    proxy_server::events::push(proxy_server::events::EventKind::Start, &report.summary());
-}
-
-#[cfg(test)]
-mod tests {
-    use super::loopback_target;
-    use std::net::SocketAddr;
-
-    fn addr(s: &str) -> SocketAddr {
-        s.parse().unwrap()
-    }
-
-    /// T34.59: 全部のアドレスで待っているときだけループバックに読み替え、ポートは保つ。
-    #[test]
-    fn an_unspecified_listener_is_reached_over_loopback() {
-        assert_eq!(
-            loopback_target(addr("0.0.0.0:8080")),
-            addr("127.0.0.1:8080")
-        );
-        assert_eq!(loopback_target(addr("[::]:8443")), addr("[::1]:8443"));
-    }
-
-    #[test]
-    fn a_specific_listener_is_reached_at_its_own_address() {
-        for a in [
-            "192.0.2.7:3128",
-            "127.0.0.2:80",
-            "[2001:db8::1]:8080",
-            "[::1]:1",
-        ] {
-            assert_eq!(loopback_target(addr(a)), addr(a), "{a}");
-        }
     }
 }

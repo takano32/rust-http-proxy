@@ -15,6 +15,7 @@ mod fetch;
 mod overrides;
 mod parse;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -158,29 +159,40 @@ pub(crate) fn walk(host: &str, mut f: impl FnMut(&str) -> bool) -> bool {
     }
 }
 
+/// ホスト名の末尾 `.` を落とし、ASCII 大文字があるときだけ小文字化する (T45.41)。
+#[inline]
+fn normalize_host(host: &str) -> Cow<'_, str> {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(trimmed.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(trimmed)
+    }
+}
+
 /// ホストの判定 (数えない)。`host` はポートなし。
 pub fn check(host: &str) -> Verdict {
-    // 一覧も上書きも空なら (既定の設定と `--lite` がこれ)、小文字化した `String` も作らずに抜ける。
-    // ここは素通しの経路でも要求ごとに 1 回通る
-    if SET.read_locked().as_ref().is_none_or(|s| s.is_empty()) && overrides::is_empty() {
+    // T45.41: `SET.read_locked()` は 1 回だけ取り、上書き 0 件なら `OVERRIDES` のロックも省く
+    let guard = SET.read_locked();
+    let set = guard.as_ref().filter(|s| !s.is_empty());
+    let has_overrides = !overrides::is_empty();
+    if set.is_none() && !has_overrides {
         return Verdict::Clear;
     }
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = normalize_host(host);
     if host.is_empty() {
         return Verdict::Clear;
     }
-    match overrides::lookup(&host) {
-        Some(true) => return Verdict::OverrideBlock,
-        Some(false) => return Verdict::OverrideAllow,
-        None => {}
+    if has_overrides {
+        match overrides::lookup(&host) {
+            Some(true) => return Verdict::OverrideBlock,
+            Some(false) => return Verdict::OverrideAllow,
+            None => {}
+        }
     }
-    let guard = SET.read_locked();
-    let Some(set) = guard.as_ref() else {
+    let Some(set) = set else {
         return Verdict::Clear;
     };
-    if set.is_empty() {
-        return Verdict::Clear;
-    }
     let exempt = EXEMPT.read_locked();
     verdict(set, &exempt, &host)
 }
@@ -307,7 +319,7 @@ fn load_url(url: &str, upstream: &Upstream, timeout: Duration, fetch_url: bool) 
             Ok(body) => {
                 let body = String::from_utf8_lossy(&body).into_owned();
                 if let Some(p) = &cache
-                    && let Err(e) = std::fs::write(p, &body)
+                    && let Err(e) = write_atomic(p, &body)
                 {
                     log_warn!(None, "blocklist: could not save {}: {}", p.display(), e);
                 }
@@ -338,6 +350,22 @@ fn load_url(url: &str, upstream: &Upstream, timeout: Duration, fetch_url: bool) 
         fetched_now,
         error,
     }
+}
+
+/// 一時ファイルへ書いてから `rename` で差し替える原子的保存 (T45.42)。
+fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(format!(".tmp.{}", std::process::id()));
+    let tmp_path = PathBuf::from(tmp);
+    if let Err(e) = std::fs::write(&tmp_path, content) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// 次に URL を取りに行く基準の時刻 (`State::fetched_at`)。監視スレッドは
@@ -528,117 +556,4 @@ pub fn status_json() -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    /// グローバルな SET / OVERRIDES を触るテストを直列にする
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// T34.64: 取れたら組み直した時刻、失敗なら RETRY 後、取りに行かなければ前のまま。
-    #[test]
-    fn the_next_fetch_time_has_three_forms() {
-        let day = Duration::from_secs(86_400);
-        assert_eq!(next_fetch_at(true, true, 1_000, 1_001, day, 5), 1_000);
-        assert_eq!(
-            next_fetch_at(false, true, 1_000, 200_000, day, 5),
-            200_000 - 86_400 + RETRY.as_secs()
-        );
-        // 起動直後の時刻が refresh より小さくても溢れない
-        assert_eq!(next_fetch_at(false, true, 10, 10, day, 5), RETRY.as_secs());
-        assert_eq!(next_fetch_at(false, false, 1_000, 1_001, day, 5), 5);
-    }
-
-    /// T34.64: 対象外が一覧より先、一覧は親ドメインでも当たる。鍵は取らない。
-    #[test]
-    fn the_verdict_reads_the_exemptions_before_the_list() {
-        let set = parse(
-            "0.0.0.0 tracker.example
-exact.example.com
-",
-        );
-        let exempt = vec!["*.safe.tracker.example".to_string()];
-        assert_eq!(verdict(&set, &exempt, "tracker.example"), Verdict::Listed);
-        assert_eq!(
-            verdict(&set, &exempt, "cdn.tracker.example"),
-            Verdict::Listed
-        );
-        assert_eq!(
-            verdict(&set, &exempt, "x.safe.tracker.example"),
-            Verdict::Exempt
-        );
-        assert_eq!(
-            verdict(&set, &exempt, "safe.tracker.example"),
-            Verdict::Exempt
-        );
-        assert_eq!(verdict(&set, &exempt, "example.com"), Verdict::Clear);
-        assert_eq!(verdict(&set, &[], "sub.exact.example.com"), Verdict::Listed);
-        // 一覧に無いホストでも対象外に合えば Exempt (呼ぶ側は一覧が空でないときだけ呼ぶ)
-        assert_eq!(
-            verdict(&set, &["other.org".into()], "other.org"),
-            Verdict::Exempt
-        );
-    }
-
-    #[test]
-    fn parses_hosts_and_plain_formats() {
-        let set = parse(
-            "# comment\n127.0.0.1 localhost\n0.0.0.0 ads.example.com # trailing\n0.0.0.0 a.tracker.net b.tracker.net\n::1 ip6-localhost\nplain.example.org\nbad host name\n",
-        );
-        assert!(set.contains("ads.example.com"));
-        assert!(set.contains("a.tracker.net") && set.contains("b.tracker.net"));
-        assert!(set.contains("plain.example.org"));
-        assert!(!set.contains("localhost") && !set.contains("ip6-localhost"));
-        assert_eq!(set.len(), 4);
-    }
-
-    #[test]
-    fn overrides_win_over_the_list_and_expire() {
-        let _g = TEST_LOCK.lock().unwrap();
-        *SET.write().unwrap() = Some(Arc::new(parse("0.0.0.0 tracker.example\n")));
-        assert_eq!(check("cdn.tracker.example"), Verdict::Listed);
-        set_override("tracker.example", false, Duration::from_secs(60));
-        assert_eq!(check("cdn.tracker.example"), Verdict::OverrideAllow);
-        assert!(!is_blocked("tracker.example"));
-        let o = set_override("Fresh.Example.", true, Duration::ZERO);
-        assert_eq!(o.host, "fresh.example");
-        assert_eq!(o.expires, 0);
-        assert_eq!(check("www.fresh.example"), Verdict::OverrideBlock);
-        assert!(is_blocked("www.fresh.example"));
-        assert_eq!(overrides().len(), 2);
-        assert!(clear_override("fresh.example"));
-        assert!(!clear_override("fresh.example"));
-        // 期限切れは無視される
-        overrides::expire_all_for_test();
-        assert_eq!(check("cdn.tracker.example"), Verdict::Listed);
-        assert!(overrides().is_empty());
-        overrides::clear_all();
-        *SET.write().unwrap() = None;
-    }
-
-    #[test]
-    fn matches_exact_and_parent_domains_with_exemptions() {
-        let _g = TEST_LOCK.lock().unwrap();
-        *SET.write().unwrap() = Some(Arc::new(parse(
-            "0.0.0.0 doubleclick.net\nexact.example.com\n",
-        )));
-        *EXEMPT.write().unwrap() = vec!["*.safe.example.com".into()];
-        assert!(is_blocked("doubleclick.net"));
-        assert!(is_blocked("ad.doubleclick.net"));
-        assert!(is_blocked("Exact.Example.com."));
-        assert!(
-            is_blocked("sub.exact.example.com"),
-            "child of an entry is blocked too"
-        );
-        assert!(
-            !is_blocked("example.com"),
-            "parent of an entry is not blocked"
-        );
-        assert!(!is_blocked("net"));
-        *SET.write().unwrap() = Some(Arc::new(parse("0.0.0.0 safe.example.com\n")));
-        assert!(!is_blocked("x.safe.example.com"), "exempt pattern wins");
-        assert!(!is_blocked("safe.example.com"));
-        *SET.write().unwrap() = None;
-        assert!(!is_blocked("doubleclick.net"));
-    }
-}
+mod tests;

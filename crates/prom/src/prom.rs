@@ -50,31 +50,44 @@ fn stage_metrics(out: &mut String, m: &Metrics) {
     }
 }
 
+/// [`crate::history::WINDOW_BOUNDS_MS`] に対応する秒文字列表記 (`+Inf` 含む。T45.67)。
+///
+/// 毎スクレイプで `format!` によるヒープ確保をしないよう静的に持つ。
+const WINDOW_LE_LABELS: [&str; crate::history::WINDOW_BOUNDS_MS.len() + 1] = [
+    "0.001", "0.002", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5",
+    "+Inf",
+];
+
 /// 12 段のヒストグラム 1 本を書く (区間は `/history` と同じ
 /// [`crate::history::WINDOW_BOUNDS_MS`]、`le` は秒。最後は `+Inf`)。
 /// `labels` が空でなければ `le` の前に置く。
 fn window_histogram(out: &mut String, name: &str, labels: &str, w: &crate::history::Window) {
     let mut cum = 0u64;
-    for (i, &n) in w.buckets.iter().enumerate() {
+    for (&le, &n) in WINDOW_LE_LABELS.iter().zip(w.buckets.iter()) {
         cum += u64::from(n);
-        let le = match crate::history::WINDOW_BOUNDS_MS.get(i) {
-            Some(b) => format!("le=\"{}\"", *b as f64 / 1000.0),
-            None => "le=\"+Inf\"".to_string(),
-        };
-        let l = if labels.is_empty() {
-            le
+        if labels.is_empty() {
+            let _ = writeln!(out, "sorahost_{}_bucket{{le=\"{}\"}} {}", name, le, cum);
         } else {
-            format!("{},{}", labels, le)
-        };
-        line(out, &format!("{}_bucket", name), &l, cum);
+            let _ = writeln!(
+                out,
+                "sorahost_{}_bucket{{{},le=\"{}\"}} {}",
+                name, labels, le, cum
+            );
+        }
     }
-    line(
-        out,
-        &format!("{}_sum", name),
-        labels,
-        w.ms_sum as f64 / 1000.0,
-    );
-    line(out, &format!("{}_count", name), labels, w.count);
+    if labels.is_empty() {
+        let _ = writeln!(out, "sorahost_{}_sum {}", name, w.ms_sum as f64 / 1000.0);
+        let _ = writeln!(out, "sorahost_{}_count {}", name, w.count);
+    } else {
+        let _ = writeln!(
+            out,
+            "sorahost_{}_sum{{{}}} {}",
+            name,
+            labels,
+            w.ms_sum as f64 / 1000.0
+        );
+        let _ = writeln!(out, "sorahost_{}_count{{{}}} {}", name, labels, w.count);
+    }
 }
 
 /// ラベル値のエスケープ (RFC: `\`、`"`、改行)。
@@ -139,7 +152,8 @@ pub fn render(m: &Metrics, cache: Option<&Cache>, conc: Concurrency) -> String {
     // ホストと接続元の上位は 1 回だけ取って渡す (数え物とヒストグラムの 2 つの節で使う)
     let hosts: Vec<_> = m.hosts_sorted().into_iter().take(100).collect();
     tables::host_metrics(&mut out, &hosts);
-    let clients: Vec<_> = m.clients_sorted().into_iter().take(100).collect();
+    let mut clients = Vec::with_capacity(100);
+    m.visit_top_clients(100, |k, s| clients.push((k.to_string(), s.clone())));
     tables::client_metrics(&mut out, &clients);
     tables::host_duration_metrics(&mut out, &hosts);
 

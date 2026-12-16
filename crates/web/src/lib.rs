@@ -62,4 +62,28 @@ mod tests {
             }
         }
     }
+
+    /// T45.70: `dashboard.html` と `inspect.html` が非表示タブでのポーリング停止
+    /// (`document.hidden` / `visibilitychange`) と多重発火防止 (`inFlight`) を備えていること。
+    #[test]
+    fn pollers_guard_hidden_tabs_and_in_flight_requests() {
+        for (name, html) in [
+            ("dashboard.html", DASHBOARD_HTML),
+            ("inspect.html", INSPECT_HTML),
+        ] {
+            assert!(
+                html.contains("function makePoller("),
+                "{name} missing makePoller"
+            );
+            assert!(html.contains("inFlight"), "{name} missing inFlight guard");
+            assert!(
+                html.contains("document.hidden"),
+                "{name} missing document.hidden check"
+            );
+            assert!(
+                html.contains("visibilitychange"),
+                "{name} missing visibilitychange listener"
+            );
+        }
+    }
 }

@@ -933,8 +933,6 @@ function nearWaitKpi(j){
     detail:'RTT < 100 ms の CONNECT '+fmtNum(v.length)+' 本 · p95 '+fmtMsFine(q(0.95))};
 }
 var nearWait=null;
-function pollNear(){if($('pause').checked)return;
-  fetchJson('/recent?rtt_client=lt100&n=500').then(function(j){nearWait=nearWaitKpi(j)}).catch(function(){nearWait=null})}
 // KPI「今日の SLO」に出す値を選ぶ (T14.50)。`j` は `/slo` の応答。**DOM には触らない**
 // (check-dashboard.js が動かす)。`/slo` を持たない版では `null` を返し、カードごと出さない。
 function sloKpi(j){
@@ -1195,28 +1193,43 @@ function renderSettings(st){
   el.className='banner'+(st.error?' bad':'');el.innerHTML=parts.join('<br>');el.hidden=false;
 }
 function fetchJson(u){return fetch(u,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})}
-function pollStatus(){if($('pause').checked)return;fetchJson('/status').then(function(s){renderStatus(s);ok(true,'更新 '+new Date().toLocaleTimeString())}).catch(function(e){ok(false,'取得失敗: '+e.message)})}
+// 非表示タブでのポーリング停止と、前の fetch 完了前の多重発火防止 (T45.70)
+function makePoller(fn){
+  var inFlight=false;
+  return function(){
+    if($('pause').checked||document.hidden||inFlight)return;
+    inFlight=true;
+    var done=function(){inFlight=false};
+    try{Promise.resolve(fn()).then(done,done)}catch(e){inFlight=false;throw e}
+  };
+}
+var pollNear=makePoller(function(){
+  return fetchJson('/recent?rtt_client=lt100&n=500').then(function(j){nearWait=nearWaitKpi(j)}).catch(function(){nearWait=null})});
+var pollStatus=makePoller(function(){
+  return fetchJson('/status').then(function(s){renderStatus(s);ok(true,'更新 '+new Date().toLocaleTimeString())}).catch(function(e){ok(false,'取得失敗: '+e.message)})});
 // 「悪いホスト」の 2 枚だけは **30 秒に 1 回** (2 秒ごとに足すとプロキシ側の仕事が 2 倍になる)
-function pollBad(){if($('pause').checked)return;
-  ['errors','dns'].forEach(function(k,i){fetchJson('/status?sort='+k).then(function(s){badLists[i]=s.hosts||[];renderBad()}).catch(function(){})});
+var pollBad=makePoller(function(){
+  var ps=['errors','dns'].map(function(k,i){return fetchJson('/status?sort='+k).then(function(s){badLists[i]=s.hosts||[];renderBad()}).catch(function(){})});
   // 起動からの要約 (KPI「名前解決」の失敗の割合。T32.17)。次の `/status` (2 秒ごと) で描き直す
-  fetchJson('/history?summary=1&since=restart').then(function(j){dnsSum=j}).catch(function(){})}
+  ps.push(fetchJson('/history?summary=1&since=restart').then(function(j){dnsSum=j}).catch(function(){}));
+  return Promise.all(ps)});
 // SLO の達成率は **30 秒に 1 回** (1 日の達成率は 5 秒では動かない。T14.50)。
-function pollSlo(){if($('pause').checked)return;
-  fetchJson('/slo?days=7').then(renderSlo).catch(function(){$('slocard').hidden=true})}
+var pollSlo=makePoller(function(){
+  return fetchJson('/slo?days=7').then(renderSlo).catch(function(){$('slocard').hidden=true})});
 // 個票は 5 秒ごとに 2 本 (`/errors` は 20 件、`/connections` は今の一覧。T13.4)
-function pollRecent(){if($('pause').checked)return;
-  fetchJson('/errors?n=20').then(renderErrors).catch(function(){});
-  fetchJson('/connections').then(renderConns).catch(function(){});}
+var pollRecent=makePoller(function(){
+  return Promise.all([
+    fetchJson('/errors?n=20').then(renderErrors).catch(function(){}),
+    fetchJson('/connections').then(renderConns).catch(function(){})])});
 // プロファイルは 5 秒ごと (`/history` と同じ範囲の選択に合わせる。T14.3)
-function pollEvents(){if($('pause').checked)return;fetchJson('/events?n=200').then(renderEvents).catch(function(){});}
-function pollProfile(){if($('pause').checked)return;
+var pollEvents=makePoller(function(){return fetchJson('/events?n=200').then(renderEvents).catch(function(){})});
+var pollProfile=makePoller(function(){
   var res=$('range').value==='5'?5:60;
-  fetchJson('/profile?res='+res).then(renderProfile).catch(function(){});}
-function pollHistory(){if($('pause').checked)return;fetchJson('/history?res='+$('range').value).then(function(h){
+  return fetchJson('/profile?res='+res).then(renderProfile).catch(function(){})});
+var pollHistory=makePoller(function(){return fetchJson('/history?res='+$('range').value).then(function(h){
   interval=h.interval_secs||5;bounds=h.bounds_ms||[];causes=h.causes||[];hist=toSamples(h);
   // カーネルの窓は**標本とは別の配列** (`res=3600` は null = この解像度には無い)
-  kern=toKernel(h);redraw()}).catch(function(){})}
+  kern=toKernel(h);redraw()}).catch(function(){})});
 $('range').addEventListener('change',function(){hist=[];kern=[];pollHistory();pollProfile()});
 try{var savedRange=localStorage.getItem('range');if(savedRange)$('range').value=savedRange}catch(e){}
 $('range').addEventListener('change',function(){try{localStorage.setItem('range',$('range').value)}catch(e){}});
@@ -1227,7 +1240,9 @@ $('btn-purge').addEventListener('click',function(){var u=$('url').value.trim();i
 $('btn-purge-all').addEventListener('click',function(){if(!confirm('キャッシュを全部消します。よろしいですか？'))return;
   fetchJson('/purge?all=1').then(function(j){$('out').textContent=JSON.stringify(j,null,2);pollStatus()}).catch(function(e){$('out').textContent=e.message})});
 window.addEventListener('resize',redraw);
-pollStatus();pollHistory();pollBad();pollRecent();pollProfile();pollSlo();pollEvents();pollNear();setInterval(pollNear,30000);setInterval(pollEvents,30000);setInterval(pollStatus,2000);setInterval(pollHistory,5000);setInterval(pollBad,30000);setInterval(pollRecent,5000);setInterval(pollProfile,30000);setInterval(pollSlo,30000);
+function pollAll(){pollStatus();pollHistory();pollBad();pollRecent();pollProfile();pollSlo();pollEvents();pollNear()}
+if(document.addEventListener)document.addEventListener('visibilitychange',function(){if(!document.hidden)pollAll()});
+pollAll();setInterval(pollNear,30000);setInterval(pollEvents,30000);setInterval(pollStatus,2000);setInterval(pollHistory,5000);setInterval(pollBad,30000);setInterval(pollRecent,5000);setInterval(pollProfile,30000);setInterval(pollSlo,30000);
 })();
 </script>
 </body>

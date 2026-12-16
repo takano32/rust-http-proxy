@@ -24,6 +24,8 @@ mod listen;
 mod negative;
 
 #[cfg(test)]
+mod ipv6_measure_tests;
+#[cfg(test)]
 mod ipv6_tests;
 #[cfg(test)]
 mod tests;
@@ -49,5 +51,5 @@ use listen::{DEFAULT_BACKLOG_CAP, bind_all_with};
 pub use listen::{bind_all, default_backlog, describe_listener};
 pub use negative::{
     DEFAULT_CONNECT_NEGATIVE, connect_negative_counters, connect_negative_status_json, is_skipped,
-    set_connect_negative,
+    set_connect_negative, sweep_connect_negative,
 };

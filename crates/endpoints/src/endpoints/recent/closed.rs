@@ -5,8 +5,8 @@
 
 use std::fmt::Write as _;
 
-use super::super::{next_offset, offset_param, param, parse_query};
-use super::{Endpoint, MAX_BODY, array_within_budget, num_param, persisted, str_param};
+use super::super::{next_offset, num_param_in, offset_param_in, param, parse_query, str_param_in};
+use super::{Endpoint, MAX_BODY, array_within_budget_fn, persisted};
 use crate::metrics::SCHEMA_HEAD;
 use crate::recent::{MAX_RECENT, RecentEntry};
 
@@ -112,17 +112,18 @@ pub(super) fn recent_within(
     query: Option<&str>,
     limit: usize,
 ) -> (u16, &'static str, String) {
-    let n = num_param(query, "n", 200, MAX_RECENT);
-    let offset = offset_param(query, MAX_RECENT);
-    let since = param(&parse_query(query.unwrap_or("")), "since")
+    let params = parse_query(query.unwrap_or(""));
+    let n = num_param_in(&params, "n", 200, MAX_RECENT);
+    let offset = offset_param_in(&params, MAX_RECENT);
+    let since = param(&params, "since")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
-    let client = str_param(query, "client");
-    let sort = RecentSort::from_param(&str_param(query, "sort"));
+    let client = str_param_in(&params, "client");
+    let sort = RecentSort::from_param(str_param_in(&params, "sort"));
     // 接続元の RTT で 2 集団に割る (T29.18。NAT の向こうの近い利用者と遠い利用者)
-    let rtt_client = RttClient::from_param(&str_param(query, "rtt_client"));
+    let rtt_client = RttClient::from_param(str_param_in(&params, "rtt_client"));
     // 絞りはリングの鍵の内側で済ませる (2,000 件を複製してから捨てない)
-    let (mut rows, total) = ep.metrics.closed.select(since, &client);
+    let (mut rows, total) = ep.metrics.closed.select(since, client);
     if rtt_client != RttClient::Any {
         rows.retain(|e| rtt_client.keeps(e));
     }
@@ -137,11 +138,10 @@ pub(super) fn recent_within(
     let mut out = String::with_capacity(8192);
     out.push_str(SCHEMA_HEAD);
     out.push_str("\"recent\":");
-    let (shown, cut) = array_within_budget(
-        &mut out,
-        rows.iter().skip(offset).take(n).map(RecentEntry::to_json),
-        limit,
-    );
+    let (shown, cut) =
+        array_within_budget_fn(&mut out, rows.iter().skip(offset).take(n), limit, |o, e| {
+            o.push_str(&e.to_json())
+        });
     // 新しい欄は**末尾**に足す (既存の鍵の順は変えない)
     let _ = write!(
         out,
@@ -154,7 +154,7 @@ pub(super) fn recent_within(
         total,
         sort.name(),
         since,
-        crate::json::escape(&client),
+        crate::json::escape(client),
         persisted(ep),
         ep.metrics.closed.restored(),
         cut,

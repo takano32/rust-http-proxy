@@ -57,10 +57,13 @@ pub const EPOLLIN: u32 = 0x001;
 pub const EPOLLERR: u32 = 0x008;
 pub const EPOLLHUP: u32 = 0x010;
 pub const EPOLLRDHUP: u32 = 0x2000;
+/// 1 回通知したら自動で休眠する (再武装は `EPOLL_CTL_MOD`。T45.71)
+pub const EPOLLONESHOT: u32 = 1 << 30;
 
 const EPOLL_CLOEXEC: c_int = O_CLOEXEC;
 const EPOLL_CTL_ADD: c_int = 1;
 const EPOLL_CTL_DEL: c_int = 2;
+const EPOLL_CTL_MOD: c_int = 3;
 
 /// `epoll_create1(2)` で作った監視の集合。落ちるときに fd を閉じる。
 pub struct Epoll {
@@ -82,6 +85,17 @@ impl Epoll {
         let mut ev = EpollEvent::new(events, token);
         // SAFETY: ev はこの呼び出しの間だけ有効なら良い (カーネルは値を複製する)。
         let r = unsafe { epoll_ctl(self.fd, EPOLL_CTL_ADD, fd, &mut ev) };
+        if r < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// 登録済みの記述子の監視事象と目印を書き換える (`EPOLLONESHOT` の再武装用。T45.71)。
+    pub fn modify(&self, fd: RawFd, events: u32, token: u64) -> io::Result<()> {
+        let mut ev = EpollEvent::new(events, token);
+        // SAFETY: ev はこの呼び出しの間だけ有効なら良い (カーネルは値を複製する)。
+        let r = unsafe { epoll_ctl(self.fd, EPOLL_CTL_MOD, fd, &mut ev) };
         if r < 0 {
             return Err(io::Error::last_os_error());
         }

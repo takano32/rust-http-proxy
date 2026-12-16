@@ -145,11 +145,16 @@ fn retry_after_stale(
 }
 
 /// 解決済みのアドレス列に Happy Eyeballs で接続する (`host` はホストごとの記憶の鍵。空なら覚えない)。
+///
+/// IPv6 無効 (`PROXY_IPV6=off`) 時は `usable_family` で IPv4 候補のみを残し、
+/// IPv4 候補が無ければ `NotFound` エラーを返す (T45.35)。
 pub fn connect_resolved(
     host: &str,
     addrs: Vec<SocketAddr>,
     timeout: Duration,
 ) -> io::Result<TcpStream> {
+    let addrs = usable_family(addrs, ipv6_enabled())
+        .map_err(|msg| io::Error::new(io::ErrorKind::NotFound, msg))?;
     // 候補が 1 つなら並べ替えも記憶も要らない (熱い経路。ここでは鍵を取らない)
     let preferred = (addrs.len() > 1)
         .then(|| crate::dns::preferred_family(host))
@@ -198,5 +203,33 @@ mod tests {
         ] {
             assert!(!stale_retryable(&io::Error::from(kind)), "{:?}", kind);
         }
+    }
+
+    /// T45.35: `ipv6_enabled() == false` 時は `connect_resolved` でも IPv6 候補を除外し、
+    /// IPv4 混在なら IPv4 のみへ接続し、IPv6 のみなら `NotFound` エラーを返す。
+    #[test]
+    fn connect_resolved_respects_ipv6_disabled() {
+        let _lock = crate::net::IPV6_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::net::set_ipv6_enabled(false);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let v4_addr = listener.local_addr().unwrap();
+        let v6_addr: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+
+        // IPv6 + IPv4 混在: IPv6 を除外して IPv4 へ即座に接続できる
+        let stream = connect_resolved("", vec![v6_addr, v4_addr], Duration::from_secs(2))
+            .expect("IPv4 候補で接続成功");
+        assert!(stream.peer_addr().unwrap().is_ipv4());
+        drop(stream);
+
+        // IPv6 のみ: NotFound エラー (`PROXY_IPV6=on` の案内つき)
+        let err = connect_resolved("", vec![v6_addr], Duration::from_secs(2))
+            .expect_err("IPv6 無効時に IPv6 のみなら失敗");
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("PROXY_IPV6=on"), "{err}");
+
+        crate::net::set_ipv6_enabled(true);
     }
 }

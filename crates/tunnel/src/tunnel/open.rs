@@ -204,18 +204,16 @@ fn refuse_connect(
     // `Date` と `Content-Length: 0` も付ける (RFC 9110 §6.6.1・§8.6。T32.15。T29.9 の漏れ)
     let mut head = [0u8; crate::httpdate::ERROR_HEAD_MAX];
     let _ = client.write_all(crate::httpdate::error_head(code, reason, &mut head));
-    let detail = Detail::of_connect(
-        a.started.elapsed(),
-        Some(Failure::from_io(e)),
-        stages,
-        dns_before,
-    );
+    // T45.28: 経過時間は 1 回だけ読み、統計・個票・アクセスログで同一の値を使い回す
+    let elapsed = a.started.elapsed();
+    let detail = Detail::of_connect(elapsed, Some(Failure::from_io(e)), stages, dns_before);
+    let host_key = ConnectKey::new(a.addr_str);
     // 読んだ壁時計は接続元の個票にも渡す (要求 1 本で 1 回。T34.146)
     let now = a.metrics.record_host_detail(
-        &format!("connect://{}", a.addr_str),
+        host_key.as_str(),
         HostOutcome::Error,
         0,
-        Some(a.started.elapsed()),
+        Some(elapsed),
         detail,
     );
     // 個票にも 1 件残す (`/errors`。誰の・いつ・なぜ。T13.4)
@@ -246,10 +244,11 @@ fn refuse_connect(
         0,
         // 繋がらなかったので運んだバイトは上りも下りも無い (T14.26)
         (0, 0),
-        Some(a.started.elapsed()),
+        Some(elapsed),
         Some(a.addr_str),
         now,
     );
+    let mut status_buf = [0u8; 5];
     access(
         a.conn_id,
         &Access {
@@ -257,10 +256,100 @@ fn refuse_connect(
             method: "CONNECT",
             target: a.addr_str,
             version: "HTTP/1.1",
-            status: &code.to_string(),
+            status: fmt_u16(code, &mut status_buf),
             bytes: 0,
-            duration_ms: a.started.elapsed().as_secs_f64() * 1000.0,
+            duration_ms: elapsed.as_secs_f64() * 1000.0,
             cache: "BYPASS",
         },
     );
+}
+
+const CONNECT_SCHEME: &str = "connect://";
+/// DNS 最大長 (253 B) + `:65535` (6 B) + `connect://` (10 B) = 269 B が収まるスタック幅。
+const CONNECT_KEY_STACK: usize = 272;
+
+/// `"connect://{addr}"` を通常長ではスタック上でゼロ確保組み立てするヘルパー (T45.28)。
+#[allow(clippy::large_enum_variant)]
+pub(super) enum ConnectKey {
+    Stack {
+        buf: [u8; CONNECT_KEY_STACK],
+        len: usize,
+    },
+    Heap(String),
+}
+
+impl ConnectKey {
+    pub(super) fn new(addr: &str) -> Self {
+        let total = CONNECT_SCHEME.len() + addr.len();
+        if total <= CONNECT_KEY_STACK {
+            let mut buf = [0u8; CONNECT_KEY_STACK];
+            buf[..CONNECT_SCHEME.len()].copy_from_slice(CONNECT_SCHEME.as_bytes());
+            buf[CONNECT_SCHEME.len()..total].copy_from_slice(addr.as_bytes());
+            Self::Stack { buf, len: total }
+        } else {
+            let mut s = String::with_capacity(total);
+            s.push_str(CONNECT_SCHEME);
+            s.push_str(addr);
+            Self::Heap(s)
+        }
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            Self::Stack { buf, len } => {
+                std::str::from_utf8(&buf[..*len]).expect("connect:// + valid UTF-8 &str")
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+/// `u16` をスタック上で 10 進文字列化する (T45.28: `code.to_string()` のヒープ確保排除)。
+fn fmt_u16(mut n: u16, buf: &mut [u8; 5]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).expect("ASCII decimal digits")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T45.28: 通常長の `connect://` キーはスタック上でゼロ確保生成し、極端に長い場合のみヒープへ逃がす。
+    #[test]
+    fn connect_key_uses_stack_for_normal_hosts_and_falls_back_for_long_ones() {
+        let short = ConnectKey::new("example.com:443");
+        assert!(matches!(short, ConnectKey::Stack { .. }));
+        assert_eq!(short.as_str(), "connect://example.com:443");
+
+        let ipv6 = ConnectKey::new("[2001:db8::1]:443");
+        assert!(matches!(ipv6, ConnectKey::Stack { .. }));
+        assert_eq!(ipv6.as_str(), "connect://[2001:db8::1]:443");
+
+        let exact_max = "a".repeat(CONNECT_KEY_STACK - CONNECT_SCHEME.len());
+        let at_limit = ConnectKey::new(&exact_max);
+        assert!(matches!(at_limit, ConnectKey::Stack { .. }));
+        assert_eq!(at_limit.as_str(), format!("connect://{exact_max}"));
+
+        let over = "b".repeat(CONNECT_KEY_STACK - CONNECT_SCHEME.len() + 1);
+        let heap = ConnectKey::new(&over);
+        assert!(matches!(heap, ConnectKey::Heap(_)));
+        assert_eq!(heap.as_str(), format!("connect://{over}"));
+    }
+
+    /// T45.28: ステータスコードのスタック 10 進変換が `to_string()` と完全一致する。
+    #[test]
+    fn fmt_u16_matches_to_string() {
+        let mut buf = [0u8; 5];
+        for n in [0u16, 1, 9, 10, 200, 502, 504, 999, 1000, 65535] {
+            assert_eq!(fmt_u16(n, &mut buf), n.to_string());
+        }
+    }
 }
