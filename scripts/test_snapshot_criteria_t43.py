@@ -371,3 +371,35 @@ class DeployedConnSplit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestT45RelayBytesNote(unittest.TestCase):
+    """T45.3: 判定表 T43 の 5 行目の表示だけ備考に転送量と中継 CPU/MiB が出る。"""
+
+    def test_window_bytes_and_relay_bytes_text(self):
+        from criteria.t43 import relay_bytes_text, window_bytes
+
+        snap = {
+            "history": {
+                "60": {
+                    "keys": ["t", "bytes"],
+                    "samples": [
+                        [1000, 10 * 1024 * 1024],
+                        [1060, 20 * 1024 * 1024],
+                    ],
+                }
+            }
+        }
+        rows = [(1000, 1, [0, 0, 0], 1.0), (1060, 1, [0, 0, 0], 1.0)]
+        got = window_bytes(snap, rows, 60)
+        self.assertEqual(got, 30 * 1024 * 1024)
+        # bytes 欄が無い古い材料では None を返し備考を省く
+        self.assertIsNone(window_bytes({"history": {"60": {"keys": ["t"], "samples": [[1000]]}}}, rows, 60))
+        self.assertEqual(relay_bytes_text(None, got, 1000, 1000, 1.0), "")
+
+        # 転送量 3 倍・中継 CPU 1.5 倍なら us/MiB は 0.50 倍と出る
+        txt = relay_bytes_text(10 * 1024 * 1024, 30 * 1024 * 1024, 10_000, 15_000, 1.0)
+        self.assertIn("転送量", txt)
+        self.assertIn("3.00 倍", txt)
+        self.assertIn("us/MiB", txt)
+        self.assertIn("0.50 倍", txt)

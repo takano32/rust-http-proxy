@@ -206,6 +206,57 @@ def t41_text(shown, verdict):
     return f"{ratio.group(1)} 倍 ({verdict})" + (f"、値段 (要求 1 本 + 中継 1 秒) {fit.group(1)}" if fit else "")
 
 
+
+def window_bytes(snap, rows, interval):
+    """窓と同じ時間帯の `/history` (`res=60`、無い頭は `res=3600`) から転送バイト合計を返す (T45.3)。無ければ None。"""
+    if not rows or not isinstance(snap, dict):
+        return None
+    hist = snap.get("history")
+    if not isinstance(hist, dict):
+        return None
+    ts = [r[0] for r in rows]
+    t0, t1 = min(ts), max(ts) + interval
+    got = 0
+    seen_any = False
+    covered_from = t1
+    for res_key, step in (("60", 60), ("3600", 3600)):
+        h = hist.get(res_key)
+        if not isinstance(h, dict):
+            continue
+        keys = h.get("keys") or []
+        if "t" not in keys or "bytes" not in keys:
+            continue
+        ti, bi = keys.index("t"), keys.index("bytes")
+        hi = covered_from if res_key == "3600" else t1
+        for smp in h.get("samples") or []:
+            if ti >= len(smp) or bi >= len(smp):
+                continue
+            t = smp[ti]
+            if not isinstance(t, (int, float)):
+                continue
+            if t0 <= t < hi:
+                b = smp[bi] or 0
+                got += b
+                seen_any = True
+                if res_key == "60" and t < covered_from:
+                    covered_from = t
+        if covered_from <= t0:
+            break
+    return got if seen_any and got > 0 else None
+
+
+def relay_bytes_text(b_bytes, a_bytes, b_relay_us, a_relay_us, scale):
+    """T45.3: 前後の転送量 (GB) と中継 CPU/MiB (前の機械に直した us/MiB) を 1 節に組む。"""
+    if not b_bytes or not a_bytes or b_relay_us <= 0 or a_relay_us <= 0:
+        return ""
+    mib = 1024.0 * 1024.0
+    gb_b, gb_a = b_bytes / 1e9, a_bytes / 1e9
+    um_b = b_relay_us / (b_bytes / mib)
+    um_a = (a_relay_us * scale) / (a_bytes / mib)
+    return (f"、転送量 {gb_b:,.1f} → {gb_a:,.1f} GB ({gb_a / gb_b:.2f} 倍)・"
+            f"中継 CPU/MiB {um_b:,.1f} → {um_a:,.1f} us/MiB ({um_a / um_b:.2f} 倍)")
+
+
 def _t43_conn_split(c, th):
     """T43.2: `conn` 役の CPU を、`conn_split` で直に出した 3 つの値段 (要求 1 本・中継 1 秒・空き 1 秒) で前の版と比べる。
 
@@ -261,10 +312,13 @@ def _t43_conn_split(c, th):
     spread = [x for who in ("前", "後") for x in split_spread(*rows[who])]
     worst = max((abs(math.log(x)) for x in spread), default=0.0)
     _, _, shown41, verdict41, _ = _t41_conn_priced(c, th)
+    b_bytes = window_bytes(rows["前"][1], rows["前"][0], rows["前"][2])
+    a_bytes = window_bytes(rows["後"][1], rows["後"][0], rows["後"][2])
+    bytes_note = relay_bytes_text(b_bytes, a_bytes, got["前"]["us"][1], got["後"]["us"][1], scale)
     shown = (f"**{g:.3f}** 倍 (前の機械の値段に直した。前の仕事で {r1:.2f}・後の仕事で {r2:.2f})。"
              f"値段: {price_text(pb, pa)}。仕事: {work_text(got['前'], got['後'])}。"
              f"1 枚の中のぶれ (前と後の 1 枚をそれぞれ前半と後半・1 時間おきに値付けし合った比) は最大 {math.exp(worst):.2f} 倍。"
-             f"表示だけ: T41 の読み方 (回帰で値付けし合う) {t41_text(shown41, verdict41)}")
+             f"表示だけ: T41 の読み方 (回帰で値付けし合う) {t41_text(shown41, verdict41)}{bytes_note}")
     if g < k:
         return (label, limit, shown, MET, src)
     if g <= hi:
