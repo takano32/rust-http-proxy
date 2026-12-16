@@ -143,9 +143,9 @@ fn a_warm_name_is_kept_fresh_while_it_is_not_used() {
     assert!(is_warm(host), "2 回目の使用で warm");
     assert_next_in(host, 3, "warm になった直後");
 
-    // 使われていないが裏で引き直し続ける。無変化が続くので次回予定は 3 -> 6 -> 12 -> 24 秒に伸びる
+    // 使われていないが裏で引き直し続ける。無変化が続くので次回予定は 3 -> 6 -> 12 -> 24 -> 48 秒に伸びる (T45.2)
     for i in 1..=9 {
-        let want_next = 3u64 << (i - 1).min(3);
+        let want_next = 3u64 << (i - 1).min(4);
         warm_due_now(host);
         wait_refreshes(r0 + i);
         assert!(is_warm(host), "{} 回目の引き直しでも warm のまま", i);
@@ -503,5 +503,60 @@ fn refresh_one_is_bounded_by_pool_timeout() {
 
     set_resolver_for_test(None);
     set_timeout(TIMEOUT_DEFAULT);
+    clear();
+}
+
+/// T45.2: 部分重複する回転 CDN プールは `OVERLAP_BACKOFF_CAP` (2 = 4 倍) まで緩やかに伸び、
+/// 重なり 0 の完全切替では即座に 0 へ戻る。
+#[test]
+fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
+    let _guard = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_ttl(Duration::from_secs(60));
+    set_warm_window(Duration::ZERO);
+    set_serve_stale(SERVE_STALE);
+    clear();
+
+    static STEP: AtomicU8 = AtomicU8::new(0);
+    STEP.store(0, Ordering::SeqCst);
+
+    fn resolver(_host: &str, _: u16) -> io::Result<Vec<IpAddr>> {
+        let s = STEP.fetch_add(1, Ordering::SeqCst);
+        match s {
+            // 初期 [1, 2] に対して 1 が重なりつつ 3・4・5 と回転
+            0 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 3])]),
+            1 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 4])]),
+            2 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 5])]),
+            // 完全に別アドレスへ切替 (重なり 0)
+            _ => Ok(vec![IpAddr::from([203, 0, 113, 9])]),
+        }
+    }
+    set_resolver_for_test(Some(resolver));
+
+    let host = "t452-pool.example";
+    put_addrs(
+        host,
+        &[IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 2])],
+        Duration::ZERO,
+    );
+
+    let streak_of = || {
+        TABLE
+            .locked()
+            .as_ref()
+            .and_then(|t| t.get(host))
+            .map(|e| (e.unchanged_streak, e.changes))
+            .unwrap()
+    };
+
+    warm::refresh_one(host, false);
+    assert_eq!(streak_of(), (1, 1), "1 回目の部分重複回転で streak=1・changes=1");
+    warm::refresh_one(host, false);
+    assert_eq!(streak_of(), (2, 2), "2 回目の部分重複回転で上限 2 に到達");
+    warm::refresh_one(host, false);
+    assert_eq!(streak_of(), (2, 3), "3 回目も上限 2 を超えず changes は加算される");
+    warm::refresh_one(host, false);
+    assert_eq!(streak_of(), (0, 4), "重なり 0 の完全切替で即座に 0 に戻る");
+
+    set_resolver_for_test(None);
     clear();
 }

@@ -6,7 +6,7 @@
 
 use super::{
     CHANGES, Entry, MAX_WARM, REFRESH_FAILURES, REFRESH_LATE, REFRESH_LATE_AFTER, REFRESH_US_MAX,
-    REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE, addrs_changed, effective_ttl,
+    REFRESH_US_SUM, REFRESHES, TABLE, OVERLAP_BACKOFF_CAP, WARM_EVICTED, WARM_QUEUE, addrs_changed, addrs_overlap, effective_ttl,
     negative_ttl, pool, sweep_expired_negatives_in, ttl, warm_window,
 };
 use crate::log_warn;
@@ -297,7 +297,15 @@ pub(super) fn refresh_one(key: &str, requested: bool) {
             changed = addrs_changed(&entry.addrs, &addrs);
             entry.changes += u64::from(changed);
             if changed {
-                entry.unchanged_streak = 0;
+                if had_addrs && addrs_overlap(&entry.addrs, &addrs) {
+                    // 回転 CDN プール (旧答えの一部が残る): 完全切替ではないので上限 4 倍 (240 秒) まで緩める (T45.2)
+                    entry.unchanged_streak = entry
+                        .unchanged_streak
+                        .saturating_add(1)
+                        .min(OVERLAP_BACKOFF_CAP);
+                } else {
+                    entry.unchanged_streak = 0;
+                }
             } else if had_addrs {
                 entry.unchanged_streak = entry.unchanged_streak.saturating_add(1);
             }

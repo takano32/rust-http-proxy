@@ -15,13 +15,16 @@ use std::net::IpAddr;
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
-/// 無変化の引き直しが続いたホストの TTL 拡張の上限シフト (`2^3 = 8` 倍。既定 60 秒なら 480 秒。T44.6)。
-const BACKOFF_MAX_SHIFT: u32 = 3;
+/// 無変化の引き直しが続いたホストの TTL 拡張の上限シフト (`2^4 = 16` 倍。既定 60 秒なら 960 秒。T44.6・T45.2)。
+const BACKOFF_MAX_SHIFT: u32 = 4;
+/// 旧答えと部分重複する回転 CDN プールで許す `unchanged_streak` の上限 (`2^2 = 4` 倍。既定 60 秒なら 240 秒。T45.2)。
+pub(super) const OVERLAP_BACKOFF_CAP: u8 = 2;
 
-/// `unchanged_streak` に応じて拡張した有効 TTL (`ttl * 2^min(streak, 3)`。T44.6)。
+/// `unchanged_streak` に応じて拡張した有効 TTL (`ttl * 2^min(streak, 4)`。T44.6・T45.2)。
 ///
-/// 答えが変わり続ける CDN は `unchanged_streak == 0` のまま基本 TTL を保ち、
-/// 無変化の安定したホストだけ `60s -> 120s -> 240s -> 480s` (上限 8 倍) と引き直し間隔を広げる。
+/// 完全切替 (重なり 0) では `unchanged_streak == 0` のまま基本 TTL を保ち、
+/// 部分重複の回転 CDN プールは上限 4 倍 (240 秒)、無変化の安定したホストは
+/// `60s -> 120s -> 240s -> 480s -> 960s` (上限 16 倍) と引き直し間隔を広げる。
 #[inline]
 pub(super) fn effective_ttl(ttl: Duration, unchanged_streak: u8) -> Duration {
     let mult = 1u32 << u32::from(unchanged_streak).min(BACKOFF_MAX_SHIFT);
@@ -366,6 +369,11 @@ pub(super) fn addrs_changed(old: &[IpAddr], new: &[IpAddr]) -> bool {
         return !old.is_empty();
     }
     !new.iter().all(|a| old.contains(a)) || !old.iter().all(|a| new.contains(a))
+}
+
+/// 旧答えと新答えの集合に 1 つ以上の重なりがあるか (回転 CDN プール判定。T45.2)。
+pub(super) fn addrs_overlap(old: &[IpAddr], new: &[IpAddr]) -> bool {
+    old.iter().any(|a| new.contains(a))
 }
 
 /// `Entry::look` の単体試験 (表も時計も経ない。T34.55)。

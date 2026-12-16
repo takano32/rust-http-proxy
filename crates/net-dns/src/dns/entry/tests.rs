@@ -329,8 +329,9 @@ fn unchanged_streak_scales_effective_ttl_and_refresh_after_with_cap() {
     assert_eq!(effective_ttl(TTL, 1), secs(120));
     assert_eq!(effective_ttl(TTL, 2), secs(240));
     assert_eq!(effective_ttl(TTL, 3), secs(480));
-    assert_eq!(effective_ttl(TTL, 4), secs(480));
-    assert_eq!(effective_ttl(TTL, u8::MAX), secs(480));
+    assert_eq!(effective_ttl(TTL, 4), secs(960));
+    assert_eq!(effective_ttl(TTL, 5), secs(960));
+    assert_eq!(effective_ttl(TTL, u8::MAX), secs(960));
 
     let t0 = Instant::now();
     let mut e = answered(t0);
