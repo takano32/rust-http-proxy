@@ -5,9 +5,10 @@
 //! T44.6 で期限切れの負の行の定期掃除、`unchanged_streak` による引き直しバックオフ、`pool::resolve` 経由化を足した。
 
 use super::{
-    CHANGES, Entry, MAX_WARM, REFRESH_FAILURES, REFRESH_LATE, REFRESH_LATE_AFTER, REFRESH_US_MAX,
-    REFRESH_US_SUM, REFRESHES, TABLE, OVERLAP_BACKOFF_CAP, WARM_EVICTED, WARM_QUEUE, addrs_changed, addrs_overlap, effective_ttl,
-    negative_ttl, pool, sweep_expired_negatives_in, ttl, warm_window,
+    CHANGES, Entry, MAX_WARM, OVERLAP_BACKOFF_CAP, REFRESH_FAILURES, REFRESH_LATE,
+    REFRESH_LATE_AFTER, REFRESH_US_MAX, REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE,
+    addrs_changed, addrs_overlap, effective_ttl, negative_ttl, pool, sweep_expired_negatives_in,
+    ttl, warm_window,
 };
 use crate::log_warn;
 use crate::sync::LockExt;

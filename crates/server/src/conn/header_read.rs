@@ -253,11 +253,12 @@ pub(super) fn refuse_headers(peer: Peer<'_>, stop: HeaderStop) -> io::Result<Ste
             conn_id,
             peer.header_timeout,
         ),
-        HeaderStop::InvalidUtf8 => {
-            peer.refuse(metrics::BadRequestReason::BadHeader, 400, "Bad Request", |more| {
-                log_warn!(Some(conn_id), "400 Bad Request (non-UTF-8 header){}", more)
-            })
-        }
+        HeaderStop::InvalidUtf8 => peer.refuse(
+            metrics::BadRequestReason::BadHeader,
+            400,
+            "Bad Request",
+            |more| log_warn!(Some(conn_id), "400 Bad Request (non-UTF-8 header){}", more),
+        ),
         HeaderStop::Io(e) => Err(e),
     }
 }

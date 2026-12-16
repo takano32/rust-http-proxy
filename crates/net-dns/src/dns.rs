@@ -62,7 +62,10 @@ pub use cost::{
 };
 #[cfg(test)]
 use entry::effective_negative_ttl;
-use entry::{Entry, OVERLAP_BACKOFF_CAP, addrs_changed, addrs_overlap, effective_ttl, evict_oldest, sweep_expired_negatives_in};
+use entry::{
+    Entry, OVERLAP_BACKOFF_CAP, addrs_changed, addrs_overlap, effective_ttl, evict_oldest,
+    sweep_expired_negatives_in,
+};
 pub use lookup::{relookup_after_stale, resolve_host_marked};
 pub use pool::{
     TIMEOUT_DEFAULT, counters as resolver_counters, is_timeout, limit as resolver_limit,

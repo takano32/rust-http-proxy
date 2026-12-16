@@ -523,9 +523,18 @@ fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
         let s = STEP.fetch_add(1, Ordering::SeqCst);
         match s {
             // 初期 [1, 2] に対して 1 が重なりつつ 3・4・5 と回転
-            0 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 3])]),
-            1 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 4])]),
-            2 => Ok(vec![IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 5])]),
+            0 => Ok(vec![
+                IpAddr::from([198, 51, 100, 1]),
+                IpAddr::from([198, 51, 100, 3]),
+            ]),
+            1 => Ok(vec![
+                IpAddr::from([198, 51, 100, 1]),
+                IpAddr::from([198, 51, 100, 4]),
+            ]),
+            2 => Ok(vec![
+                IpAddr::from([198, 51, 100, 1]),
+                IpAddr::from([198, 51, 100, 5]),
+            ]),
             // 完全に別アドレスへ切替 (重なり 0)
             _ => Ok(vec![IpAddr::from([203, 0, 113, 9])]),
         }
@@ -535,7 +544,10 @@ fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
     let host = "t452-pool.example";
     put_addrs(
         host,
-        &[IpAddr::from([198, 51, 100, 1]), IpAddr::from([198, 51, 100, 2])],
+        &[
+            IpAddr::from([198, 51, 100, 1]),
+            IpAddr::from([198, 51, 100, 2]),
+        ],
         Duration::ZERO,
     );
 
@@ -549,11 +561,19 @@ fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
     };
 
     warm::refresh_one(host, false);
-    assert_eq!(streak_of(), (1, 1), "1 回目の部分重複回転で streak=1・changes=1");
+    assert_eq!(
+        streak_of(),
+        (1, 1),
+        "1 回目の部分重複回転で streak=1・changes=1"
+    );
     warm::refresh_one(host, false);
     assert_eq!(streak_of(), (2, 2), "2 回目の部分重複回転で上限 2 に到達");
     warm::refresh_one(host, false);
-    assert_eq!(streak_of(), (2, 3), "3 回目も上限 2 を超えず changes は加算される");
+    assert_eq!(
+        streak_of(),
+        (2, 3),
+        "3 回目も上限 2 を超えず changes は加算される"
+    );
     warm::refresh_one(host, false);
     assert_eq!(streak_of(), (0, 4), "重なり 0 の完全切替で即座に 0 に戻る");
 

@@ -1,6 +1,6 @@
 [package]
 name = "proxy-net-dns"
-version = "0.44.11"
+version = "0.45.2"
 edition = "2024"
 
 [lib]
