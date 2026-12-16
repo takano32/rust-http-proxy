@@ -166,6 +166,8 @@ pub(super) enum HeaderStop {
     TooManyLines,
     /// ヘッダーの途中で期限を越えた・黙った (408。T28.0)
     Timeout,
+    /// ヘッダーに非 UTF-8 バイト列が混ざった (400。T45.1)
+    InvalidUtf8,
     /// ほかの読みの失敗 (そのまま返す)
     Io(io::Error),
 }
@@ -192,6 +194,10 @@ pub(super) fn read_headers(
             Ok(Line::Idle) => unreachable!("allow_idle is false"),
             // ヘッダーの途中で期限を越えた・黙った (T28.0)
             Err(e) if clock.is_header_timeout(&e, served) => return Err(HeaderStop::Timeout),
+            // 非 UTF-8 バイト列は ERROR にせず 400 で閉じる (T45.1)
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                return Err(HeaderStop::InvalidUtf8);
+            }
             Err(e) => return Err(HeaderStop::Io(e)),
         };
         match line {
@@ -247,6 +253,11 @@ pub(super) fn refuse_headers(peer: Peer<'_>, stop: HeaderStop) -> io::Result<Ste
             conn_id,
             peer.header_timeout,
         ),
+        HeaderStop::InvalidUtf8 => {
+            peer.refuse(metrics::BadRequestReason::BadHeader, 400, "Bad Request", |more| {
+                log_warn!(Some(conn_id), "400 Bad Request (non-UTF-8 header){}", more)
+            })
+        }
         HeaderStop::Io(e) => Err(e),
     }
 }

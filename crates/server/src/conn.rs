@@ -793,4 +793,87 @@ mod tests {
             "9 行目の空行は 400 で閉じる: {resp:?}"
         );
     }
+
+    /// 要求行・ヘッダーに非 UTF-8 バイト列が来ても Err (ERROR ログ) にせず 400 で閉じる (T45.1)。
+    #[test]
+    fn non_utf8_request_line_and_header_return_400_without_io_error() {
+        use std::io::{Read, Write};
+        use std::net::{Shutdown, TcpListener};
+
+        fn send_and_check(payload: &[u8]) -> (String, Arc<metrics::Metrics>) {
+            let limiter = Limiter::new();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let config = Arc::new(
+                config::Config::new(
+                    &addr.port().to_string(),
+                    None,
+                    None,
+                    std::time::Duration::from_secs(5),
+                )
+                .unwrap(),
+            );
+            let metrics = Arc::new(metrics::Metrics::new());
+            let cache = Arc::new(Cache::new(config.cache.clone()));
+            let upstream = Arc::new(Upstream {
+                pool: pool::Pool::new(8, std::time::Duration::from_secs(60)),
+                tls: None,
+            });
+            let (open, _) = OpenGuard::acquire(limiter);
+            let mut conn = Conn::new(
+                server,
+                Accepted {
+                    peer,
+                    local_port: addr.port(),
+                },
+                open,
+                None,
+                config,
+                Arc::clone(&metrics),
+                cache,
+                upstream,
+                None,
+                Arc::new(workers::Workers::new(0)),
+                None,
+                1,
+                None,
+                false,
+            )
+            .unwrap();
+            client.write_all(payload).unwrap();
+            client.shutdown(Shutdown::Write).unwrap();
+            let step = serve_one(&mut conn).expect("非 UTF-8 は io::Error を返さず 400 で処理する");
+            assert!(matches!(step, Step::Close(_)));
+            drop(conn);
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).unwrap();
+            (resp, metrics)
+        }
+
+        // 1. 要求行が非 UTF-8 (TLS ClientHello 相当のバイナリ列)
+        let (resp1, m1) = send_and_check(b"\x16\x03\x01\xff\xfe\r\n");
+        assert!(
+            resp1.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "非 UTF-8 要求行は 400 を返す: {resp1:?}"
+        );
+        assert_eq!(
+            m1.rejected_requests[metrics::BadRequestReason::RequestLine as usize]
+                .load(Ordering::Relaxed),
+            1
+        );
+
+        // 2. ヘッダーが非 UTF-8
+        let (resp2, m2) = send_and_check(b"GET /status HTTP/1.1\r\nX-Bad: \xff\xfe\r\n\r\n");
+        assert!(
+            resp2.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "非 UTF-8 ヘッダーは 400 を返す: {resp2:?}"
+        );
+        assert_eq!(
+            m2.rejected_requests[metrics::BadRequestReason::BadHeader as usize]
+                .load(Ordering::Relaxed),
+            1
+        );
+    }
 }

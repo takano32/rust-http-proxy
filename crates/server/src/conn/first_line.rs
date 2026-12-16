@@ -291,6 +291,22 @@ fn end_of_first_line(
         Err(e) if clock.is_header_timeout(&e, served) => {
             header_timeout(client, metrics, peer_ip, conn_id, limit)
         }
+        // 非 UTF-8 バイト列 (TLS ClientHello 等のバイナリ走査) は ERROR にせず 400 で閉じる (T45.1)
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => refuse(
+            client,
+            metrics,
+            peer_ip,
+            metrics::BadRequestReason::RequestLine,
+            400,
+            "Bad Request",
+            &mut |more| {
+                log_warn!(
+                    Some(conn_id),
+                    "400 Bad Request (non-UTF-8 request line){}",
+                    more
+                )
+            },
+        ),
         Err(e) => Err(e),
     }
 }
