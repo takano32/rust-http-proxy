@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-metrics-recent"
-version = "0.46.80"
+version = "0.46.81"
 dependencies = [
  "proxy-cache",
  "proxy-metrics-types",
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-server"
-version = "0.46.80"
+version = "0.46.81"
 dependencies = [
  "proxy-base",
  "proxy-blocklist",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "rust-http-proxy"
-version = "0.46.80"
+version = "0.46.81"
 dependencies = [
  "proxy-endpoints",
  "proxy-run",

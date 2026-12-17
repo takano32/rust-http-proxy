@@ -146,7 +146,7 @@ impl ConnSlot {
 
     /// いまの `bytes` を控え、前に控えた値との差分 ÷ `ms` を [`ConnSlot::rate_bps`] に書く。
     ///
-    /// **呼ぶのは history スレッドの周期だけ** ([`ConnTable::update_rates`](super::ConnTable::update_rates))。1 本あたり
+    /// **呼ぶのは history スレッドの周期だけ** ([`ConnTable::update_rates`](super::super::ConnTable::update_rates))。1 本あたり
     /// 原子の読み 1 回・入れ替え 1 回・書き 1 回で、接続の経路には 1 命令も増えない
     /// (`bytes` は中継が暇になるたびに置いている累計をそのまま使う)。
     /// `ms == 0` (起動直後の 1 回目) は控えるだけで速さを出さない — 割る幅が無いので、
