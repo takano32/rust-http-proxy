@@ -44,7 +44,7 @@ cd "$REPO_ROOT" || exit 1
 SAMPLER_PID=""
 CARGO_PID=""
 ROWS_TMP=""
-# shellcheck disable=SC2317
+# shellcheck disable=SC2317,SC2329
 cleanup() {
   if [ -n "${CARGO_PID:-}" ]; then
     kill "$CARGO_PID" 2>/dev/null || true
