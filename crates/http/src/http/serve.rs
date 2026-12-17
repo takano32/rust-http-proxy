@@ -116,15 +116,15 @@ pub(super) fn serve_cached(
     Ok(ctx.keep_client)
 }
 
-fn x_cache_lines(label: &str, source: CacheSource, age: u64) -> [String; 2] {
-    [
-        format!(
-            "X-Cache: {} from rust-http-proxy ({})",
-            label,
-            source.as_str()
-        ),
-        format!("Age: {}", age),
-    ]
+/// `X-Cache` と `Age` の 2 行をスタックバッファに組み立てて借用スライスで返す (T46.34)。
+fn x_cache_lines<'a>(
+    xc_buf: &'a mut [u8; 96],
+    age_buf: &'a mut [u8; 32],
+    label: &str,
+    source: CacheSource,
+    age: u64,
+) -> [&'a str; 2] {
+    [x_cache_line(xc_buf, label, source), age_line(age_buf, age)]
 }
 
 /// 文字列を `buf` の `at` から書き、書き終わりの位置を返す (収まらなければ切る)。
@@ -398,7 +398,7 @@ pub(super) fn write_cached_response(
             client.write_all(&data[from..to])?;
             written += (to - from) as u64;
         } else {
-            written += io::copy(&mut entry.into_body_range(start, len), client)?;
+            written += io::copy(&mut entry.into_body_range(start, len)?, client)?;
         }
     }
     client.flush()?;
@@ -415,8 +415,10 @@ pub(super) fn write_not_modified(
     keep_alive: bool,
 ) -> io::Result<u64> {
     let mut out = String::from("HTTP/1.1 304 Not Modified\r\n");
-    for line in x_cache_lines(label, source, age) {
-        out.push_str(&line);
+    let mut xc_buf = [0u8; 96];
+    let mut age_buf = [0u8; 32];
+    for line in x_cache_lines(&mut xc_buf, &mut age_buf, label, source, age) {
+        out.push_str(line);
         out.push_str("\r\n");
     }
     for line in freshness::not_modified_headers(head) {
@@ -445,7 +447,9 @@ mod extra_line_tests {
         for label in ["HIT", "REVALIDATED", "REFRESHING", "COALESCED", "STALE"] {
             for source in [CacheSource::Memory, CacheSource::Disk] {
                 for age in [0u64, 1, 42, 4_294_967_296, u64::MAX] {
-                    let old = x_cache_lines(label, source, age);
+                    let mut xc_buf = [0u8; 96];
+                    let mut age_buf = [0u8; 32];
+                    let old = x_cache_lines(&mut xc_buf, &mut age_buf, label, source, age);
                     let mut b1 = [0u8; 96];
                     let mut b2 = [0u8; 32];
                     assert_eq!(x_cache_line(&mut b1, label, source), old[0]);

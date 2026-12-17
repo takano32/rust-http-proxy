@@ -54,6 +54,10 @@ const SHORT_PARK: Duration = Duration::from_secs(1);
 /// RTT が取れていれば 2 倍を `[base, MAX_PARK_GRACE.max(base)]` に収める。
 /// 高 RTT (~250 ms) のクライアントで 1 往復の合間に早すぎ預け (`LOCK_PARK` の競合) が
 /// 起きるのを防ぎ、低 RTT のクライアントは従来どおり `base` (既定 100 ms) のままにする。
+/// 低負荷・近傍 RTT (< 30 ms) 時に適用する適応猶予 (T46.11)。
+const NEAR_RTT_US: u32 = 30_000;
+const NEAR_RTT_GRACE: Duration = Duration::from_millis(25);
+
 fn initial_grace(base: Duration, rtt_us: Option<u32>) -> Duration {
     let ceiling = MAX_PARK_GRACE.max(base);
     let Some(us) = rtt_us.filter(|&us| us > 0) else {
@@ -61,6 +65,25 @@ fn initial_grace(base: Duration, rtt_us: Option<u32>) -> Duration {
     };
     let derived = Duration::from_micros(u64::from(us).saturating_mul(2));
     derived.clamp(base, ceiling)
+}
+
+/// ワーカー使用率 (< 50% のとき `low_load == true`) と相手 RTT から適応 `park_grace` を決める (T46.11)。
+///
+/// 低負荷かつ近傍 RTT (< 30 ms) では `base` を最低 25 ms へ引き上げて `park`/`unpark` の
+/// 往復を減らし、高負荷時は `base` (既定 3 ms あるいはトンネル下限) へ戻す。
+pub(super) fn adaptive_initial_grace(
+    base: Duration,
+    rtt_us: Option<u32>,
+    low_load: bool,
+) -> Duration {
+    if base.is_zero() || !low_load {
+        return base;
+    }
+    let effective_base = match rtt_us {
+        Some(us) if us > 0 && us < NEAR_RTT_US && !base.is_zero() => base.max(NEAR_RTT_GRACE),
+        _ => base,
+    };
+    initial_grace(effective_base, rtt_us)
 }
 
 /// 起こされたあとの次の猶予 (T32.19、T44.7)。`parked` は預けられていた時間、`base` は下限。
@@ -91,6 +114,11 @@ enum Outcome {
 /// 預かれたら `Ok(())`、断られたら `Err(idle)` で戻ってきて、呼び出し側が続ける。
 pub trait Park: Send + Sync {
     fn park(&self, idle: Box<Idle>) -> Result<(), Box<Idle>>;
+
+    /// ワーカー使用率が 50% 未満か (低負荷時の適応 `park_grace` 判定用。T46.11)。
+    fn low_load(&self) -> bool {
+        true
+    }
 }
 
 /// トンネル 1 本ぶんの、持ち運べる状態。
@@ -167,6 +195,7 @@ impl Drop for Idle {
         // 覗いた SNI の食い違い (T14.38)。中継の入口で 1 回だけ立てた旗を、統計に足す
         // `report` が読む `Info` へ写す
         self.info.sni_mismatch = self.flow.sni_mismatch;
+        self.info.sni_ip_literal = self.flow.sni_ip_literal;
         // `dirs[0]` はクライアント → 宛先 (上り)、`dirs[1]` は宛先 → クライアント (下り)
         // `socks` はまだ生きている (落ちるのはこの関数を抜けたあと)。T14.5
         report(
@@ -196,6 +225,11 @@ impl Idle {
     /// `/connections` の枠 (預かり所が状態を書くために借りる。T13.4)。
     pub fn slot(&self) -> Option<&Arc<ConnSlot>> {
         self.info.slot.as_ref()
+    }
+
+    /// このトンネルの無通信打ち切り時間 (`None` は無期限。T46.15)。
+    pub fn idle_duration(&self) -> Option<Duration> {
+        self.idle
     }
 
     /// 預かるときの期限。作れなければ `None` (預けない)。
@@ -414,8 +448,8 @@ pub(super) fn start(
         .into_iter()
         .filter_map(|fd| sys::tcp_info(fd).map(|i| i.rtt_us))
         .max();
-    let grace = park.as_ref().map_or(Duration::ZERO, |(_, base)| {
-        initial_grace(*base, peer_rtt_us)
+    let grace = park.as_ref().map_or(Duration::ZERO, |(watch, base)| {
+        adaptive_initial_grace(*base, peer_rtt_us, watch.low_load())
     });
     drive(Box::new(Idle {
         socks: [client, server],
@@ -427,6 +461,7 @@ pub(super) fn start(
             eof: EofNote::default(),
             peek_sni,
             sni_mismatch: false,
+            sni_ip_literal: false,
             rate,
         },
         idle,

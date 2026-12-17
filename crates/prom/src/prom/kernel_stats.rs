@@ -107,7 +107,7 @@ fn cgroup_metrics(out: &mut String, k: &Latest) {
             out,
             "cgroup_cpu_throttled_seconds_total",
             "",
-            format!("{:.6}", k.cpu_throttled_usec as f64 / 1e6),
+            format_args!("{:.6}", k.cpu_throttled_usec as f64 / 1e6),
         );
         header(
             out,
@@ -142,7 +142,7 @@ fn cgroup_metrics(out: &mut String, k: &Latest) {
             out,
             "cgroup_cpu_quota_cores",
             "",
-            format!("{:.3}", k.cpu_quota_cores),
+            format_args!("{:.3}", k.cpu_quota_cores),
         );
     }
 }
@@ -169,11 +169,11 @@ fn psi_metrics(out: &mut String, k: &Latest) {
         );
         for (res, src, some, _) in psi {
             if k.has(src) {
-                line(
+                line_args(
                     out,
                     "psi_some_avg10",
-                    &format!("resource=\"{}\"", res),
-                    format!("{:.2}", some),
+                    format_args!("resource=\"{}\"", res),
+                    format_args!("{:.2}", some),
                 );
             }
         }
@@ -185,11 +185,11 @@ fn psi_metrics(out: &mut String, k: &Latest) {
         );
         for (res, src, _, full) in psi {
             if k.has(src) {
-                line(
+                line_args(
                     out,
                     "psi_full_avg10",
-                    &format!("resource=\"{}\"", res),
-                    format!("{:.2}", full),
+                    format_args!("resource=\"{}\"", res),
+                    format_args!("{:.2}", full),
                 );
             }
         }

@@ -378,3 +378,29 @@ fn the_global_writer_records_and_reads_back() {
     assert_eq!(read_lines(&path).len(), 1);
     let _ = fs::remove_file(&path);
 }
+
+/// T46.23: ビルド種別 (`dist`/`release`/`debug`) が任意フィールド `"build"` として書かれ、
+/// `MAX_LINE` (672 B) 以下と後方互換 (`build` 未指定なら出力しない) を保つこと。
+#[test]
+fn build_field_is_optional_and_stays_within_max_line() {
+    let path = tmp("build");
+    let mut w = Writer::new_with_build(Some(path.clone()), "0.46.0+abc1234", "dist");
+    let base = 20_600 * DAY;
+    w.add(&sample(base + 100, 10), 0);
+    w.add(&sample(base + DAY + 100, 20), 0);
+    let rows = lines(&path);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(field(&rows[0], "build"), Some("dist"));
+    assert!(rows[0].len() <= MAX_LINE, "{} B", rows[0].len());
+    let _ = fs::remove_file(&path);
+
+    // 未指定 (`Writer::new`) なら `"build"` フィールドは出ない (後方互換)
+    let path2 = tmp("nobuild");
+    let mut w2 = Writer::new(Some(path2.clone()), "0.46.0+abc1234");
+    w2.add(&sample(base + 100, 10), 0);
+    w2.add(&sample(base + DAY + 100, 20), 0);
+    let rows2 = lines(&path2);
+    assert_eq!(rows2.len(), 1);
+    assert_eq!(field(&rows2[0], "build"), None);
+    let _ = fs::remove_file(&path2);
+}

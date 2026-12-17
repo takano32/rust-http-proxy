@@ -50,6 +50,8 @@ pub(super) struct ForwardParts<'a> {
 ///
 /// `last` はこの接続で処理する最後の要求か (`Config::max_requests_per_conn`。T14.2)。
 /// `http` 側はこれが立っていると応答に `Connection: close` を付け、`keep` に false を返す。
+/// オリジン接続プールの 60 秒アイドル再利用は `upstream.pool` の設定に従い、`timeout` と
+/// クライアント側 `keepalive` を混同せずにそのまま渡す (T46.12)。
 #[inline(always)]
 pub(super) fn shared_for<'a>(
     p: ForwardParts<'a>,
@@ -138,5 +140,49 @@ pub(super) fn forward_request(
             slot.set_bytes(t.up.saturating_add(t.down));
         }
         Ok(Step::Next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    #[test]
+    fn shared_for_preserves_keepalive_and_origin_pool_idle() {
+        let mut cfg = Config::new("8080", None, None, Duration::from_secs(15)).unwrap();
+        cfg.keepalive = Duration::from_secs(60);
+        cfg.connect_timeout = Duration::from_secs(5);
+        let metrics = Arc::new(Metrics::new());
+        let cache = Arc::new(Cache::new(cfg.cache.clone()));
+        let origin_pool = pool::Pool::with_total(4, 16, Duration::from_secs(60));
+        let upstream = Arc::new(Upstream {
+            pool: origin_pool,
+            tls: None,
+        });
+        let workers = Arc::new(workers::Workers::new(4));
+        let tally = Cell::new(recent::ConnTally::default());
+        let shared = shared_for(
+            ForwardParts {
+                config: &cfg,
+                conn_id: 7,
+                metrics: &metrics,
+                cache: &cache,
+                upstream: &upstream,
+                workers: &workers,
+                slot: None,
+                tally: &tally,
+            },
+            None,
+            false,
+            metrics::StageMs::default(),
+            None,
+        );
+        assert_eq!(shared.timeout, Duration::from_secs(15));
+        assert_eq!(shared.connect_timeout, Duration::from_secs(5));
+        assert_eq!(shared.keepalive, Duration::from_secs(60));
+        assert_eq!(shared.upstream.pool.idle_timeout(), Duration::from_secs(60));
+        assert!(!shared.last);
     }
 }

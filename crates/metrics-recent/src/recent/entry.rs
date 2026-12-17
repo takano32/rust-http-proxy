@@ -142,8 +142,14 @@ impl RecentEntry {
     /// 0 なら出さない — T14.3 が段階の時計を足すまで 0 のままなので、それまでは
     /// 1 バイトも増えない。
     pub fn to_json(&self) -> String {
-        use std::fmt::Write as _;
         let mut out = String::with_capacity(256);
+        self.push_json(&mut out);
+        out
+    }
+
+    /// `/recent` の 1 要素を直接 `out` へ書き込む (T46.61)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
         let _ = write!(
             out,
             "{{\"id\":{},\"at\":{},\"client\":\"{}\",\"target\":\"{}\",\"kind\":\"{}\",\"secs\":{},\"reqs\":{},\"up\":{},\"down\":{},\"reason\":\"{}\",\"status\":{},\"parked_secs\":{},\"parks\":{},\"ms\":{{",
@@ -212,6 +218,5 @@ impl RecentEntry {
             }
             None => out.push_str(",\"half_closed\":null,\"half_closed_ms\":null}"),
         }
-        out
     }
 }

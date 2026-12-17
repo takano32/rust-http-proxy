@@ -50,6 +50,7 @@ pub use listen::STD_BACKLOG;
 use listen::{DEFAULT_BACKLOG_CAP, bind_all_with};
 pub use listen::{bind_all, default_backlog, describe_listener};
 pub use negative::{
-    DEFAULT_CONNECT_NEGATIVE, connect_negative_counters, connect_negative_status_json, is_skipped,
-    set_connect_negative, sweep_connect_negative,
+    DEFAULT_CONNECT_NEGATIVE, DEFAULT_CONNECT_NEGATIVE_NONWEB_STRIKES, connect_negative_counters,
+    connect_negative_nonweb_strikes, connect_negative_status_json, is_skipped,
+    set_connect_negative, set_connect_negative_nonweb_strikes, sweep_connect_negative,
 };

@@ -72,12 +72,21 @@ impl MemSnapshot {
             .unwrap_or_else(|| self.host_pressure())
     }
 
-    /// 最も強い圧迫値 (ログ用)。
+    /// 最も強い圧迫値 (ログ用)。`is_hot` (閾値超過) を優先し、次に閾値比で比較する (T46.58)。
     pub fn max_pressure(&self) -> Option<MemPressure> {
+        let ratio = |p: &MemPressure| {
+            (p.some_avg10 / PRESSURE_SOME_AVG10).max(p.full_avg10 / PRESSURE_FULL_AVG10)
+        };
         std::iter::once(self.pressure)
             .chain(self.cgroups.iter().map(|c| c.pressure))
             .flatten()
-            .max_by(|a, b| a.some_avg10.total_cmp(&b.some_avg10))
+            .max_by(|a, b| {
+                is_hot(a)
+                    .cmp(&is_hot(b))
+                    .then_with(|| ratio(a).total_cmp(&ratio(b)))
+                    .then_with(|| a.full_avg10.total_cmp(&b.full_avg10))
+                    .then_with(|| a.some_avg10.total_cmp(&b.some_avg10))
+            })
     }
 
     /// 最も厳しい cgroup 制限 (あれば)。
@@ -437,5 +446,45 @@ mod tests {
         push_mem_alloc(&mut hot.cgroups, GIB, None);
         assert_eq!(hot.cgroup_pressure(), Some(true));
         assert!(hot.under_pressure());
+    }
+
+    /// `full_avg10 >= 5.0` 単独超過の cgroup が非圧迫ホストより優先返却される (T46.58)。
+    #[test]
+    fn max_pressure_prioritizes_hot_full_avg10_over_calm_host() {
+        let mut m = snap(10 * GIB, 5 * GIB);
+        // ホストは some_avg10=15.0 (非圧迫: < 20.0)
+        m.pressure = Some(MemPressure {
+            some_avg10: 15.0,
+            full_avg10: 0.0,
+        });
+        // cgroup は some_avg10=2.0 だが full_avg10=6.0 (圧迫: >= 5.0)
+        let cg_hot = MemPressure {
+            some_avg10: 2.0,
+            full_avg10: 6.0,
+        };
+        m.cgroups.push(CgroupMem {
+            limit: GIB,
+            usage: 0,
+            unreclaimable: 0,
+            pressure: Some(cg_hot),
+        });
+        assert_eq!(m.max_pressure(), Some(cg_hot));
+        // 両方非圧迫なら閾値比が高い方を選ぶ (full=4.0 -> 0.8 vs some=10.0 -> 0.5)
+        let mut calm = snap(10 * GIB, 5 * GIB);
+        calm.pressure = Some(MemPressure {
+            some_avg10: 10.0,
+            full_avg10: 0.0,
+        });
+        let cg_ratio = MemPressure {
+            some_avg10: 1.0,
+            full_avg10: 4.0,
+        };
+        calm.cgroups.push(CgroupMem {
+            limit: GIB,
+            usage: 0,
+            unreclaimable: 0,
+            pressure: Some(cg_ratio),
+        });
+        assert_eq!(calm.max_pressure(), Some(cg_ratio));
     }
 }

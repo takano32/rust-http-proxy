@@ -174,21 +174,24 @@ pub fn splice_block(from: RawFd, to: RawFd, len: usize) -> io::Result<usize> {
 /// `recv(fd, .., MSG_PEEK | MSG_DONTWAIT)` を 1 回だけ呼ぶ (プールの生存確認用)。
 /// `Ok(0)` は相手が閉じた、`WouldBlock` は読めるものが無い (= 生きている)。
 pub fn peek(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
-    // SAFETY: buf は有効な書込先で、長さを渡している。
-    let n = unsafe {
-        recv(
-            fd,
-            buf.as_mut_ptr() as *mut c_void,
-            buf.len(),
-            MSG_PEEK | MSG_DONTWAIT,
-        )
-    };
-    if n < 0 {
-        let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(EAGAIN) {
-            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+    loop {
+        // SAFETY: buf は有効な書込先で、長さを渡している。
+        let n = unsafe {
+            recv(
+                fd,
+                buf.as_mut_ptr() as *mut c_void,
+                buf.len(),
+                MSG_PEEK | MSG_DONTWAIT,
+            )
+        };
+        if n >= 0 {
+            return Ok(n as usize);
         }
-        return Err(e);
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(EINTR) => continue,
+            Some(EAGAIN) => return Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            _ => return Err(e),
+        }
     }
-    Ok(n as usize)
 }

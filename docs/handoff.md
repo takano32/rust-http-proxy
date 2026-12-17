@@ -13,7 +13,7 @@
 **台帳に書いていない運びの決まり (このセッションで固まったもの)**
 
 - 判断が要ることは選択肢で聞き、推奨を先頭に付ける ([`AGENTS.md`](../AGENTS.md))。選択肢の文だけで判断できるよう、数字を選択肢の側に書く。聞き方が分かりにくいと「意味がわからん」と言われる (T41.1)。問題を平たい言葉で言い直してから聞く。
-- コミットと push は検査が通ったときだけ (`&&` でつなぐ)。検査は `./scripts/check-docs.sh`・`python3 scripts/check-ledger.py`・`python3 -m unittest discover -s scripts`・`node scripts/check-dashboard.js`・`shellcheck scripts/*.sh scripts/mx`、Rust に触れたら `cargo +stable` の fmt・clippy (`-D warnings`)・doc・`test --workspace`。台帳の題にも使わない言葉を書かない (言葉の決まりの検査が落ちる)。
+- コミットと push は検査が通ったときだけ (`&&` でつなぐ)。検査は `./scripts/check-docs.sh`・`python3 scripts/check-ledger.py`・`python3 -m unittest discover -s scripts`・`node scripts/check-dashboard.js` (`.github/workflows/ci.yml` の `check` ジョブでも毎回実行、T46.80)・`shellcheck scripts/*.sh scripts/mx`、Rust に触れたら `cargo +stable` の fmt・clippy (`-D warnings`)・doc・`test --workspace`。台帳の題にも使わない言葉を書かない (言葉の決まりの検査が落ちる)。
 - 作業の枝はリモートに push しない。push は main だけ (`git push origin HEAD:main`)。
 - タグは `gh api -X POST repos/takano32/rust-http-proxy/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[version]=X.Y.Z'` で打ち、`gh api repos/takano32/rust-http-proxy/releases/tags/vX.Y.Z` で配布物を確かめる。GitHub は `gh api` (REST) だけが通る。`.github/workflows/` は push の鍵でも API でも書けない (T40.3)。
 - 版は `scripts/crate-versions.py --task Tn.m --fix` で上げる。本体と proxy-server は全部の最大。

@@ -62,6 +62,10 @@ pub struct MemTier {
     inflight: AtomicU64,
     ballast: MemBallast,
     reserve: bool,
+    /// 次に期限切れ掃除が必要になる最短 epoch 秒 (`u64::MAX` = 掃除対象なし。T46.54)
+    next_sweep_at: AtomicU64,
+    /// `next_sweep_at` を計算したときの `max_stale` 秒 (より小さい値で呼ばれたら再計算する)
+    next_sweep_max_stale: AtomicU64,
 }
 
 impl MemTier {
@@ -72,7 +76,15 @@ impl MemTier {
             inflight: AtomicU64::new(0),
             ballast: MemBallast::new(),
             reserve,
+            next_sweep_at: AtomicU64::new(u64::MAX),
+            next_sweep_max_stale: AtomicU64::new(0),
         }
+    }
+
+    /// 最短の期限を記録し、不要な `sweep` スキャンを省く (T46.54)。
+    #[inline]
+    fn note_expiry(&self, expires_at: u64) {
+        self.next_sweep_at.fetch_min(expires_at, Ordering::Relaxed);
     }
 
     pub fn capacity(&self) -> u64 {
@@ -196,7 +208,10 @@ impl MemTier {
     pub fn clear(&self) -> usize {
         let old = {
             let mut store = self.store.locked();
-            std::mem::take(&mut *store)
+            let old = std::mem::take(&mut *store);
+            self.next_sweep_at.store(u64::MAX, Ordering::Relaxed);
+            self.next_sweep_max_stale.store(0, Ordering::Relaxed);
+            old
         };
         old.len()
     }
@@ -243,6 +258,9 @@ impl MemTier {
             }
             let evicted = evict_over(&mut store, room, &mut dropped);
             let retained = store.get(key).is_some();
+            if retained {
+                self.note_expiry(meta.expires_at);
+            }
             (store.bytes(), evicted, retained)
         };
         self.release_ballast(bytes.saturating_add(self.inflight_bytes()), capacity);
@@ -259,6 +277,7 @@ impl MemTier {
         entry.meta.stored_at = stored_at;
         entry.meta.expires_at = expires_at;
         store.touch(key, seq);
+        self.note_expiry(expires_at);
         true
     }
 
@@ -307,15 +326,43 @@ impl MemTier {
 
     /// 期限切れで再検証できない、または期限から `max_stale` 秒以上経ったエントリを削除する。
     pub fn sweep(&self, now: u64, max_stale: u64) -> usize {
+        // 最短の掃除対象時刻より前で、max_stale も短くなっていなければロックを取らずに抜ける (T46.54)
+        if now < self.next_sweep_at.load(Ordering::Relaxed)
+            && max_stale >= self.next_sweep_max_stale.load(Ordering::Relaxed)
+        {
+            return 0;
+        }
         let mut dropped = Vec::new();
         {
             let mut store = self.store.locked();
-            let keys = store.keys_where(|e| e.meta.is_garbage(now, max_stale));
-            for key in keys {
+            if store.is_empty() {
+                self.next_sweep_at.store(u64::MAX, Ordering::Relaxed);
+                self.next_sweep_max_stale
+                    .store(max_stale, Ordering::Relaxed);
+                return 0;
+            }
+            let mut garbage = Vec::new();
+            let mut next_due = u64::MAX;
+            for (&key, e) in store.iter() {
+                if e.meta.is_garbage(now, max_stale) {
+                    garbage.push(key);
+                } else {
+                    let due = if e.meta.validators {
+                        e.meta.expires_at.saturating_add(max_stale)
+                    } else {
+                        e.meta.expires_at
+                    };
+                    next_due = next_due.min(due);
+                }
+            }
+            for key in garbage {
                 if let Some(e) = store.remove(key) {
                     dropped.push(e.data);
                 }
             }
+            self.next_sweep_at.store(next_due, Ordering::Relaxed);
+            self.next_sweep_max_stale
+                .store(max_stale, Ordering::Relaxed);
         }
         let n = dropped.len();
         drop(dropped);
@@ -385,5 +432,54 @@ mod tests {
         assert_eq!(tier.inflight_bytes(), 60);
         tier.release_inflight(60);
         assert_eq!(tier.inflight_bytes(), 0);
+    }
+
+    /// 期限未到達時はロックを取らずに 0 を返し、`max_stale` 短縮時は再走査する (T46.54)。
+    #[test]
+    fn sweep_skips_without_locking_before_expiry_and_rescans_when_max_stale_shrinks() {
+        let tier = MemTier::new(false);
+        tier.set_capacity(1024 * 1024);
+
+        // 空のときはロックを取らずに 0 を返す (ロック保持中に呼んでデッドロックしないことで検証)
+        {
+            let _guard = tier.store.locked();
+            assert_eq!(tier.sweep(1_000, 60), 0);
+        }
+
+        let k1 = CacheKey(10);
+        let k2 = CacheKey(20);
+        tier.insert(k1, Arc::new(vec![1; 16]), meta(2_000), 1);
+        tier.insert(
+            k2,
+            Arc::new(vec![2; 16]),
+            Meta {
+                stored_at: 1_000,
+                expires_at: 2_000,
+                validators: true,
+            },
+            2,
+        );
+
+        // 期限前 (now=1_999) はロックせずスキップ
+        {
+            let _guard = tier.store.locked();
+            assert_eq!(tier.sweep(1_999, 100), 0);
+        }
+
+        // 期限到達 (now=2_000, max_stale=100): k1 は削除、k2 (validators) は 2_100 まで残る
+        assert_eq!(tier.sweep(2_000, 100), 1);
+        assert_eq!(tier.usage().1, 1);
+        assert_eq!(tier.next_sweep_at.load(Ordering::Relaxed), 2_100);
+
+        // 2_100 より前で max_stale >= 100 ならロックせずスキップ
+        {
+            let _guard = tier.store.locked();
+            assert_eq!(tier.sweep(2_050, 100), 0);
+        }
+
+        // max_stale を 30 へ短縮 (2_000 + 30 <= 2_050) → 再走査して k2 を削除
+        assert_eq!(tier.sweep(2_050, 30), 1);
+        assert_eq!(tier.usage().1, 0);
+        assert_eq!(tier.next_sweep_at.load(Ordering::Relaxed), u64::MAX);
     }
 }

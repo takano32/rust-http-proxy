@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::disk::DiskHit;
-use super::entry::{Body, CachedResponse, FileBody, head_len, read_head};
+use super::entry::{Body, CachedResponse, FileBody, Head, head_len, read_head};
 use super::format::Meta;
 use super::key::{CacheKey, KeyMap, cache_key};
 use super::memory::MemTier;
@@ -175,7 +175,10 @@ impl Cache {
         if let Some(hit) = self.mem.get(key, now, self.tick()) {
             let offset = head_len(&hit.data);
             let resp = CachedResponse {
-                head: hit.data[..offset].to_vec(),
+                head: Head::Shared {
+                    data: Arc::clone(&hit.data),
+                    len: offset,
+                },
                 size: hit.data.len() as u64,
                 body: Body::Memory {
                     data: hit.data,
@@ -308,7 +311,10 @@ impl Cache {
         let offset = head_len(&data);
         Some((
             CachedResponse {
-                head: data[..offset].to_vec(),
+                head: Head::Shared {
+                    data: Arc::clone(&data),
+                    len: offset,
+                },
                 size,
                 body: Body::Memory { data, offset },
                 meta,
@@ -335,7 +341,7 @@ impl Cache {
             }
         };
         Some(CachedResponse {
-            head,
+            head: Head::Owned(head),
             size,
             body: Body::File(FileBody::new(reader)),
             meta,
@@ -445,7 +451,15 @@ impl Cache {
         let head = cache_key("HEAD", url);
         let mut keys = {
             let mut v = self.variants.locked();
-            v.remove(&base).unwrap_or_default()
+            let mut list = v.remove(&base).unwrap_or_default();
+            if let Some(head_vars) = v.remove(&head) {
+                for k in head_vars {
+                    if !list.contains(&k) {
+                        list.push(k);
+                    }
+                }
+            }
+            list
         };
         if !keys.contains(&base) {
             keys.push(base);

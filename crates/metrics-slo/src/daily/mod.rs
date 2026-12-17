@@ -63,6 +63,8 @@ pub(crate) const FILE_NAME: &str = ".rust-http-proxy.daily.jsonl";
 const MAX_JSON: usize = 240 * 1024;
 /// 版の文字列をこの長さで切る (1 行の上限を必ず守るため)。
 const MAX_VERSION: usize = 40;
+/// ビルド種別 (`release` / `dist` / `debug` 等) をこの長さで切る (T46.23)。
+const MAX_BUILD: usize = 12;
 /// その日に動いた版の並び (空白で区切る。T32.18) の長さの上限。越えたら古い版から落とす
 /// (今の版は必ず残る)。ふつうの版 (`0.30.4+ba512ad`) なら 5 つ入る。
 const MAX_VERSIONS: usize = 2 * MAX_VERSION;
@@ -104,7 +106,12 @@ fn writer() -> &'static Mutex<Writer> {
 
 /// 書く場所と版を決める (起動時に 1 回。`PROXY_STATS_PERSIST=off` では呼ばない)。
 pub fn configure(path: Option<PathBuf>, version: &str) {
-    let w = Writer::new(path, version);
+    configure_with_build(path, version, "");
+}
+
+/// 書く場所・版・ビルド種別 (`PROXY_BUILD`) を決める (T46.23)。
+pub fn configure_with_build(path: Option<PathBuf>, version: &str, build: &str) {
+    let w = Writer::new_with_build(path, version, build);
     let on = w.path().is_some();
     *writer().locked() = w;
     ENABLED.store(on, Ordering::Relaxed);

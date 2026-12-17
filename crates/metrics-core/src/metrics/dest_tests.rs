@@ -404,3 +404,35 @@ fn hosts_matching_returns_only_matching_rows_in_request_order() {
             .is_empty()
     );
 }
+
+/// **T46.4**: 5 個のランダムサブドメインに分散した 200 件のエラーが親ドメイン (eTLD+1) 群として
+/// 集約され、過半 (≥ 50%) を占める 1 宛先群として報告されること。
+#[test]
+fn web_dest_aggregates_rotating_subdomains_by_parent_domain() {
+    assert_eq!(
+        parent_domain("connect://a1b2c3d4.skifi-ns.ru:443").as_deref(),
+        Some("skifi-ns.ru")
+    );
+    assert_eq!(
+        parent_domain("connect://sub.example.co.jp:443").as_deref(),
+        Some("example.co.jp")
+    );
+    assert_eq!(parent_domain("connect://93.184.216.34:443"), None);
+
+    let m = Metrics::new();
+    let d_timeout = Detail {
+        cause: Some(ErrCause::Timeout),
+        ..Detail::default()
+    };
+    for sub in ["aaa1", "bbb2", "ccc3", "ddd4", "eee5"] {
+        let key = format!("connect://{sub}.skifi-ns.ru:443");
+        for _ in 0..40 {
+            m.record_host_detail(&key, HostOutcome::Error, 0, None, d_timeout);
+        }
+    }
+    let (_, cur) = m.web_error_hours(crate::cache::now_epoch());
+    assert_eq!(cur.errors, 200);
+    assert_eq!(cur.destination, "*.skifi-ns.ru");
+    assert_eq!(cur.top_errors, 200);
+    assert_eq!(cur.top_attempts, 200);
+}

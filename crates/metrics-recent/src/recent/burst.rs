@@ -208,20 +208,26 @@ impl BurstShot {
 
     /// `/bursts` の 1 要素。
     pub fn to_json(&self) -> String {
-        use std::fmt::Write as _;
         let mut out = String::with_capacity(2048);
+        self.push_json(&mut out);
+        out
+    }
+
+    /// `/bursts` の 1 要素を直接 `out` へ書き込む (T46.61)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
         let _ = write!(
             out,
             "{{\"at\":{},\"seq\":{},\"active\":{},\"trigger_active\":{},\"max_conns\":{},\"threshold\":{},\"clients\":",
             self.at, self.seq, self.active, self.trigger_active, self.max_conns, self.threshold,
         );
-        push_counts(&mut out, "client", &self.clients);
+        push_counts(out, "client", &self.clients);
         let _ = write!(
             out,
             ",\"clients_distinct\":{},\"clients_other\":{},\"targets\":",
             self.clients_distinct, self.clients_other
         );
-        push_counts(&mut out, "target", &self.targets);
+        push_counts(out, "target", &self.targets);
         let _ = write!(
             out,
             ",\"targets_distinct\":{},\"targets_other\":{},\"states\":{{",
@@ -247,7 +253,6 @@ impl BurstShot {
             self.fds,
             self.max_fds,
         );
-        out
     }
 }
 

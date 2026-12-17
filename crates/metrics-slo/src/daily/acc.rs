@@ -117,7 +117,18 @@ impl Acc {
     ///
     /// `rate_hours` は `/slo` の比の 2 つを 1 時間の合計で判定した `[満たした時間, 外した時間]`
     /// (T29.33。その日のうちこのプロセスが動いていた時間だけ)。
+    #[cfg(test)]
     pub(super) fn line(&self, version: &str, rate_hours: [[u32; 2]; crate::slo::RATES]) -> String {
+        self.line_with_build(version, "", rate_hours)
+    }
+
+    /// 任意フィールド `"build"` 付きで要約 1 行を組む (`MAX_LINE` 以下を常に保証。T46.23)。
+    pub(super) fn line_with_build(
+        &self,
+        version: &str,
+        build: &str,
+        rate_hours: [[u32; 2]; crate::slo::RATES],
+    ) -> String {
         let (y, mo, d, ..) = crate::log::civil_from_epoch(self.day.saturating_mul(SECS_PER_DAY));
         let connects = u64::from(self.connect.count);
         let dns_per = if connects == 0 {
@@ -148,7 +159,7 @@ impl Acc {
              \"errors\":{},\"bursts\":{},\"active_max\":{},\"evicted_idle\":{},\
              \"rss_max\":{},\"rss_avg\":{},\"version\":\"{}\",\
              \"slo_rate_hours\":{{\"error_rate\":[{},{}],\"dns_miss_per_connect\":[{},{}]}},\
-             \"dns_fail_misses\":{},\"dns_resolved_per_connect\":{:.3}}}",
+             \"dns_fail_misses\":{},\"dns_resolved_per_connect\":{:.3}",
             y,
             mo,
             d,
@@ -188,6 +199,11 @@ impl Acc {
             num(self.dns_fail_misses),
             flt(resolved_per),
         );
+        // 末尾の任意フィールド `build` (T46.23)。`MAX_LINE` を超えない場合のみ付与し後方互換を保つ
+        if !build.is_empty() && out.len() + 11 + build.len() < MAX_LINE {
+            let _ = write!(out, ",\"build\":\"{}\"", build);
+        }
+        out.push('}');
         out
     }
 }

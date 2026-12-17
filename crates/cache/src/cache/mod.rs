@@ -28,7 +28,7 @@ pub use proxy_cachemem::{admission, entry, inflight, lru, memory, notstored};
 
 pub use config::{CacheConfig, DiskQuota, Limit, MIB, Reserve};
 pub use counters::Counters;
-pub use entry::{Body, CachedResponse};
+pub use entry::{Body, CachedResponse, Head};
 pub use format::Meta;
 pub use inflight::{FetchOutcome, FetchTicket};
 pub use key::{CacheKey, cache_key, cache_key_variant};
@@ -125,6 +125,8 @@ pub struct Cache {
     other_disk_usage: AtomicU64,
     /// 自分以外の使用量を最後に測った時刻 (epoch 秒。T32.20・T45.46)
     others_walked_at: AtomicU64,
+    /// 自分以外の使用量を最後に測った時点の `stores` カウンタ (T46.14)
+    others_walked_stores: AtomicU64,
     /// そのときからファイルシステムの使用量が**増えた**ぶんの和 (プローブごとの増えだけ足す。T32.20)
     fs_grown: AtomicU64,
     /// 直近のプローブで見たファイルシステムの使用量 (0 = 分からない。T32.20)
@@ -206,6 +208,7 @@ impl Cache {
             not_stored,
             other_disk_usage: AtomicU64::new(0),
             others_walked_at: AtomicU64::new(0),
+            others_walked_stores: AtomicU64::new(0),
             fs_grown: AtomicU64::new(0),
             fs_used: AtomicU64::new(0),
             others_hurry_until: AtomicU64::new(0),

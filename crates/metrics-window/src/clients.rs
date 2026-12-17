@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::metrics::{
     Detail, HostOutcome, HostStats, MAX_AGENT_BYTES, MAX_CLIENT_AGENTS, MAX_CLIENT_PORTS,
-    MAX_CLIENT_TARGETS, stats_json,
+    MAX_CLIENT_TARGETS,
 };
 
 /// 接続元 1 つの個票 (`/clients`。T14.7)。
@@ -327,26 +327,59 @@ impl ClientStats {
         )
     }
 
+    /// `/clients` の 1 行を `out` へ直接書く (T46.61)。
+    pub fn push_json(&self, client: &str, out: &mut String) {
+        use std::fmt::Write as _;
+        out.push_str("{\"client\":\"");
+        crate::json::push_escaped(out, client);
+        out.push_str("\",");
+        crate::metrics::push_stats_json(out, &self.stats, false);
+        let _ = write!(out, ",\"first_seen\":{},\"agent\":", self.first_seen,);
+        match self.agent() {
+            Some(a) => {
+                out.push('"');
+                crate::json::push_escaped(out, a);
+                out.push('"');
+            }
+            None => out.push_str("null"),
+        }
+        let _ = write!(
+            out,
+            ",\"distinct_targets\":{},\"literal_targets\":{},\"agents\":[",
+            self.distinct_targets(),
+            self.literal_targets,
+        );
+        for (i, a) in self.agents.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            crate::json::push_escaped(out, a);
+            out.push('"');
+        }
+        let _ = write!(
+            out,
+            "],\"agents_dropped\":{},\"distinct_targets_capped\":{},\"ports\":[",
+            self.agents_dropped, self.targets_capped,
+        );
+        for (i, (p, n)) in self.ports_sorted().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"port\":{},\"requests\":{}}}", p, n);
+        }
+        let _ = write!(
+            out,
+            "],\"ports_other\":{},\"nonstandard_ports\":{},\"rejected\":{}}}",
+            self.ports_other, self.nonstandard_ports, self.rejected,
+        );
+    }
+
     /// `/clients` の 1 行 (`/status` の `clients[]` と同じ欄 + 個票だけの欄)。
     pub fn to_json(&self, client: &str) -> String {
-        let ports: Vec<String> = self
-            .ports_sorted()
-            .iter()
-            .map(|(p, n)| format!("{{\"port\":{},\"requests\":{}}}", p, n))
-            .collect();
-        format!(
-            "{{\"client\":\"{}\",{}{},\"agents\":{},\"agents_dropped\":{},\"distinct_targets_capped\":{},\"ports\":[{}],\"ports_other\":{},\"nonstandard_ports\":{},\"rejected\":{}}}",
-            crate::json::escape(client),
-            stats_json(&self.stats, false),
-            self.status_json(),
-            crate::json::list(&self.agents),
-            self.agents_dropped,
-            self.targets_capped,
-            ports.join(","),
-            self.ports_other,
-            self.nonstandard_ports,
-            self.rejected
-        )
+        let mut out = String::with_capacity(256);
+        self.push_json(client, &mut out);
+        out
     }
 }
 

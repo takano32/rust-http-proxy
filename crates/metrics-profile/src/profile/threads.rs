@@ -133,23 +133,23 @@ pub(crate) fn state_slot(syscall: Option<i64>, state: char) -> (usize, Option<i6
 /// 1 つの役割の窓 (CPU と状態の内訳)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RoleWindow {
-    /// その窓にこの役割のスレッドが使った CPU (us)
-    pub cpu_us: u64,
-    /// そのうちユーザー空間 (us。utime の増分。T16.0)。カーネル側は `cpu_us - user_us`
-    pub user_us: u64,
-    /// 標本の数 (スレッド数 × 標本回数)。割合はこれで割る
-    pub samples: u64,
+    /// その窓にこの役割のスレッドが使った CPU (us。T46.20 で `u32` 飽和圧縮)
+    pub cpu_us: u32,
+    /// そのうちユーザー空間 (us。utime の増分。T16.0 / T46.20)。カーネル側は `cpu_us - user_us`
+    pub user_us: u32,
+    /// 標本の数 (スレッド数 × 標本回数。T46.20 で `u32` 飽和圧縮)。割合はこれで割る
+    pub samples: u32,
     /// 状態の内訳 ([`state_names`] の順)
     pub states: [u32; NSTATES],
 }
 
 impl RoleWindow {
     pub(super) fn merge(&mut self, o: &RoleWindow) {
-        self.cpu_us += o.cpu_us;
-        self.user_us += o.user_us;
-        self.samples += o.samples;
+        self.cpu_us = self.cpu_us.saturating_add(o.cpu_us);
+        self.user_us = self.user_us.saturating_add(o.user_us);
+        self.samples = self.samples.saturating_add(o.samples);
         for (a, b) in self.states.iter_mut().zip(o.states.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
     }
 }
@@ -171,8 +171,8 @@ pub const TOP_THREADS: usize = 8;
 /// (`comm` は 15 文字で切られる)。空の枠は `tid == 0`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TopThread {
-    /// その窓にこのスレッドが使った CPU (us)
-    pub cpu_us: u64,
+    /// その窓にこのスレッドが使った CPU (us。T46.20 で `u32` 飽和圧縮)
+    pub cpu_us: u32,
     /// スレッド番号 (`0` = 空の枠)
     pub tid: u32,
     /// [`state_slot`] が `running` を返した標本の数
@@ -233,8 +233,8 @@ pub(super) fn merge_top(
     let mut n = 0usize;
     for t in a.iter().chain(b.iter()).filter(|t| t.tid != 0) {
         if let Some(e) = buf[..n].iter_mut().find(|e| e.tid == t.tid) {
-            e.cpu_us += t.cpu_us;
-            e.running += t.running;
+            e.cpu_us = e.cpu_us.saturating_add(t.cpu_us);
+            e.running = e.running.saturating_add(t.running);
             e.comm = t.comm;
             e.role = t.role;
             continue;

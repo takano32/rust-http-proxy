@@ -24,7 +24,19 @@
 //!
 //! `--lite` では段階の時計も読んでいないので `{"profile":"off"}` だけを返す。
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
+
+/// `Option<f64>` を一時 `String` なしで小数 2 桁または `null` として書く (T46.63)。
+struct OptF64(Option<f64>);
+
+impl fmt::Display for OptF64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{:.2}", v),
+            None => f.write_str("null"),
+        }
+    }
+}
 
 use super::{Endpoint, has_flag_in, next_offset, offset_param_in, param, parse_query};
 use crate::metrics::{SCHEMA, SCHEMA_HEAD};
@@ -200,10 +212,7 @@ fn write_tail(out: &mut String, p: &Profile, res: usize, page: &Page) {
         300,
         recent.requests,
         recent.cpu_us,
-        match recent.cpu_per_request_us() {
-            Some(v) => format!("{:.2}", v),
-            None => "null".to_string(),
-        },
+        OptF64(recent.cpu_per_request_us()),
         recent.cpu_user_us
     );
     // 新しい欄は**末尾**に足す (古い読み手はそのまま動く)。`next_offset` が `null` なら
@@ -254,10 +263,7 @@ fn summary(ep: &Endpoint<'_>, res: usize) -> String {
             folded,
             s.requests,
             s.cpu_us,
-            match s.cpu_per_request_us() {
-                Some(v) => format!("{:.2}", v),
-                None => "null".to_string(),
-            },
+            OptF64(s.cpu_per_request_us()),
             s.cpu_user_us
         );
     });

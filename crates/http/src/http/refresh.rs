@@ -201,14 +201,35 @@ fn revalidate(
     )?;
     metrics.inc_origin_conn(reused);
 
-    let mut extra: Vec<String> = vec![crate::via::line().to_string()];
+    let mut ae_buf = [0u8; 160];
+    let mut ae_owned = String::new();
+    let via_line = crate::via::line();
+    let mut extra: [&str; 2] = [via_line, ""];
+    let mut n_extra = 1usize;
     if let Some(ae) = accept_encoding {
-        extra.push(format!("Accept-Encoding: {}\r\n", ae));
+        let prefix = "Accept-Encoding: ";
+        let need = prefix.len() + ae.len() + 2;
+        if need <= ae_buf.len() {
+            ae_buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+            ae_buf[prefix.len()..prefix.len() + ae.len()].copy_from_slice(ae.as_bytes());
+            ae_buf[prefix.len() + ae.len()..need].copy_from_slice(b"\r\n");
+            if let Ok(line) = std::str::from_utf8(&ae_buf[..need]) {
+                extra[n_extra] = line;
+                n_extra += 1;
+            }
+        } else {
+            ae_owned.reserve(need);
+            ae_owned.push_str(prefix);
+            ae_owned.push_str(ae);
+            ae_owned.push_str("\r\n");
+            extra[n_extra] = &ae_owned;
+            n_extra += 1;
+        }
     }
     let head = request_head(
         "GET",
         origin,
-        &extra,
+        &extra[..n_extra],
         &freshness::conditional_headers(&cached),
     );
     server.get_mut().write_all(&head)?;
@@ -254,14 +275,52 @@ fn revalidate(
     Ok("replaced with a fresh copy")
 }
 
-/// 304 の生先頭が保存を禁じているか (`response_pairs` を使わずに判定する。T45.18)。
+/// カンマ区切りの Cache-Control / Pragma から指定ディレクティブを大小無視・ゼロ確保で探す (T46.40)。
+fn has_directive_ascii_ci(value: &str, name: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut start = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i <= bytes.len() {
+        let at_end = i == bytes.len();
+        let b = if at_end { b',' } else { bytes[i] };
+        if !at_end && escaped {
+            escaped = false;
+        } else if !at_end && in_quotes {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quotes = false;
+            }
+        } else if !at_end && b == b'"' {
+            in_quotes = true;
+        } else if b == b',' {
+            let part = value[start..i].trim_ascii();
+            if part.eq_ignore_ascii_case(name) {
+                return true;
+            }
+            if part.len() > name.len()
+                && part.is_char_boundary(name.len())
+                && part[..name.len()].eq_ignore_ascii_case(name)
+                && part[name.len()..].trim_ascii_start().starts_with('=')
+            {
+                return true;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 304 の生先頭が保存を禁じているか (`response_pairs` / `to_ascii_lowercase` なしで判定。T45.18, T46.40)。
 fn not_modified_forbids_storing_head(rhead: &[u8]) -> bool {
     headers::response_lines(rhead).any(|(k, v)| {
         if k.eq_ignore_ascii_case("vary") {
             !freshness::vary_is_supported(v)
         } else if k.eq_ignore_ascii_case("cache-control") || k.eq_ignore_ascii_case("pragma") {
-            let v = v.to_ascii_lowercase();
-            freshness::has_directive(&v, "no-store") || freshness::has_directive(&v, "private")
+            has_directive_ascii_ci(v, "no-store") || has_directive_ascii_ci(v, "private")
         } else {
             false
         }

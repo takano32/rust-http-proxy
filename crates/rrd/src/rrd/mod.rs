@@ -66,6 +66,20 @@ const STACK_RECORD_MAX: usize = 4096;
 /// [`Fixed::clear`] 用の静的ゼロ配列 (T45.68)。
 static ZERO_RECORD: [u8; STACK_RECORD_MAX] = [0u8; STACK_RECORD_MAX];
 
+/// バッチ書き込み用 `scratch` を保持する上限 (64 KiB。T46.59)。
+pub const SCRATCH_KEEP_MAX: usize = 64 * 1024;
+
+/// 起動・移行時のストリーミング読み込みチャンク上限 (64 KiB。T46.60)。
+pub const READ_CHUNK_BYTES: usize = 64 * 1024;
+
+/// バースト書き込み後に肥大化した `scratch` を 64 KiB 以下へ縮退させる (T46.59)。
+pub fn shrink_scratch(scratch: &mut Vec<u8>) {
+    scratch.clear();
+    if scratch.capacity() > SCRATCH_KEEP_MAX {
+        scratch.shrink_to(SCRATCH_KEEP_MAX);
+    }
+}
+
 /// ゼロ初期化済みの `rec` (`len == record_size`) にペイロードと末尾の CRC-32 を詰める。
 #[inline]
 fn fill_record(rec: &mut [u8], payload_size: usize, payload: &[u8]) {
@@ -193,18 +207,78 @@ impl Fixed {
         self.file.write_all_at(&scratch[..total_bytes], off)
     }
 
-    /// 領域の全レコードを読み、CRC が合うものだけ `(idx, payload)` で返す。
-    pub fn read_all(&self, region: Region) -> io::Result<Vec<(usize, Vec<u8>)>> {
-        let mut buf = vec![0u8; region.bytes() as usize];
-        self.file.read_exact_at(&mut buf, region.offset)?;
-        let mut out = Vec::new();
-        for (idx, rec) in buf.chunks_exact(region.record_size).enumerate() {
-            let payload = &rec[..region.payload_size()];
-            let stored = u32::from_le_bytes(rec[region.payload_size()..].try_into().unwrap());
-            if stored == crc32(payload) && !payload.iter().all(|&b| b == 0) {
-                out.push((idx, payload.to_vec()));
-            }
+    /// 連続する複数アイテムを直接 `scratch` へエンコードし、1 回の `write_all_at` で書く (T46.59)。
+    ///
+    /// レコードごとの一時 `Vec<u8>` 確保を行わない。
+    pub fn write_contiguous_with<T>(
+        &self,
+        region: Region,
+        start_idx: usize,
+        items: &[T],
+        scratch: &mut Vec<u8>,
+        mut encode: impl FnMut(&T, &mut Enc),
+    ) -> io::Result<()> {
+        if items.is_empty() {
+            return Ok(());
         }
+        debug_assert!(start_idx + items.len() <= region.count);
+        let total_bytes = items.len() * region.record_size;
+        let payload_size = region.payload_size();
+        let mut enc = Enc(std::mem::take(scratch));
+        enc.0.clear();
+        if enc.0.capacity() < total_bytes {
+            enc.0.reserve(total_bytes);
+        }
+        for item in items {
+            let base = enc.0.len();
+            encode(item, &mut enc);
+            debug_assert!(enc.0.len() - base <= payload_size);
+            enc.0.resize(base + payload_size, 0);
+            let crc = crc32(&enc.0[base..base + payload_size]);
+            enc.0.extend_from_slice(&crc.to_le_bytes());
+        }
+        let off = region.offset + (start_idx * region.record_size) as u64;
+        let res = self.file.write_all_at(&enc.0[..total_bytes], off);
+        *scratch = enc.0;
+        res
+    }
+
+    /// 領域の全レコードを最大 [`READ_CHUNK_BYTES`] (64 KiB) チャンク単位で読み込み、
+    /// CRC が合う有効レコードごとに `visit(idx, payload)` を呼ぶ (T46.60)。
+    pub fn visit_valid(
+        &self,
+        region: Region,
+        mut visit: impl FnMut(usize, &[u8]),
+    ) -> io::Result<()> {
+        if region.count == 0 {
+            return Ok(());
+        }
+        let recs_per_chunk = (READ_CHUNK_BYTES / region.record_size).max(1);
+        let buf_len = (recs_per_chunk * region.record_size).min(region.bytes() as usize);
+        let mut buf = vec![0u8; buf_len];
+        let payload_size = region.payload_size();
+        let mut idx = 0usize;
+        while idx < region.count {
+            let n = (region.count - idx).min(recs_per_chunk);
+            let len = n * region.record_size;
+            let off = region.offset + (idx * region.record_size) as u64;
+            self.file.read_exact_at(&mut buf[..len], off)?;
+            for (i, rec) in buf[..len].chunks_exact(region.record_size).enumerate() {
+                let payload = &rec[..payload_size];
+                let stored = u32::from_le_bytes(rec[payload_size..].try_into().unwrap());
+                if stored == crc32(payload) && !payload.iter().all(|&b| b == 0) {
+                    visit(idx + i, payload);
+                }
+            }
+            idx += n;
+        }
+        Ok(())
+    }
+
+    /// 領域の全レコードを読み、CRC が合うものだけ `(idx, payload)` で返す (T46.60: 64 KiB ストリーミング)。
+    pub fn read_all(&self, region: Region) -> io::Result<Vec<(usize, Vec<u8>)>> {
+        let mut out = Vec::new();
+        self.visit_valid(region, |idx, payload| out.push((idx, payload.to_vec())))?;
         Ok(out)
     }
 
@@ -265,9 +339,34 @@ impl Rrd {
         // 印をいったん消してから書く: 途中で落ちたファイルは次の起動で
         // 「壊れている」= 作り直す になる (中途半端に混ざった版は残さない)
         rrd.inner.set_magic(&[0u8; 8])?;
+        let mut scratch = Vec::new();
         for (region, recs) in layout.regions().iter().zip(old.iter()) {
-            for (idx, payload) in recs {
-                rrd.write(*region, *idx, payload)?;
+            let max_batch = (READ_CHUNK_BYTES / region.record_size).max(1);
+            let mut i = 0usize;
+            while i < recs.len() {
+                let start_idx = recs[i].0;
+                let mut end = i + 1;
+                while end < recs.len() && end - i < max_batch && recs[end].0 == recs[end - 1].0 + 1
+                {
+                    end += 1;
+                }
+                let run = &recs[i..end];
+                if run.len() == 1 {
+                    rrd.write(*region, start_idx, &run[0].1)?;
+                } else {
+                    let total_bytes = run.len() * region.record_size;
+                    scratch.clear();
+                    scratch.resize(total_bytes, 0);
+                    let payload_size = region.payload_size();
+                    for (j, (_, payload)) in run.iter().enumerate() {
+                        let rec =
+                            &mut scratch[j * region.record_size..(j + 1) * region.record_size];
+                        fill_record(rec, payload_size, payload);
+                    }
+                    let off = region.offset + (start_idx * region.record_size) as u64;
+                    rrd.inner.file.write_all_at(&scratch[..total_bytes], off)?;
+                }
+                i = end;
             }
         }
         rrd.inner.set_magic(MAGIC)?;

@@ -486,3 +486,49 @@ fn run_batch_dispatches_multiple_jobs_with_limit() {
     assert_eq!(w.queued(), 0);
     assert!(w.live_count() <= 2);
 }
+
+/// T46.42 / T46.11: `Workers::counts` が `(live, idle, queued)` を 1 ロックで返し、
+/// `utilization_below` が使用率 50% の境界を正しく判定すること。
+#[test]
+fn counts_and_utilization_track_busy_and_queued_workers() {
+    let w = Arc::new(Workers::new(2));
+    assert_eq!(w.counts(), (0, 0, 0));
+    assert!(w.utilization_below(50));
+
+    let (tx1, rx1) = mpsc::channel::<()>();
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    w.run(Box::new(move || {
+        let _ = started_tx.send(());
+        let _ = rx1.recv();
+    }))
+    .unwrap_or_else(|_| panic!("job 1"));
+    started_rx.recv().unwrap();
+    // 1 / 2 = 50% -> utilization_below(50) は false (50 < 50 は偽)
+    assert_eq!(w.counts(), (1, 0, 0));
+    assert!(!w.utilization_below(50));
+    assert!(w.utilization_below(51));
+
+    let (tx2, rx2) = mpsc::channel::<()>();
+    let (started2_tx, started2_rx) = mpsc::channel::<()>();
+    w.run(Box::new(move || {
+        let _ = started2_tx.send(());
+        let _ = rx2.recv();
+    }))
+    .unwrap_or_else(|_| panic!("job 2"));
+    started2_rx.recv().unwrap();
+
+    // 3 本目は待ち行列に積まれる
+    let (done3_tx, done3_rx) = mpsc::channel::<()>();
+    w.run(Box::new(move || {
+        let _ = done3_tx.send(());
+    }))
+    .unwrap_or_else(|_| panic!("job 3"));
+    assert_eq!(w.counts(), (2, 0, 1));
+    assert!(!w.utilization_below(50));
+
+    let _ = tx1.send(());
+    let _ = tx2.send(());
+    done3_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    wait_until(|| w.counts() == (2, 2, 0));
+    assert!(w.utilization_below(50));
+}

@@ -174,4 +174,15 @@ mod tests {
             .collect();
         assert_eq!(m.readers_json(), format!("[{}]", expected.join(",")));
     }
+
+    /// **T46.21**: `MAX_READERS` (= 64) を超えると最古の行から追い出され、上限を超えない。
+    #[test]
+    fn readers_evicts_at_max_readers_cap() {
+        assert_eq!(MAX_READERS, 64);
+        let m = Metrics::new();
+        for i in 0..(MAX_READERS + 10) {
+            m.record_reader(&format!("198.51.100.{i}"), "/status");
+        }
+        assert_eq!(m.readers_sorted().len(), MAX_READERS);
+    }
 }

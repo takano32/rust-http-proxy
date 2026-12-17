@@ -672,3 +672,8 @@ scripts/deployed-like.sh --nofile 4096 --hosts-from scripts/testdata/replay-burs
 プロキシ側は 1 コアを 72% しか使っておらず、飽和しているのはベンチのスレッド (1 本が 100%) の方です。
 **この経路の主指標は CPU/MiB** で、`scripts/cpu-per-request.sh --only tunnel --conc 1` が
 CPU/MiB と「プロキシが 1 コアの何 % を使ったか」を一緒に出します。
+
+### 12 時間締め運用と T45・T46 の見直し (T46.29)
+
+- 継続改善サイクルは 12 時間周期 (`PROFILE_MIN_HOURS=11.5`) で締め、判定表 `T46` (T46.17・T46.18) では `T45.5` の `history` 役削減に伴う物差し跨ぎ歪み保護と、中継 CPU の転送量 (`us/MiB`) 両面評価を取り入れた。
+- `T45` の最適化 (`KnownEvicted`、適応 `malloc_trim`、`trace` 遅延確保、`connect_negative` 指数バックオフ、`dns-refresh` 4 秒上限と 2 時間掃除、キャッシュ最適化、Web UI `makePoller`) を反映済み。

@@ -243,10 +243,10 @@ pub(super) fn request_metrics(out: &mut String, m: &Metrics, conc: Concurrency) 
         "Requests refused before proxying them, by reason (400, 414 or 431)",
     );
     for (i, name) in crate::metrics::BAD_REQUEST_REASON_NAMES.iter().enumerate() {
-        line(
+        line_args(
             out,
             "rejected_requests_total",
-            &format!("reason=\"{}\"", name),
+            format_args!("reason=\"{}\"", name),
             m.rejected_requests[i].load(Ordering::Relaxed),
         );
     }
@@ -262,6 +262,18 @@ pub(super) fn request_metrics(out: &mut String, m: &Metrics, conc: Concurrency) 
         "silent_closes_total",
         "",
         m.silent_closes.load(Ordering::Relaxed),
+    );
+    header(
+        out,
+        "sni_ip_literals_total",
+        "counter",
+        "TLS ClientHellos carrying an IP literal in SNI (RFC 6066 violation)",
+    );
+    line(
+        out,
+        "sni_ip_literals_total",
+        "",
+        m.sni_ip_literals.load(Ordering::Relaxed),
     );
 }
 
@@ -296,6 +308,55 @@ pub(super) fn origin_metrics(out: &mut String, m: &Metrics) {
         "origin_connections_total",
         "state=\"reused\"",
         m.origin_reused.load(Ordering::Relaxed),
+    );
+    let pool = crate::metrics::origin_pool_stats();
+    header(
+        out,
+        "origin_pool_hit_ratio",
+        "gauge",
+        "Origin connection pool hit ratio (hits / (hits + misses))",
+    );
+    line(
+        out,
+        "origin_pool_hit_ratio",
+        "",
+        format_args!("{:.4}", pool.hit_ratio()),
+    );
+    header(
+        out,
+        "origin_pool_discards_total",
+        "counter",
+        "Pooled origin connections discarded by reason",
+    );
+    line(
+        out,
+        "origin_pool_discards_total",
+        "reason=\"expired\"",
+        pool.discard_expired,
+    );
+    line(
+        out,
+        "origin_pool_discards_total",
+        "reason=\"peer_closed\"",
+        pool.discard_peer_closed,
+    );
+    line(
+        out,
+        "origin_pool_discards_total",
+        "reason=\"stray_bytes\"",
+        pool.discard_stray_bytes,
+    );
+    line(
+        out,
+        "origin_pool_discards_total",
+        "reason=\"io_error\"",
+        pool.discard_io_error,
+    );
+    line(
+        out,
+        "origin_pool_discards_total",
+        "reason=\"evicted\"",
+        pool.discard_evicted,
     );
 }
 
@@ -401,10 +462,10 @@ pub(super) fn lock_metrics(out: &mut String) {
         .iter()
         .zip(crate::sync::lock_contended())
     {
-        line(
+        line_args(
             out,
             "lock_contention_total",
-            &format!("lock=\"{}\"", lock),
+            format_args!("lock=\"{}\"", lock),
             n,
         );
     }
@@ -420,10 +481,10 @@ pub(super) fn error_metrics(out: &mut String, m: &Metrics, totals: &Interval) {
         "Failed requests by cause (loop = 508 Loop Detected)",
     );
     for (i, name) in crate::metrics::ERR_CAUSE_NAMES.iter().enumerate() {
-        line(
+        line_args(
             out,
             "errors_total",
-            &format!("cause=\"{}\"", name),
+            format_args!("cause=\"{}\"", name),
             totals.errors_by_cause[i],
         );
     }
@@ -438,7 +499,7 @@ pub(super) fn error_metrics(out: &mut String, m: &Metrics, totals: &Interval) {
         .zip(m.dns_cause_totals())
     {
         if n > 0 {
-            line(out, "errors_total", &format!("cause=\"{}\"", name), n);
+            line_args(out, "errors_total", format_args!("cause=\"{}\"", name), n);
         }
     }
     // 前に一度でもつながった相手への失敗 (T41.1。`/status` の `known_peer_errors` と同じ値)。
@@ -450,10 +511,10 @@ pub(super) fn error_metrics(out: &mut String, m: &Metrics, totals: &Interval) {
         "Failed requests to peers this proxy had reached before, by cause",
     );
     for (i, name) in crate::metrics::ERR_CAUSE_NAMES.iter().enumerate() {
-        line(
+        line_args(
             out,
             "known_peer_errors_total",
-            &format!("cause=\"{}\"", name),
+            format_args!("cause=\"{}\"", name),
             totals.known_errors_by_cause[i],
         );
     }

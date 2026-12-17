@@ -151,19 +151,31 @@ impl Metrics {
 
     /// `/status` の `bytes_forwarded` 〜 `origin_connections` (流した量)。
     fn push_io(&self, out: &mut String, bytes: u64) {
+        let pool = origin_pool_stats();
         let _ = write!(
             out,
             concat!(
                 "\"bytes_forwarded\":{},",
                 "\"cache_hits\":{},\"cache_misses\":{},",
-                "\"origin_connections\":{{\"new\":{},\"reused\":{},\"pool_hit_ratio\":{:.4}}},"
+                "\"origin_connections\":{{\"new\":{},\"reused\":{},\"pool_hit_ratio\":{:.4},",
+                "\"pool\":{{\"hits\":{},\"misses\":{},\"hit_ratio\":{:.4},",
+                "\"discard_expired\":{},\"discard_peer_closed\":{},\"discard_stray_bytes\":{},",
+                "\"discard_io_error\":{},\"discard_evicted\":{}}}}},"
             ),
             bytes,
             self.cache_hits.load(Ordering::Relaxed),
             self.cache_misses.load(Ordering::Relaxed),
             self.origin_new.load(Ordering::Relaxed),
             self.origin_reused.load(Ordering::Relaxed),
-            self.pool_hit_ratio()
+            self.pool_hit_ratio(),
+            pool.hits,
+            pool.misses,
+            pool.hit_ratio(),
+            pool.discard_expired,
+            pool.discard_peer_closed,
+            pool.discard_stray_bytes,
+            pool.discard_io_error,
+            pool.discard_evicted
         );
     }
 
@@ -193,7 +205,7 @@ impl Metrics {
                 "\"rejected_requests\":{},\"sni_mismatches\":{},\"self_bench\":{},",
                 "\"readers\":{},\"syn_retrans_total\":{},\"records\":\"{}\",",
                 "\"heavy_rejected\":{},\"slow_transfer_closed\":{},\"hosts_evicted\":{},\"silent_closes\":{},",
-                "\"known_peer_errors\":{}}}"
+                "\"known_peer_errors\":{},\"sni_ip_literals\":{}}}"
             ),
             // カーネルと cgroup の統計 (5 秒の標本で読んだ最新の値。T14.12)。
             // ここから直に呼べるのは `dns` / `ipv6` と同じ**下の層**だから
@@ -232,7 +244,9 @@ impl Metrics {
             // 1 バイトも来ないまま締め切りを過ぎ、408 を返さずに閉じた接続 (T33.0)
             self.silent_closes.load(Ordering::Relaxed),
             // 前に一度でもつながった相手への失敗の、起動からの通算 (T41.1)。ホスト表の鍵 1 回
-            known_peer_errors_json(&self.totals())
+            known_peer_errors_json(&self.totals()),
+            // IP リテラル宛て CONNECT で SNI を覗けた本数 (T46.22)
+            self.sni_ip_literals.load(Ordering::Relaxed)
         );
     }
 }
@@ -394,4 +408,42 @@ pub(super) fn push_env(out: &mut String, extra: &StatusExtras<'_>, cache_json: &
         crate::sysinfo::capabilities::status_json(),
         cache_json
     );
+}
+
+/// オリジン接続プールの破棄理由内訳とヒット率 (`proxy-origin::PoolStats` と 1 対 1。T46.12)。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OriginPoolStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub discard_expired: u64,
+    pub discard_peer_closed: u64,
+    pub discard_stray_bytes: u64,
+    pub discard_io_error: u64,
+    pub discard_evicted: u64,
+}
+
+impl OriginPoolStats {
+    /// プールヒット率 (`hits / (hits + misses)`)。試行 0 回なら `0.0`。
+    pub fn hit_ratio(&self) -> f64 {
+        let total = self.hits.saturating_add(self.misses);
+        if total == 0 {
+            0.0
+        } else {
+            self.hits as f64 / total as f64
+        }
+    }
+}
+
+static ORIGIN_POOL_STATS: std::sync::OnceLock<fn() -> OriginPoolStats> = std::sync::OnceLock::new();
+
+/// 上の層 (`crates/run` 等) がオリジン接続プールの統計読み出し口を 1 回だけ登録する (T46.12)。
+pub fn set_origin_pool_stats(f: fn() -> OriginPoolStats) {
+    let _ = ORIGIN_POOL_STATS.set(f);
+}
+
+/// 登録済みオリジン接続プールの統計を返す (未登録ならすべて 0。T46.12)。
+pub fn origin_pool_stats() -> OriginPoolStats {
+    ORIGIN_POOL_STATS
+        .get()
+        .map_or_else(OriginPoolStats::default, |f| f())
 }

@@ -1,4 +1,12 @@
+use super::budget_calc::{
+    BACKOFF_PERCENT, DISK_FLOOR, MEM_FLOOR, disk_budget_for, floor_for, mem_budget_for,
+};
 use super::*;
+use crate::cache::Margins;
+use crate::cache::budget::MemSnapshot;
+use crate::cache::budget::percent_of;
+use crate::cache::margin::Margin;
+use crate::sysinfo::FsInfo;
 
 #[test]
 fn others_are_walked_every_ten_minutes_unless_near_the_quota_or_after_enospc() {
@@ -360,4 +368,94 @@ fn quota_volatility_and_backoff_do_not_double_shrink_real_filesystem_budget() {
             floor_for(tight_real.total, DISK_FLOOR)
         )
     );
+}
+
+/// 低利用 (<60% かつ stores 増分 0) で走査間隔を 1,800 秒へ延長し、>=80% や ENOSPC で即 60 秒復帰 (T46.14)。
+#[test]
+fn others_walk_extends_to_1800s_when_idle_and_reverts_at_high_usage_or_enospc() {
+    let q = 1_000;
+    // 59% かつ stores 増分 0 → 1,800 秒
+    let slow_idle = others_slow_secs(590, q, 0);
+    assert_eq!(slow_idle, OTHERS_IDLE_SECS);
+    assert!(!others_due_at(
+        600,
+        OTHERS_INTERVAL_SECS,
+        slow_idle,
+        false,
+        590,
+        q
+    ));
+    assert!(!others_due_at(
+        1_799,
+        OTHERS_INTERVAL_SECS,
+        slow_idle,
+        false,
+        590,
+        q
+    ));
+    assert!(others_due_at(
+        1_800,
+        OTHERS_INTERVAL_SECS,
+        slow_idle,
+        false,
+        590,
+        q
+    ));
+
+    // stores 増分 > 0 なら 600 秒
+    assert_eq!(others_slow_secs(590, q, 1), OTHERS_SLOW_SECS);
+    // 60% 以上なら stores 増分 0 でも 600 秒
+    assert_eq!(others_slow_secs(600, q, 0), OTHERS_SLOW_SECS);
+    // 80% 以上または ENOSPC (hurry=true) なら即 60 秒へ復帰
+    assert!(others_due_at(
+        60,
+        OTHERS_INTERVAL_SECS,
+        slow_idle,
+        false,
+        800,
+        q
+    ));
+    assert!(others_due_at(
+        60,
+        OTHERS_INTERVAL_SECS,
+        slow_idle,
+        true,
+        100,
+        q
+    ));
+}
+
+/// 実データ 1 MiB 未満かつ `hits_disk == 0` の間は staged ディスクバラスト上限を実データ量へ抑える (T46.14)。
+#[test]
+fn staged_disk_ballast_ceiling_is_capped_when_cold() {
+    let half_mib = 512 * 1024;
+    // 冷えている (< 1 MiB, hits_disk == 0) → used そのまま (余分なバラスト 0)
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Staged, half_mib, 5, 0, false),
+        half_mib
+    );
+    // L2 ヒットがあれば通常の 2 倍
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Staged, half_mib, 5, 1, false),
+        half_mib * 2
+    );
+    // 実データ >= 1 MiB になれば通常の 2 倍
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Staged, MIB, 5, 0, false),
+        MIB * 2
+    );
+    // 割当探索中や eager は u64::MAX、off や stores==0 は 0
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Staged, half_mib, 5, 0, true),
+        u64::MAX
+    );
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Staged, half_mib, 0, 0, false),
+        0
+    );
+    assert_eq!(
+        disk_reserve_ceiling(Reserve::Eager, half_mib, 0, 0, false),
+        u64::MAX
+    );
+    assert_eq!(disk_reserve_ceiling(Reserve::Off, MIB, 5, 1, false), 0);
 }

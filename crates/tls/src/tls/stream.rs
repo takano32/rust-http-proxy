@@ -45,16 +45,9 @@ impl Read for TlsStream {
         if n > 0 {
             return Ok(n as usize);
         }
-        let err = self.map_error(n);
-        if err.kind() == io::ErrorKind::UnexpectedEof {
-            // 相手が close_notify を送ってきた = 正常な終端
-            // SAFETY: 問い合わせのみ。
-            let code = unsafe { (self.api.ssl_get_error)(self.ssl, n) };
-            if code == SSL_ERROR_ZERO_RETURN {
-                return Ok(0);
-            }
-        }
-        Err(err)
+        // SAFETY: 直前の ssl_read の結果を 1 回だけ問い合わせる (T46.33)。
+        let code = unsafe { (self.api.ssl_get_error)(self.ssl, n) };
+        map_read_error_code(code, || self.api.last_error())
     }
 }
 
@@ -106,6 +99,15 @@ fn describe_error_code(code: c_int, last_ssl_error: impl FnOnce() -> String) -> 
     }
 }
 
+/// `TlsStream::read` で `ssl_read <= 0` になったときの `SSL_get_error` コードを結果へ変換する (T46.33)。
+/// `SSL_ERROR_ZERO_RETURN` (相手が `close_notify` を送ってきた正常終端) は `io::Error` を確保せず即 `Ok(0)`。
+fn map_read_error_code(code: c_int, last_ssl_error: impl FnOnce() -> String) -> io::Result<usize> {
+    if code == SSL_ERROR_ZERO_RETURN {
+        return Ok(0);
+    }
+    Err(map_error_code(code, last_ssl_error))
+}
+
 /// `SSL_get_error` のコードを `io::Error` へ変換する (T45.39)。
 fn map_error_code(code: c_int, last_ssl_error: impl FnOnce() -> String) -> io::Error {
     match code {
@@ -144,5 +146,22 @@ mod tests {
 
         let z = map_error_code(SSL_ERROR_ZERO_RETURN, || unreachable!());
         assert_eq!(z.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    /// T46.33: `SSL_ERROR_ZERO_RETURN` は `io::Error` を生成せず即 `Ok(0)` を返す。
+    #[test]
+    fn zero_return_on_read_returns_ok_zero_without_error() {
+        let ok = map_read_error_code(SSL_ERROR_ZERO_RETURN, || {
+            unreachable!("正常終端で last_ssl_error は呼ばれない")
+        });
+        assert_eq!(ok.unwrap(), 0);
+
+        let wb = map_read_error_code(SSL_ERROR_WANT_READ, || unreachable!()).unwrap_err();
+        assert_eq!(wb.kind(), io::ErrorKind::WouldBlock);
+
+        let ssl =
+            map_read_error_code(SSL_ERROR_SSL, || "handshake failed".to_string()).unwrap_err();
+        assert_eq!(ssl.kind(), io::ErrorKind::Other);
+        assert!(ssl.to_string().contains("handshake failed"));
     }
 }

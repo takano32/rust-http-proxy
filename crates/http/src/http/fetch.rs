@@ -112,6 +112,7 @@ pub(super) fn fetch(
         x.raw_headers,
         x.client_ip,
         &conditional_lines,
+        x.max_forwards,
     );
     log_trace!(
         Some(conn_id),
@@ -224,8 +225,14 @@ pub(super) fn fetch(
                 cache.remove(cs.key);
                 cs.stale = None;
                 drop(server);
-                request_head =
-                    build_request_head(method, &x.origin, x.raw_headers, x.client_ip, &[]);
+                request_head = build_request_head(
+                    method,
+                    &x.origin,
+                    x.raw_headers,
+                    x.client_ip,
+                    &[],
+                    x.max_forwards,
+                );
                 origin_timeout = shared.timeout;
                 attempt = 0;
                 continue;
@@ -375,6 +382,20 @@ fn judge(
     }
 }
 
+/// オリジン接続エラーの HTTP ステータス規約 (SPECS.md S2 / T46.19)。
+///
+/// DNS タイムアウト (`dns::is_timeout`) および connect negative cache による即時スキップ
+/// (`net::is_skipped`) は `504 Gateway Timeout`、それ以外の接続失敗 (実 TCP 接続のタイムアウトや
+/// 拒否を含む) は `502 Bad Gateway` とし、`tunnel/open.rs` と完全一致させる。
+#[inline]
+pub(super) fn connect_error_status(e: &io::Error) -> (u16, &'static str) {
+    if crate::dns::is_timeout(e) || crate::net::is_skipped(e) {
+        (504, "Gateway Timeout")
+    } else {
+        (502, "Bad Gateway")
+    }
+}
+
 /// オリジンを掴めなかった (名前解決・接続の失敗)。stale を配るか、502 / 504 を書いて終わる。
 #[inline]
 fn connect_failed<T>(
@@ -388,13 +409,7 @@ fn connect_failed<T>(
 ) -> Stage<T> {
     let (shared, cache, conn_id) = (x.shared, x.cache, x.ctx.conn_id);
     let (req_framing, server_addr) = (x.req_framing, x.server_addr);
-    // 名前解決が締め切りを過ぎた (または上限で断った) ときは 504 (T32.11)。
-    // 確立が続けて時間切れになった宛先を、繋ぎに行かずに断ったときも 504 (T36.8)
-    let (code, reason) = if crate::dns::is_timeout(&e) || crate::net::is_skipped(&e) {
-        (504, "Gateway Timeout")
-    } else {
-        (502, "Bad Gateway")
-    };
+    let (code, reason) = connect_error_status(&e);
     // 理由ごとに 1 分に 1 行 (T29.15。本数は `/errors` と `/hosts` が持つ)
     if let Some(more) = shared.metrics.origin_warn(Failure::from_io(&e)) {
         log_warn!(
@@ -580,5 +595,17 @@ mod tests {
             judge(body(io::ErrorKind::Other), true, never),
             Attempt::ClientBody(_)
         ));
+    }
+
+    #[test]
+    fn connect_error_status_matches_s2_contract() {
+        assert_eq!(
+            connect_error_status(&io::Error::from(io::ErrorKind::TimedOut)),
+            (502, "Bad Gateway")
+        );
+        assert_eq!(
+            connect_error_status(&io::Error::from(io::ErrorKind::ConnectionRefused)),
+            (502, "Bad Gateway")
+        );
     }
 }

@@ -17,7 +17,8 @@ mod tasks;
 use kept::keepable;
 pub use kept::{KeptFiles, read_small, read_small_into};
 pub use tasks::{
-    Known, TaskSample, TaskScan, TaskStatFiles, scan_tasks, scan_tasks_into, scan_tasks_reusing,
+    Known, TaskSample, TaskScan, TaskStatFiles, dynamic_task_files_cap, scan_tasks,
+    scan_tasks_into, scan_tasks_reusing,
 };
 #[cfg(test)]
 use tasks::{parse_schedstat, parse_schedstat_pair, parse_syscall, parse_task_stat};
@@ -45,16 +46,20 @@ pub fn process_fds() -> Option<(u64, u64)> {
     Some((n, max_fds().unwrap_or(0)))
 }
 
-/// `RLIMIT_NOFILE` のソフト上限。`getrlimit` を呼ぶのは `sys::max_open_files` の 1 か所だけにした
-/// (T34.69。前はここにも同じ呼び出しがあり、cfg の条件も違っていた)。
-#[cfg(target_os = "linux")]
-fn max_fds() -> Option<u64> {
-    crate::sys::max_open_files()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn max_fds() -> Option<u64> {
-    None
+/// `RLIMIT_NOFILE` のソフト上限を起動時に 1 回だけ読んでキャッシュする (T34.69・T46.5)。
+/// `getrlimit` を呼ぶのは `sys::max_open_files` の 1 か所だけ。
+pub fn max_fds() -> Option<u64> {
+    static CACHED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        {
+            crate::sys::max_open_files()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    })
 }
 
 #[cfg(test)]

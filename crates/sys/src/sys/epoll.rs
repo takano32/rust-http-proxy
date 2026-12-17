@@ -160,18 +160,28 @@ impl EventFd {
         self.fd
     }
 
-    /// 鳴らす (数に 1 足す)。失敗しても次の周回で拾えるので結果は返さない。
+    /// 鳴らす (数に 1 足す)。失敗しても次の周回で拾えるので結果は返さない (`EINTR` のみ再試行。T46.48)。
     pub fn wake(&self) {
         let one: u64 = 1;
-        // SAFETY: 8 バイトの値を指すポインタと長さ 8 を渡す。
-        unsafe { write(self.fd, (&one as *const u64).cast(), 8) };
+        loop {
+            // SAFETY: 8 バイトの値を指すポインタと長さ 8 を渡す。
+            let r = unsafe { write(self.fd, (&one as *const u64).cast(), 8) };
+            if r >= 0 || io::Error::last_os_error().raw_os_error() != Some(EINTR) {
+                break;
+            }
+        }
     }
 
-    /// 溜まった呼び出しを読んで 0 に戻す (`EPOLLIN` を下ろす)。
+    /// 溜まった呼び出しを読んで 0 に戻す (`EPOLLIN` を下ろす。`EINTR` のみ再試行。T46.48)。
     pub fn drain(&self) {
         let mut n: u64 = 0;
-        // SAFETY: 8 バイトの書込先と長さ 8 を渡す。待たないので空なら EAGAIN が返るだけ。
-        unsafe { read(self.fd, (&mut n as *mut u64).cast(), 8) };
+        loop {
+            // SAFETY: 8 バイトの書込先と長さ 8 を渡す。待たないので空なら EAGAIN が返るだけ。
+            let r = unsafe { read(self.fd, (&mut n as *mut u64).cast(), 8) };
+            if r >= 0 || io::Error::last_os_error().raw_os_error() != Some(EINTR) {
+                break;
+            }
+        }
     }
 }
 

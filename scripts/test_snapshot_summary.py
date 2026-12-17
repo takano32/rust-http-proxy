@@ -1070,5 +1070,72 @@ class CacheLimitAndCgroupMemory(unittest.TestCase):
         )
 
 
+
+
+class EmergencyFlushExcerptTest(unittest.TestCase):
+    """T46.25: 無言の再起動検知時に `.recent` 緊急フラッシュ (T45.73) 由来のメモリ内訳と直前ログを自動抜粋する。"""
+
+    def _base_snapshot(self, t=1_790_000_000, silent=True, with_flush=True):
+        a = read(A)
+        a["taken_at"] = t
+        a["status"]["uptime_secs"] = 60
+        events = [
+            {"at": t - 7200, "kind": "start", "text": "version 0.45.81+abc pid 10 boot boot-aaa"},
+        ]
+        if with_flush:
+            events.append({
+                "at": t - 75,
+                "kind": "anomaly",
+                "text": "emergency flush (cgroup 92%): rss=118.4MB heap=42.1MB cache=12.0MB",
+            })
+        if not silent:
+            events.append({"at": t - 70, "kind": "shutdown", "text": "signal SIGTERM"})
+        events.append({"at": t - 60, "kind": "start", "text": "version 0.45.81+abc pid 20 boot boot-aaa"})
+        a["events"] = {"events": events, "count": len(events), "kept": len(events), "capacity": 512}
+        a["log"] = {
+            "lines": [
+                {"at": t - 80, "level": "warn", "conn": 11, "msg": "origin timeout host=example.test"},
+                {
+                    "at": t - 65,
+                    "level": "warn",
+                    "conn": None,
+                    "msg": "emergency flush (cgroup 92%): rss=118.4MB heap=42.1MB cache=12.0MB",
+                },
+                {"at": t - 62, "level": "error", "conn": 12, "msg": "allocator pressure before abrupt stop"},
+                {"at": t - 10, "level": "info", "conn": None, "msg": "after restart normal line"},
+            ],
+            "count": 4,
+            "kept": 4,
+            "capacity": 256,
+        }
+        return a
+
+    def test_silent_restart_displays_emergency_flush_and_pre_restart_logs(self):
+        snap = self._base_snapshot(silent=True, with_flush=True)
+        with written(a=snap) as paths:
+            out = run([paths["a"]])
+        self.assertIn("### 異常終了直前の退避 (.recent 緊急フラッシュ / T45.73)", out)
+        self.assertIn("emergency flush (cgroup 92%): rss=118.4MB heap=42.1MB cache=12.0MB", out)
+        self.assertIn("直前ログ末尾 (2 件):", out)
+        self.assertIn("origin timeout host=example.test", out)
+        self.assertIn("allocator pressure before abrupt stop", out)
+        # 再起動後の通常ログは直前ログ末尾に混ぜない
+        self.assertNotIn("after restart normal line", out)
+
+    def test_graceful_restart_does_not_emit_emergency_flush_section(self):
+        snap = self._base_snapshot(silent=False, with_flush=True)
+        with written(a=snap) as paths:
+            out = run([paths["a"]])
+        self.assertNotIn("### 異常終了直前の退避", out)
+
+    def test_silent_restart_without_emergency_flush_record_stays_quiet(self):
+        snap = self._base_snapshot(silent=True, with_flush=False)
+        snap["log"]["lines"] = [r for r in snap["log"]["lines"] if "emergency flush" not in r["msg"]]
+        with written(a=snap) as paths:
+            out = run([paths["a"]])
+        self.assertIn("- 無言の再起動: 1 回 (", out)
+        self.assertNotIn("### 異常終了直前の退避", out)
+
+
 if __name__ == "__main__":
     unittest.main()

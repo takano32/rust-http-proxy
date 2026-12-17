@@ -1,20 +1,56 @@
 //! `/status` 用の JSON フラグメント生成。
 
-use std::fmt::Display;
+use std::fmt::{self, Display, Write as _};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use super::Cache;
 use super::config::{DiskQuota, Limit};
 
-/// 値があればその表記、無ければ `null` (`/status` の数と [`BudgetEviction`] の欄が使う 1 つ。
-/// 前は `opt`・`opt_f`・`BudgetEviction::to_json` の閉包の 3 つあった。T34.98)。
-fn opt(v: Option<impl Display>) -> String {
-    v.map_or_else(|| "null".to_string(), |x| x.to_string())
+/// 値があればその表記、無ければ `null` をゼロ確保で書き出すラッパ (T46.55)。
+struct Opt<T>(Option<T>);
+
+impl<T: Display> Display for Opt<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(v) => Display::fmt(v, f),
+            None => f.write_str("null"),
+        }
+    }
 }
 
-/// 割合を小数 1 桁で (`opt` に渡す前の形)。
-fn one_decimal(x: f64) -> String {
-    format!("{:.1}", x)
+/// 小数 1 桁の `Option<f64>` (`None` なら `null`) をゼロ確保で書き出すラッパ (T46.55)。
+struct OptDec(Option<f64>);
+
+impl Display for OptDec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{:.1}", v),
+            None => f.write_str("null"),
+        }
+    }
+}
+
+/// パスの `\` を `/` に、`"` を `'` に置換しつつゼロ確保で書き出すラッパ (T46.55)。
+struct JsonDir<'a>(&'a Path);
+
+impl Display for JsonDir<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Esc<'a, 'b>(&'a mut fmt::Formatter<'b>);
+        impl fmt::Write for Esc<'_, '_> {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                for ch in s.chars() {
+                    match ch {
+                        '\\' => self.0.write_str("/")?,
+                        '"' => self.0.write_str("'")?,
+                        c => self.0.write_char(c)?,
+                    }
+                }
+                Ok(())
+            }
+        }
+        write!(Esc(f), "{}", self.0.display())
+    }
 }
 
 /// プローブが予算で追い出した 1 回の様子 (T32.7。`/status` の `cache.last_budget_eviction`)。
@@ -45,10 +81,13 @@ pub struct BudgetEviction {
     pub cgroup_unreclaimable_bytes: Option<u64>,
 }
 
-impl BudgetEviction {
-    /// `/status` の 1 要素 (鍵の並びは固定。`null` の書き方は `/status` の [`opt`] と 1 つ。T34.98)。
-    pub fn to_json(self) -> String {
-        format!(
+struct BudgetEvictionJson(BudgetEviction);
+
+impl Display for BudgetEvictionJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let e = self.0;
+        write!(
+            f,
             concat!(
                 "{{\"at\":{},\"entries\":{},\"bytes_before\":{},\"bytes_after\":{},",
                 "\"limit_bytes\":{},\"keep_free_bytes\":{},\"cgroup_keep_free_bytes\":{},",
@@ -56,26 +95,35 @@ impl BudgetEviction {
                 "\"cgroup_usage_bytes\":{},\"cgroup_limit_bytes\":{},",
                 "\"cgroup_unreclaimable_bytes\":{}}}"
             ),
-            self.at,
-            self.entries,
-            self.bytes_before,
-            self.bytes_after,
-            self.limit_bytes,
-            self.keep_free_bytes,
-            self.cgroup_keep_free_bytes,
-            opt(self.mem_available_bytes),
-            opt(self.mem_active_file_bytes),
-            opt(self.cgroup_usage_bytes),
-            opt(self.cgroup_limit_bytes),
-            opt(self.cgroup_unreclaimable_bytes),
+            e.at,
+            e.entries,
+            e.bytes_before,
+            e.bytes_after,
+            e.limit_bytes,
+            e.keep_free_bytes,
+            e.cgroup_keep_free_bytes,
+            Opt(e.mem_available_bytes),
+            Opt(e.mem_active_file_bytes),
+            Opt(e.cgroup_usage_bytes),
+            Opt(e.cgroup_limit_bytes),
+            Opt(e.cgroup_unreclaimable_bytes),
         )
     }
 }
 
-fn mode(limit: Limit) -> (&'static str, String) {
+impl BudgetEviction {
+    /// `/status` の 1 要素 (鍵の並びは固定。T34.98・T46.55)。
+    pub fn to_json(self) -> String {
+        let mut out = String::with_capacity(256);
+        let _ = write!(&mut out, "{}", BudgetEvictionJson(self));
+        out
+    }
+}
+
+fn mode(limit: Limit) -> (&'static str, Opt<u8>) {
     match limit {
-        Limit::Auto { percent } => ("auto", percent.to_string()),
-        Limit::Fixed(_) => ("fixed", "null".to_string()),
+        Limit::Auto { percent } => ("auto", Opt(Some(percent))),
+        Limit::Fixed(_) => ("fixed", Opt(None)),
     }
 }
 
@@ -98,7 +146,9 @@ impl Cache {
         let mem = snap.mem.as_ref();
         let fs = snap.fs;
 
-        format!(
+        let mut out = String::with_capacity(1024);
+        let _ = write!(
+            &mut out,
             concat!(
                 "{{\"enabled\":{},\"hits\":{},\"hits_memory\":{},\"hits_disk\":{},",
                 "\"misses\":{},\"hit_ratio\":{:.4},\"stores\":{},\"evictions\":{},",
@@ -156,16 +206,11 @@ impl Cache {
             disk_bytes,
             self.disk_capacity(),
             disk_entries,
-            self.cfg
-                .dir
-                .display()
-                .to_string()
-                .replace('\\', "/")
-                .replace('"', "'"),
+            JsonDir(&self.cfg.dir),
             disk_mode,
             disk_pct,
             self.disk_reserved(),
-            opt(match self.disk_quota() {
+            Opt(match self.disk_quota() {
                 DiskQuota::Fixed(q) => Some(q),
                 DiskQuota::Auto => snap.fs.map(|f| f.total),
                 _ => None,
@@ -174,23 +219,59 @@ impl Cache {
             snap.disk_keep_free,
             self.disk.entry_capacity(),
             snap.taken_at,
-            opt(snap.rss),
-            opt(mem.map(|m| m.total)),
-            opt(mem.map(|m| m.available)),
-            opt(mem.map(|m| one_decimal(m.used_percent()))),
-            opt(mem.map(|m| m.active_file)),
-            opt(mem.and_then(|m| m.cgroup_limit())),
-            opt(mem.and_then(|m| m.cgroup_usage())),
+            Opt(snap.rss),
+            Opt(mem.map(|m| m.total)),
+            Opt(mem.map(|m| m.available)),
+            OptDec(mem.map(|m| m.used_percent())),
+            Opt(mem.map(|m| m.active_file)),
+            Opt(mem.and_then(|m| m.cgroup_limit())),
+            Opt(mem.and_then(|m| m.cgroup_usage())),
             mem.is_some_and(|m| m.under_pressure()),
-            opt(fs.map(|f| f.total)),
-            opt(fs.map(|f| f.available)),
-            opt(fs.map(|f| one_decimal(f.used_percent()))),
+            Opt(fs.map(|f| f.total)),
+            Opt(fs.map(|f| f.available)),
+            OptDec(fs.map(|f| f.used_percent())),
             // 予算が使う cgroup の使用量 (取り返せるファイルの頁を除いた分。T43.0。**部の末尾に足した**)
-            opt(mem.and_then(|m| m.cgroup_unreclaimable())),
+            Opt(mem.and_then(|m| m.cgroup_unreclaimable())),
             // 予算で追い出した回数と最後の 1 回 (T32.7)。**末尾に足した**
             self.budget_evictions(),
-            self.last_budget_eviction()
-                .map_or_else(|| "null".to_string(), |e| e.to_json()),
-        )
+            Opt(self.last_budget_eviction().map(BudgetEvictionJson)),
+        );
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_eviction_and_wrappers_format_exact_json() {
+        let ev = BudgetEviction {
+            at: 1_700_000_000,
+            entries: 3,
+            bytes_before: 1000,
+            bytes_after: 400,
+            limit_bytes: 500,
+            keep_free_bytes: 100,
+            cgroup_keep_free_bytes: 50,
+            mem_available_bytes: Some(2000),
+            mem_active_file_bytes: None,
+            cgroup_usage_bytes: Some(800),
+            cgroup_limit_bytes: Some(1024),
+            cgroup_unreclaimable_bytes: None,
+        };
+        assert_eq!(
+            ev.to_json(),
+            concat!(
+                "{\"at\":1700000000,\"entries\":3,\"bytes_before\":1000,\"bytes_after\":400,",
+                "\"limit_bytes\":500,\"keep_free_bytes\":100,\"cgroup_keep_free_bytes\":50,",
+                "\"mem_available_bytes\":2000,\"mem_active_file_bytes\":null,",
+                "\"cgroup_usage_bytes\":800,\"cgroup_limit_bytes\":1024,",
+                "\"cgroup_unreclaimable_bytes\":null}"
+            )
+        );
+        assert_eq!(format!("{}", OptDec(Some(12.34))), "12.3");
+        assert_eq!(format!("{}", OptDec(None)), "null");
+        assert_eq!(format!("{}", JsonDir(Path::new(r#"a\b"c"#))), "a/b'c");
     }
 }

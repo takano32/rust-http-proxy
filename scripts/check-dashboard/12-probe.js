@@ -122,3 +122,67 @@ if (!probeLite.notes.join('').includes('記録していません')) fail('--prob
 if (prb.render().verdict.key !== 'none') fail('引数なしで落ちた');
 const probeKiB = Math.round(Buffer.byteLength(probeHtml) / 1024);
 
+
+// (4) T46.66: timedJson / timedProbe の HTTP 500/503 とタイムアウト正規化 ({ok:false, error})
+(function () {
+  const tmDef = probeM[1].match(/var PROBE_TIMEOUT_MS=\d+;/);
+  if (!tmDef) fail('probe.html に PROBE_TIMEOUT_MS が無い');
+  function extractFn(name) {
+    const at = probeM[1].indexOf('function ' + name + '(');
+    if (at < 0) fail(name + ' が probe.html に無い');
+    let depth = 0, i = probeM[1].indexOf('{', at), end = -1;
+    for (; i < probeM[1].length; i++) {
+      if (probeM[1][i] === '{') depth++;
+      else if (probeM[1][i] === '}' && --depth === 0) { end = i + 1; break; }
+    }
+    return probeM[1].slice(at, end);
+  }
+  const fnSrc = tmDef[0] + '\n' + extractFn('runWithTimeout') + '\n' + extractFn('timedJson') + '\n' + extractFn('timedProbe')
+    + '\nreturn {PROBE_TIMEOUT_MS:PROBE_TIMEOUT_MS,timedJson:timedJson,timedProbe:timedProbe};';
+  function makeNetEnv(fetchImpl, withAbort) {
+    let nowMs = 100;
+    const perf = { now: () => (nowMs += 5) };
+    let aborted = 0;
+    function FakeAbortController() {
+      this.signal = { aborted: false };
+      this.abort = () => { this.signal.aborted = true; aborted++; };
+    }
+    const env = new Function('fetch', 'performance', 'AbortController', 'setTimeout', 'clearTimeout', fnSrc)(
+      fetchImpl, perf, withAbort ? FakeAbortController : undefined, setTimeout, clearTimeout
+    );
+    return { env, getAborted: () => aborted };
+  }
+
+  const jobs = [];
+  // HTTP 500 / 503 が未処理拒否にならず {ok:false, error:'HTTP 500'|'HTTP 503'} へ正規化されること
+  for (const status of [500, 503]) {
+    const { env } = makeNetEnv(() => Promise.resolve({ ok: false, status, text: () => Promise.resolve('err') }), true);
+    if (env.PROBE_TIMEOUT_MS !== 10000) fail('PROBE_TIMEOUT_MS が 10000 でない: ' + env.PROBE_TIMEOUT_MS);
+    jobs.push(env.timedJson('/status').then((r) => {
+      if (r.ok !== false || r.error !== 'HTTP ' + status) {
+        fail('timedJson HTTP ' + status + ' の正規化が不正: ' + JSON.stringify(r));
+      }
+    }));
+  }
+  // AbortController ありのタイムアウト (timedJson / timedProbe)
+  const hang = makeNetEnv(() => new Promise(() => {}), true);
+  jobs.push(hang.env.timedJson('/status', 20).then((r) => {
+    if (r.ok !== false || !/timeout/i.test(r.error || '')) fail('timedJson タイムアウト正規化失敗: ' + JSON.stringify(r));
+  }));
+  jobs.push(hang.env.timedProbe('http://example.com/', 20).then((r) => {
+    if (r.ok !== false || !/timeout/i.test(r.error || '')) fail('timedProbe タイムアウト正規化失敗: ' + JSON.stringify(r));
+  }));
+  // AbortController 非対応環境フォールバック
+  const noAc = makeNetEnv(() => new Promise(() => {}), false);
+  jobs.push(noAc.env.timedJson('/status', 20).then((r) => {
+    if (r.ok !== false || !/timeout/i.test(r.error || '')) fail('timedJson (AbortController なし) 失敗: ' + JSON.stringify(r));
+  }));
+  jobs.push(noAc.env.timedProbe('http://example.com/', 20).then((r) => {
+    if (r.ok !== false || !/timeout/i.test(r.error || '')) fail('timedProbe (AbortController なし) 失敗: ' + JSON.stringify(r));
+  }));
+
+  Promise.all(jobs).then(() => {
+    if (hang.getAborted() < 2) fail('AbortController.abort() が呼ばれていない: ' + hang.getAborted());
+    console.log('OK: probe.html (T46.66) HTTP 500/503 と 10s タイムアウト (AbortController あり/なし) の {ok:false, error} 正規化を確認');
+  }, (e) => fail('probe.html T46.66 回帰試験で例外: ' + (e && e.message)));
+})();

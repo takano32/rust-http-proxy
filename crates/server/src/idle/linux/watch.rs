@@ -146,32 +146,65 @@ pub(super) fn on_http_event(watch: &IdleWatch, conn: Box<Conn>, events: u32) -> 
 
 /// エラーまたは EOF で起こされた keep-alive 接続をその場で閉じるべきか判定し、
 /// 閉じる場合は終了理由を記録して `true` を返す。
-fn close_dead_or_eof_http(conn: &Conn, events: u32) -> bool {
-    // ソケットにエラーが溜まっている (T14.52)。TCP keepalive が
-    // 尽きた相手は `EPOLLERR` で起こされ、保留エラーが `ETIMEDOUT`
-    // になっている。**`EPOLLIN` も一緒に立つ** (カーネルが受信を
-    // 閉じた扱いにする) ので下の枝では拾えず、ワーカーを起こして
-    // 読ませても errno が返るだけなので、ここで閉じる。
-    // `ETIMEDOUT` は「相手が黙って消えた」= `client_dead`、それ以外
-    // (`ECONNRESET` など) は今までどおり原因つきのエラーとして残す。
-    // `getsockopt(SO_ERROR)` を引くのは **`EPOLLERR` が立った回だけ**
-    // (ふつうの起床には 1 命令も増えない)
+/// `epoll` 事象マスクと保留ソケットエラーから、keep-alive 接続をその場で閉じるべき理由を決める (T46.75)。
+fn classify_http_event(events: u32, sock_err: Option<&io::Error>) -> Option<CloseReason> {
     if events & EPOLLERR != 0
-        && let Some(err) = conn.take_client_error()
+        && let Some(err) = sock_err
     {
-        conn.finish(if err.kind() == io::ErrorKind::TimedOut {
+        return Some(if err.kind() == io::ErrorKind::TimedOut {
             CloseReason::ClientDead
         } else {
-            CloseReason::error_from_io(&err)
+            CloseReason::error_from_io(err)
         });
-        return true;
     }
     if events & EPOLLIN == 0 {
-        // 読めるものが無いのに知らせが来た = 相手が黙って切った。
-        // わざわざワーカーを起こして 0 バイトを読ませる必要はない
-        // (水準通知なので、データがあれば必ず EPOLLIN も立つ)
-        conn.finish(CloseReason::ClientEof);
+        return Some(CloseReason::ClientEof);
+    }
+    None
+}
+
+fn close_dead_or_eof_http(conn: &Conn, events: u32) -> bool {
+    // `getsockopt(SO_ERROR)` を引くのは `EPOLLERR` が立った回だけ (T14.52)
+    let sock_err = if events & EPOLLERR != 0 {
+        conn.take_client_error()
+    } else {
+        None
+    };
+    if let Some(reason) = classify_http_event(events, sock_err.as_ref()) {
+        conn.finish(reason);
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys::EPOLLRDHUP;
+
+    #[test]
+    fn classify_http_event_handles_err_hup_and_readable() {
+        // 通常の読み取り可能イベントはワーカーへ戻す
+        assert_eq!(classify_http_event(EPOLLIN, None), None);
+        // EPOLLIN が無い通知 (EPOLLRDHUP / EPOLLHUP のみ) は即 ClientEof
+        assert_eq!(
+            classify_http_event(EPOLLRDHUP, None),
+            Some(CloseReason::ClientEof)
+        );
+        assert_eq!(classify_http_event(0, None), Some(CloseReason::ClientEof));
+        // EPOLLERR + TimedOut は EPOLLIN が併発していても ClientDead
+        let timed_out = io::Error::from(io::ErrorKind::TimedOut);
+        assert_eq!(
+            classify_http_event(EPOLLIN | EPOLLERR, Some(&timed_out)),
+            Some(CloseReason::ClientDead)
+        );
+        // EPOLLERR + ConnectionReset はエラー理由に変換
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert_eq!(
+            classify_http_event(EPOLLIN | EPOLLERR, Some(&reset)),
+            Some(CloseReason::error_from_io(&reset))
+        );
+        // EPOLLERR だが SO_ERROR が取れず EPOLLIN がある場合はワーカーへ戻して読ませる
+        assert_eq!(classify_http_event(EPOLLIN | EPOLLERR, None), None);
+    }
 }

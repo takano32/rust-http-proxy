@@ -9,7 +9,7 @@ use super::SECS_PER_DAY;
 use super::SEED_RES;
 use super::acc::{Acc, Cum};
 use super::file::{append, last_day};
-use super::versions::{clean_version, versions_of_day};
+use super::versions::{clean_build, clean_version, versions_of_day};
 use crate::day_rollover::DayRollover;
 
 /// 日次の要約を積んで、日が変わったら 1 行書くもの。
@@ -19,6 +19,8 @@ use crate::day_rollover::DayRollover;
 pub struct Writer {
     path: Option<PathBuf>,
     version: String,
+    /// ビルド種別 (`release` / `dist` / `debug` 等。空なら行に出さない。T46.23)
+    build: String,
     /// いま見ている日と、最後にファイルへ書いた日 (起動時に最後の行から読む。T34.50)
     rollover: DayRollover,
     acc: Option<Acc>,
@@ -32,10 +34,16 @@ pub struct Writer {
 impl Writer {
     /// 書く場所と版を決める。**ファイルの最後の行の日付を読む** (同じ日を 2 度書かないため)。
     pub fn new(path: Option<PathBuf>, version: &str) -> Writer {
+        Writer::new_with_build(path, version, "")
+    }
+
+    /// 書く場所・版・ビルド種別 (`PROXY_BUILD`) を決める (T46.23)。
+    pub fn new_with_build(path: Option<PathBuf>, version: &str, build: &str) -> Writer {
         let last_written = path.as_deref().map(last_day).unwrap_or(0);
         Writer {
             path,
             version: clean_version(version),
+            build: clean_build(build),
             rollover: DayRollover::new(last_written),
             acc: None,
             written: 0,
@@ -146,7 +154,7 @@ impl Writer {
         }
         // `/slo` の比を 1 時間の合計で判定した時間の数 (T29.33)。集計はメモリの大域にある
         let rate_hours = crate::slo::rate_hours_of_day(done.day.saturating_mul(SECS_PER_DAY));
-        let line = done.line(&self.version, rate_hours);
+        let line = done.line_with_build(&self.version, &self.build, rate_hours);
         match append(&path, &line) {
             Ok(()) => {
                 self.rollover.mark_written(done.day);

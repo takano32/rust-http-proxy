@@ -4,20 +4,19 @@
 //! 決め、超過分の追い出し・期限切れの掃除・バラストの伸長を行う。スレッドは
 //! `Weak<Cache>` しか持たないので、`Cache` が破棄されれば自然に終了する。
 
+mod budget_calc;
+
 use crate::sync::LockExt;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::budget::{self, MemSnapshot, Probe, Snapshot, percent_of};
-use super::config::{
-    DiskQuota, FALLBACK_DISK, FALLBACK_MEM, Limit, MIB, PTERODACTYL_UNKNOWN_QUOTA_DISK, Reserve,
-};
-use super::margin::Margin;
-use super::{Cache, Margins};
-use crate::sysinfo::{self, FsInfo};
-use crate::{log_debug, log_info, log_warn};
+use super::Cache;
+use super::budget::{self, Probe};
+use super::config::{DiskQuota, MIB, Reserve};
+use crate::sysinfo;
+use crate::{log_debug, log_info};
 
 /// 期限切れ掃除の間隔 (秒)。
 const SWEEP_INTERVAL_SECS: u64 = 30;
@@ -25,30 +24,31 @@ const SWEEP_INTERVAL_SECS: u64 = 30;
 ///
 /// 測り直しは割当の下のファイルを全部 stat する (tokyo で 1 回およそ 10 ms、
 /// 手元の 5,000 ファイルで 10.7 ms)。毎分たどると cache-probe の CPU の 7 割がこれになる
-/// (T32.20) ので、ふだんは [`OTHERS_SLOW_SECS`] ごとにし、**割当に近い
-/// ([`OTHERS_NEAR_PERCENT`] 以上) か ENOSPC の後だけ**この間隔に戻す。
+/// (T32.20) ので、ふだんは [`OTHERS_SLOW_SECS`] (低利用・書込増分 0 の間は [`OTHERS_IDLE_SECS`])
+/// ごとにし、**割当に近い ([`OTHERS_NEAR_PERCENT`] 以上) か ENOSPC の後だけ**この間隔に戻す。
 const OTHERS_INTERVAL_SECS: u64 = 60;
 /// 割当から遠いときの測り直しの間隔 (秒。T32.20)。
 const OTHERS_SLOW_SECS: u64 = 600;
+/// 低利用 (`disk_used_percent < 60%` かつ `stores` 増分 0) 時の他者走査間隔 (秒。T46.14)。
+const OTHERS_IDLE_SECS: u64 = 1_800;
+/// [`OTHERS_IDLE_SECS`] を適用する割当使用率の上限 (%。T46.14)。
+const OTHERS_LOW_PERCENT: u64 = 60;
 /// 「割当に近い」とみなす使用率 (%)。自分以外 + 前回から増えたファイルシステムの使用量 + 自分 (T32.20)。
 const OTHERS_NEAR_PERCENT: u64 = 80;
 /// 圧迫を検知したあと、バラストの再確保を控える時間 (秒)。
 const PRESSURE_BACKOFF_SECS: u64 = 60;
 /// これ以上まとめて確保したときは info ログに出す。
 const ANNOUNCE_RESERVE_BYTES: u64 = 256 * MIB;
-/// カーネル床: `vm.min_free_kbytes` のこの倍を空けておく。
-const MIN_FREE_MULTIPLIER: u64 = 4;
-/// 床の絶対量 (ただし全体の 1/10 を超えない)。
-const MEM_FLOOR: u64 = 64 * MIB;
-const DISK_FLOOR: u64 = 256 * MIB;
-/// 圧迫時の最初のバックオフ (全体に対する %)。
-const BACKOFF_PERCENT: u8 = 5;
 /// 段階化した先行確保が「実使用量の何倍まで」抱えてよいか (T12.5)。
 const STAGED_MULTIPLIER: u64 = 2;
+/// ディスク層が冷えている (実データ 1 MiB 未満かつ `hits_disk == 0`) 間の段階化バラスト抑制閾値 (T46.14)。
+const STAGED_COLD_DISK_MIN_BYTES: u64 = MIB;
 /// メモリ層が低使用率でメモリ圧迫も無いときのプローブ間隔 (T44.7・T45.0)。
 const IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// 圧迫が無いときに [`IDLE_PROBE_INTERVAL`] へ緩めるメモリキャッシュ使用率の上限 (%。T45.0)。
 const IDLE_MEM_UTIL_PERCENT: u64 = 10;
+/// 固定裏スレッドのスタックサイズ (T46.16)。
+const PROBE_STACK_SIZE: usize = 512 * 1024;
 
 pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
     let interval = cache.config().probe_interval;
@@ -58,6 +58,7 @@ pub fn spawn(cache: &Arc<Cache>) -> Option<JoinHandle<()>> {
     let weak: Weak<Cache> = Arc::downgrade(cache);
     thread::Builder::new()
         .name("cache-probe".into())
+        .stack_size(PROBE_STACK_SIZE)
         .spawn(move || {
             loop {
                 let wait = match weak.upgrade() {
@@ -93,7 +94,19 @@ fn next_probe_interval(
     }
 }
 
-/// 自分以外の使用量を測り直す時期か (T32.20・T45.46)。`since` は前回から経った秒数、
+/// 低利用 (`< 60%` かつ `stores` 増分 0) 時は 1,800 秒へ延長し、通常時は 600 秒にする (T46.14)。
+fn others_slow_secs(estimate: u64, quota: u64, stores_delta: u64) -> u64 {
+    if stores_delta == 0
+        && quota > 0
+        && estimate.saturating_mul(100) < quota.saturating_mul(OTHERS_LOW_PERCENT)
+    {
+        OTHERS_IDLE_SECS
+    } else {
+        OTHERS_SLOW_SECS
+    }
+}
+
+/// 自分以外の使用量を測り直す時期か (T32.20・T45.46・T46.14)。`since` は前回から経った秒数、
 /// `fast` / `slow` は短い / 長い間隔 (秒)、`hurry` は ENOSPC の後、
 /// `estimate` は悲観的に見積もった割当の使用量。
 fn others_due_at(since: u64, fast: u64, slow: u64, hurry: bool, estimate: u64, quota: u64) -> bool {
@@ -106,136 +119,29 @@ fn others_due_at(since: u64, fast: u64, slow: u64, hurry: bool, estimate: u64, q
     hurry || estimate.saturating_mul(100) >= quota.saturating_mul(OTHERS_NEAR_PERCENT)
 }
 
-/// 「全体の 1%」と「絶対量 (ただし全体の 1/10 まで)」の大きい方。小さな資源で床が全部を食わないようにする。
-fn floor_for(total: u64, absolute: u64) -> u64 {
-    (total / 100).max(absolute.min(total / 10))
-}
-
-/// メモリ層の予算の決め ([`mem_budget_for`] の戻り値。T34.81)。
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MemBudget {
-    /// 上限 (バイト)
-    cap: u64,
-    /// ホスト全体に対して空けておく量 (`/status` の `mem_keep_free`)
-    keep_free: u64,
-    /// 最も厳しい cgroup に対して空けておく量 (無ければ 0)
-    cgroup_keep_free: u64,
-    /// 起動ログに添える (何の使用率か, %)
-    detail: (&'static str, f64),
-}
-
-/// `auto` のメモリ層の予算を、測った値とマージンから決める (I/O もログも無い。T34.81)。
+/// ディスク層が抱えてよい合計 (エントリ + バラスト) の上限 (T12.5・T46.14)。
 ///
-/// マージンは観測で動くので `&mut` で受ける: ホストの PSI はホスト側のマージンにだけ、
-/// cgroup の PSI は cgroup 側にだけ効かせる (cgroup に PSI が無ければホストの PSI を見る)。
-fn mem_budget_for(
-    m: &MemSnapshot,
-    owned: u64,
-    percent: u8,
-    margins: &mut Margins,
-    now: u64,
-) -> MemBudget {
-    // 最も厳しい cgroup (コンテナならこれが効く)
-    let cg = m.cgroups.iter().min_by_key(|c| c.limit).copied();
-    margins.host.observe(m.used().saturating_sub(owned), now);
-    if let Some(cg) = cg {
-        // 取り返せるファイルの頁は使用に数えない (T43.0。予算の式と同じ量を見る)
-        margins
-            .cgroup
-            .observe(cg.unreclaimable.saturating_sub(owned), now);
-    }
-    // ホストの PSI はホスト側のマージンにだけ、cgroup の PSI は cgroup 側にだけ効かせる
-    if m.host_pressure() {
-        margins
-            .host
-            .on_pressure(percent_of(m.total, BACKOFF_PERCENT), m.total, now);
-    } else {
-        margins.host.on_calm(now);
-    }
-    if let Some(cg) = cg {
-        if m.cgroup_pressure().unwrap_or_else(|| m.host_pressure()) {
-            margins
-                .cgroup
-                .on_pressure(percent_of(cg.limit, BACKOFF_PERCENT), cg.limit, now);
-        } else {
-            margins.cgroup.on_calm(now);
+/// 実データが 1 MiB 未満かつ `hits_disk == 0` の冷えた状態では余分なバラストを抱えず `used` に抑える。
+fn disk_reserve_ceiling(
+    reserve: Reserve,
+    used: u64,
+    stores: u64,
+    hits_disk: u64,
+    probing: bool,
+) -> u64 {
+    match reserve {
+        Reserve::Off => 0,
+        Reserve::Eager => u64::MAX,
+        Reserve::Staged if probing => u64::MAX,
+        Reserve::Staged => {
+            if stores == 0 {
+                0
+            } else if used < STAGED_COLD_DISK_MIN_BYTES && hits_disk == 0 {
+                used
+            } else {
+                used.saturating_mul(STAGED_MULTIPLIER)
+            }
         }
-    }
-    let host_floor =
-        (m.min_free.saturating_mul(MIN_FREE_MULTIPLIER)).max(floor_for(m.total, MEM_FLOOR));
-    let host_keep = margins.host.keep_free(host_floor, m.active_file);
-    let cg_keep = cg.map_or(0, |cg| {
-        margins.cgroup.keep_free(floor_for(cg.limit, MEM_FLOOR), 0)
-    });
-    let detail = match cg {
-        Some(cg) => (
-            "container memory",
-            cg.unreclaimable as f64 * 100.0 / cg.limit.max(1) as f64,
-        ),
-        None => ("system memory", m.used_percent()),
-    };
-    MemBudget {
-        cap: budget::mem_budget(owned, m, percent, host_keep, cg_keep),
-        keep_free: host_keep,
-        cgroup_keep_free: cg_keep,
-        detail,
-    }
-}
-
-/// ディスク層の予算の決め ([`disk_budget_for`] の戻り値。T34.81)。
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct DiskBudget {
-    /// 上限 (バイト)
-    cap: u64,
-    /// 空けておく量 (`/status` の `disk_keep_free`)
-    keep_free: u64,
-    /// 起動ログに添える「何の使用率か」
-    what: &'static str,
-}
-
-/// `auto` のディスク層の予算を、測った値とマージンから決める (I/O もログも無い。T34.81)。
-///
-/// `f` は分母にするファイルシステム (割当があれば割当で計算した値)、`real` は割当で
-/// 計算しているときの実際のファイルシステム (その空きは超えられない)。`enospc` は
-/// 前回からキャッシュの書き込みが ENOSPC に当たったか。
-#[allow(clippy::too_many_arguments)]
-fn disk_budget_for(
-    f: &FsInfo,
-    real: Option<&FsInfo>,
-    owned: u64,
-    percent: u8,
-    enospc: bool,
-    quota: DiskQuota,
-    margin: &mut Margin,
-    now: u64,
-) -> DiskBudget {
-    margin.observe(f.used.saturating_sub(owned), now);
-    let floor = floor_for(f.total, DISK_FLOOR);
-    if enospc {
-        margin.on_pressure(
-            percent_of(f.total, BACKOFF_PERCENT).max(floor),
-            f.total,
-            now,
-        );
-    } else {
-        margin.on_calm(now);
-    }
-    let keep = margin.keep_free(floor, 0);
-    let what = match quota {
-        DiskQuota::Fixed(_) | DiskQuota::Auto => "disk quota",
-        _ => "filesystem",
-    };
-    let mut cap = budget::disk_budget(owned, f, percent, keep);
-    // 割当で計算していても、実際のファイルシステムの空きは超えられない。
-    // 実 FS 側はクォータ由来の変動幅・バックオフを混ぜず安全床のみで判定する (T45.55)
-    if let Some(real) = real {
-        let real_keep = floor_for(real.total, DISK_FLOOR);
-        cap = cap.min(budget::disk_budget(owned, real, percent, real_keep));
-    }
-    DiskBudget {
-        cap,
-        keep_free: keep,
-        what,
     }
 }
 
@@ -258,7 +164,13 @@ impl Cache {
         let pressure = self.refresh_budget();
         // 段階化 (既定) では上限が実使用量から決まるので、使用量が減れば先にバラストを返す
         let mem_ceiling = self.reserve_ceiling(self.mem.usage().0, false);
-        let disk_ceiling = self.reserve_ceiling(self.disk.usage().0, self.disk_probing());
+        let disk_ceiling = disk_reserve_ceiling(
+            self.cfg.reserve,
+            self.disk.usage().0,
+            self.counters.stores.load(Ordering::Relaxed),
+            self.counters.hits_disk.load(Ordering::Relaxed),
+            self.disk_probing(),
+        );
         self.mem
             .release_ballast(self.mem.held(), self.mem.capacity().min(mem_ceiling));
         self.disk.release_ballast_to(disk_ceiling);
@@ -317,10 +229,7 @@ impl Cache {
     /// この層が抱えてよい合計 (エントリ + バラスト) の上限。
     ///
     /// **使われるまで確保しない** (T12.5): 1 件も保存していない間は 0 で、保存が始まったら
-    /// 実使用量の [`STAGED_MULTIPLIER`] 倍まで。これに予算 (`capacity`) が別途掛かるので、
-    /// 「実際に使っているぶんと同じだけを先に押さえる」動きになる。`eager` は従来どおり
-    /// 予算いっぱい、`off` は 0。`probing` は Pterodactyl の割当探索中
-    /// (バラストを伸ばして上限を探る仕組みなので段階化しない)。
+    /// 実使用量の [`STAGED_MULTIPLIER`] 倍まで。
     fn reserve_ceiling(&self, used: u64, probing: bool) -> u64 {
         match self.cfg.reserve {
             Reserve::Off => 0,
@@ -336,13 +245,7 @@ impl Cache {
         }
     }
 
-    /// このティックで自分以外の使用量を測り直すか (T32.20)。
-    ///
-    /// 割当から遠いうちは [`OTHERS_SLOW_SECS`] ごと。近づいたかは**悲観的に**見積もる:
-    /// 前回測った自分以外の量に、前回からファイルシステム全体の使用量が**増えた**ぶんの和
-    /// (プローブごとの増えだけを足し、減ったぶんは引かない = 同じファイルシステムの別の所で
-    /// 消されても、割当の下で書かれたかもしれない量を見失わない) と自分の持ち分を足す。
-    /// statvfs は予算の計算で毎ティック読んでいるので、ここで増えるシステムコールは無い
+    /// このティックで自分以外の使用量を測り直すか (T32.20・T46.14)。
     fn others_due(&self, now: u64) -> bool {
         let DiskQuota::Fixed(quota) = self.quota else {
             return false;
@@ -354,10 +257,16 @@ impl Cache {
             .load(Ordering::Relaxed)
             .saturating_add(grown)
             .saturating_add(self.disk.owned());
+        let stores_delta = self
+            .counters
+            .stores
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.others_walked_stores.load(Ordering::Relaxed));
+        let slow = others_slow_secs(estimate, quota, stores_delta);
         others_due_at(
             since,
             OTHERS_INTERVAL_SECS,
-            OTHERS_SLOW_SECS,
+            slow,
             now < self.others_hurry_until.load(Ordering::Relaxed),
             estimate,
             quota,
@@ -375,33 +284,26 @@ impl Cache {
         let fs_used = sysinfo::fs_info(self.disk.dir()).map_or(0, |f| f.used);
         self.fs_used.store(fs_used, Ordering::Relaxed);
         self.fs_grown.store(0, Ordering::Relaxed);
+        self.others_walked_stores.store(
+            self.counters.stores.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         self.others_walked_at.store(self.now(), Ordering::Relaxed);
     }
 
     /// Pterodactyl の上で、ディスクの割当が分からないまま `auto` で動いているか。
-    ///
-    /// このときはホスト FS は見ず、割当の探索 ([`DiskProbe`](super::diskprobe::DiskProbe))
-    /// か固定の小さな上限 ([`PTERODACTYL_UNKNOWN_QUOTA_DISK`]) にする。`new()` とプローブの
-    /// 両方がこの 1 つを読む (T34.81)。
     pub(super) fn quota_unknown_on_pterodactyl(&self) -> bool {
         self.cfg.pterodactyl && self.cfg.disk_limit.is_auto() && !self.quota.is_known()
     }
 
     /// システム使用量を測り直し、マージンと両層の上限を更新する。戻り値はメモリ圧迫の有無。
-    ///
-    /// 測る ([`budget::take`]・ENOSPC の数) → 決める ([`Self::decide_mem`] /
-    /// [`Self::decide_disk`]。式は純粋な [`mem_budget_for`] / [`disk_budget_for`]) →
-    /// 書く (上限・ログ・スナップショット) の 3 段 (T34.81)。
     pub fn refresh_budget(&self) -> bool {
-        // --- 測る ---
         let quota = match self.quota {
             DiskQuota::Fixed(q) => Some((q, self.other_disk_usage.load(Ordering::Relaxed))),
             _ => None,
         };
-        // Pterodactyl で割当が分からなければホスト FS は見ず、固定の小さな上限にする
         let unknown_quota = self.quota_unknown_on_pterodactyl();
         let want_fs = self.cfg.disk_limit.is_auto() && self.disk.is_ready() && !unknown_quota;
-        // `auto` は割当ディレクトリ自体の statvfs (df 相当) を分母にする
         let probe_dir = if self.quota == DiskQuota::Auto {
             self.quota_root()
         } else {
@@ -417,7 +319,6 @@ impl Cache {
         });
         let enospc = self.disk.take_enospc();
 
-        // --- 決める ---
         let now = self.now();
         let mut margins = self.margins.locked();
         let (mem_cap, mem_detail) = self.decide_mem(&mut snap, &mut margins, now);
@@ -431,7 +332,6 @@ impl Cache {
         );
         drop(margins);
 
-        // --- 書く ---
         self.announce("memory", self.mem.capacity(), mem_cap, mem_detail);
         self.announce("disk", self.disk.capacity(), disk_cap, disk_detail);
         self.mem.set_capacity(mem_cap);
@@ -442,175 +342,6 @@ impl Cache {
         let pressure = self.note_pressure(&snap);
         *self.snapshot.locked() = snap;
         pressure
-    }
-
-    /// メモリ層の上限を決める (`auto` で測れなければ固定の上限と 1 回だけの警告)。
-    fn decide_mem(
-        &self,
-        snap: &mut Snapshot,
-        margins: &mut Margins,
-        now: u64,
-    ) -> (u64, Option<(&'static str, f64)>) {
-        match self.cfg.mem_limit {
-            Limit::Fixed(b) => (b, None),
-            Limit::Auto { percent } => match &snap.mem {
-                Some(m) => {
-                    let b = mem_budget_for(m, self.mem.owned(), percent, margins, now);
-                    snap.mem_keep_free = b.keep_free;
-                    snap.cgroup_keep_free = b.cgroup_keep_free;
-                    (b.cap, Some(b.detail))
-                }
-                None => {
-                    if !self.mem_fallback_warned.swap(true, Ordering::Relaxed) {
-                        log_warn!(
-                            None,
-                            "memory usage is not measurable here; memory cache fixed at {} MiB",
-                            FALLBACK_MEM / MIB
-                        );
-                    }
-                    (FALLBACK_MEM, None)
-                }
-            },
-        }
-    }
-
-    /// ディスク層の上限 (と、割当の探索中なら実データの上限) を決める。
-    ///
-    /// 割当の探索中は、実データの上限 (confirmed) と全体の上限 (cap) が分かれる。
-    fn decide_disk(
-        &self,
-        snap: &mut Snapshot,
-        margins: &mut Margins,
-        unknown_quota: bool,
-        has_quota: bool,
-        enospc: u64,
-        now: u64,
-    ) -> (u64, Option<u64>, Option<(&'static str, f64)>) {
-        if !self.disk.is_ready() {
-            return (0, None, None);
-        }
-        if unknown_quota {
-            return self.decide_probed_disk();
-        }
-        let percent = match self.cfg.disk_limit {
-            Limit::Fixed(b) => return (b, None, None),
-            Limit::Auto { percent } => percent,
-        };
-        let Some(f) = &snap.fs else {
-            if !self.disk_fallback_warned.swap(true, Ordering::Relaxed) {
-                log_warn!(
-                    None,
-                    "filesystem usage is not measurable here; disk cache fixed at {} MiB",
-                    FALLBACK_DISK / MIB
-                );
-            }
-            return (FALLBACK_DISK, None, None);
-        };
-        // 割当で計算していても、実際のファイルシステムの空きは超えられない
-        let real = if has_quota {
-            sysinfo::fs_info(self.disk.dir())
-        } else {
-            None
-        };
-        if let Some(real) = &real {
-            // 自分以外の量を測り直すかの見積もりに使う (T32.20)
-            let prev = self.fs_used.swap(real.used.max(1), Ordering::Relaxed);
-            if prev != 0 && real.used > prev {
-                self.fs_grown.fetch_add(real.used - prev, Ordering::Relaxed);
-            }
-        }
-        let b = disk_budget_for(
-            f,
-            real.as_ref(),
-            self.disk.owned(),
-            percent,
-            enospc > 0,
-            self.quota,
-            &mut margins.disk,
-            now,
-        );
-        if enospc > 0 {
-            self.disk_enospc_seen.store(true, Ordering::Relaxed);
-            // 割当の下の自分以外の量は、しばらく短い間隔で測り直す (T32.20・T45.46)
-            self.others_hurry_until
-                .store(now.saturating_add(OTHERS_SLOW_SECS), Ordering::Relaxed);
-            log_info!(
-                None,
-                "disk is full ({} ENOSPC on cache writes): backing off",
-                enospc
-            );
-        }
-        snap.disk_keep_free = b.keep_free;
-        (b.cap, None, Some((b.what, f.used_percent())))
-    }
-
-    /// 割当が分からない Pterodactyl での上限 (探索中ならその結果、無ければ固定の小さな上限)。
-    fn decide_probed_disk(&self) -> (u64, Option<u64>, Option<(&'static str, f64)>) {
-        let mut probe = self.disk_probe.locked();
-        let Some(pr) = probe.as_mut() else {
-            return (PTERODACTYL_UNKNOWN_QUOTA_DISK, None, None);
-        };
-        let (confirmed, mut cap) =
-            pr.tick(self.now(), self.disk.owned(), self.disk.take_fill_failed());
-        // 実際のファイルシステムの空きは超えられない (実 FS 側は安全床のみで判定。T45.55)
-        if let Some(real) = sysinfo::fs_info(self.disk.dir()) {
-            let real_keep = floor_for(real.total, DISK_FLOOR);
-            cap = cap.min(budget::disk_budget(
-                self.disk.owned(),
-                &real,
-                100,
-                real_keep,
-            ));
-        }
-        (cap, Some(confirmed), Some(("probed allocation", 0.0)))
-    }
-
-    /// メモリ圧迫の有無を返し、圧迫に入ったときだけ 1 回ログに出す。
-    fn note_pressure(&self, snap: &Snapshot) -> bool {
-        let pressure = snap.mem.as_ref().is_some_and(|m| m.under_pressure());
-        if pressure {
-            if !self.pressure_logged.swap(true, Ordering::Relaxed) {
-                let p = snap.mem.as_ref().and_then(|m| m.max_pressure());
-                log_info!(
-                    None,
-                    "memory pressure detected (PSI some={:.1}% full={:.1}%): releasing reservations",
-                    p.map_or(0.0, |p| p.some_avg10),
-                    p.map_or(0.0, |p| p.full_avg10)
-                );
-            }
-        } else {
-            self.pressure_logged.store(false, Ordering::Relaxed);
-        }
-        pressure
-    }
-
-    fn announce(&self, tier: &str, old: u64, new: u64, usage: Option<(&str, f64)>) {
-        if old == new {
-            return;
-        }
-        let diff = old.abs_diff(new);
-        let significant = old == 0 || (diff * 20 > old && diff >= 64 * MIB);
-        let detail = usage
-            .map(|(what, pct)| {
-                if pct > 0.0 {
-                    format!(" ({} {:.1}% used)", what, pct)
-                } else {
-                    format!(" ({})", what)
-                }
-            })
-            .unwrap_or_default();
-        let msg = format!(
-            "{} cache budget: {} MiB -> {} MiB{}",
-            tier,
-            old / MIB,
-            new / MIB,
-            detail
-        );
-        if significant {
-            log_info!(None, "{}", msg);
-        } else {
-            log_debug!(None, "{}", msg);
-        }
     }
 }
 

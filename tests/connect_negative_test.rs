@@ -84,6 +84,7 @@ fn negative_field(proxy_port: u16, key: &str) -> u64 {
 fn test_integration_two_timeouts_in_a_row_make_the_third_a_quick_504() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     rust_http_proxy::net::set_connect_negative(rust_http_proxy::net::DEFAULT_CONNECT_NEGATIVE);
+    rust_http_proxy::net::set_connect_negative_nonweb_strikes(2);
     let Some((_hole, _filler, hole_addr)) = blackhole_v4() else {
         eprintln!("cannot build a v4 blackhole; skipping");
         return;
@@ -151,6 +152,7 @@ fn test_integration_after_the_hold_one_probe_passes_and_recovery_is_noticed() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // 30 秒は待てないので 2 秒にする (`PROXY_CONNECT_NEGATIVE_SECS=2` と同じ)
     rust_http_proxy::net::set_connect_negative(Duration::from_secs(2));
+    rust_http_proxy::net::set_connect_negative_nonweb_strikes(2);
     let Some((hole, _filler, hole_addr)) = blackhole_v4() else {
         eprintln!("cannot build a v4 blackhole; skipping");
         rust_http_proxy::net::set_connect_negative(rust_http_proxy::net::DEFAULT_CONNECT_NEGATIVE);
@@ -230,4 +232,35 @@ fn test_integration_zero_turns_the_quick_504_off() {
     assert_eq!(negative_field(proxy_port, "secs"), 0);
     assert_eq!(negative_field(proxy_port, "entries"), 0);
     rust_http_proxy::net::set_connect_negative(rust_http_proxy::net::DEFAULT_CONNECT_NEGATIVE);
+}
+
+/// T46.3: 既定 (`PROXY_CONNECT_NEGATIVE_NONWEB_STRIKES=1`) では非 443/80 ポートは
+/// 1 回目の時間切れ直後から 2 本目が待たずに 504 で断られること。
+#[cfg(target_os = "linux")]
+#[test]
+fn test_integration_nonweb_port_skips_after_first_timeout() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    rust_http_proxy::net::set_connect_negative(rust_http_proxy::net::DEFAULT_CONNECT_NEGATIVE);
+    rust_http_proxy::net::set_connect_negative_nonweb_strikes(
+        rust_http_proxy::net::DEFAULT_CONNECT_NEGATIVE_NONWEB_STRIKES,
+    );
+    let Some((_hole, _filler, hole_addr)) = blackhole_v4() else {
+        eprintln!("cannot build a v4 blackhole; skipping");
+        return;
+    };
+    let proxy_port = start_proxy();
+    let target = hole_addr.to_string();
+
+    // 1 本目は締め切り (1 秒) まで待って 502
+    let (line, took) = connect_once(proxy_port, &target);
+    assert!(line.starts_with("HTTP/1.1 502"), "1st: {line}");
+    assert!(took >= Duration::from_millis(500), "1st took {took:?}");
+
+    // 2 本目は非 Web ポートの初回ストライク短縮により待たずに 504
+    let (line, took) = connect_once(proxy_port, &target);
+    assert!(line.starts_with("HTTP/1.1 504"), "2nd: {line}");
+    assert!(
+        took < Duration::from_millis(500),
+        "2nd should skip fast ({took:?})"
+    );
 }

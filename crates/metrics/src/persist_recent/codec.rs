@@ -32,8 +32,7 @@ const _: () = assert!(LOG_PAYLOAD <= SMALL_RECORD - 4);
 const _: () = assert!(EVENT_PAYLOAD <= SMALL_RECORD - 4);
 const _: () = assert!(SHOT_PAYLOAD <= SHOT_RECORD - 4);
 
-pub(super) fn encode_closed(seq: u64, e: &RecentEntry) -> Vec<u8> {
-    let mut enc = Enc::new();
+pub(super) fn encode_closed_into(seq: u64, e: &RecentEntry, enc: &mut Enc) {
     enc.u64(seq)
         .u64(e.at)
         .u64(e.id)
@@ -77,7 +76,6 @@ pub(super) fn encode_closed(seq: u64, e: &RecentEntry) -> Vec<u8> {
         None => (0, 0),
     };
     enc.u64(side).u64(ms);
-    enc.0
 }
 
 pub(super) fn decode_closed(p: &[u8]) -> Option<RecentEntry> {
@@ -149,8 +147,7 @@ pub(super) fn decode_closed(p: &[u8]) -> Option<RecentEntry> {
     })
 }
 
-pub(super) fn encode_error(seq: u64, e: &ErrorEntry) -> Vec<u8> {
-    let mut enc = Enc::new();
+pub(super) fn encode_error_into(seq: u64, e: &ErrorEntry, enc: &mut Enc) {
     enc.u64(seq)
         .u64(e.at)
         .u64(e.kind.code())
@@ -160,7 +157,6 @@ pub(super) fn encode_error(seq: u64, e: &ErrorEntry) -> Vec<u8> {
         .u64(e.status as u64)
         .str(&e.target, W_ETARGET)
         .str(&e.client, W_CLIENT);
-    enc.0
 }
 
 pub(super) fn decode_error(p: &[u8]) -> Option<ErrorEntry> {
@@ -192,13 +188,11 @@ pub(super) fn decode_error(p: &[u8]) -> Option<ErrorEntry> {
     })
 }
 
-pub(super) fn encode_event(seq: u64, e: &Event) -> Vec<u8> {
-    let mut enc = Enc::new();
+pub(super) fn encode_event_into(seq: u64, e: &Event, enc: &mut Enc) {
     enc.u64(seq)
         .u64(e.at)
         .u64(e.kind.code())
         .str(&e.text, W_TEXT);
-    enc.0
 }
 
 pub(super) fn decode_event(p: &[u8]) -> Option<Event> {
@@ -213,15 +207,13 @@ pub(super) fn decode_event(p: &[u8]) -> Option<Event> {
     Some(Event { at, kind, text })
 }
 
-pub(super) fn encode_log(seq: u64, line: &Line) -> Vec<u8> {
-    let mut enc = Enc::new();
+pub(super) fn encode_log_into(seq: u64, line: &Line, enc: &mut Enc) {
     enc.u64(seq)
         .u64(line.at)
         .u64(line.level as u64)
         // 0 は「`[main]`」の印なので、接続の番号は 1 足して入れる
         .u64(line.conn.map(|c| c as u64 + 1).unwrap_or(0))
         .str(&line.msg, W_MSG);
-    enc.0
 }
 
 pub(super) fn decode_log(p: &[u8]) -> Option<Line> {
@@ -247,8 +239,7 @@ pub(super) fn decode_log(p: &[u8]) -> Option<Line> {
     })
 }
 
-pub(super) fn encode_shot(seq: u64, s: &BurstShot) -> Vec<u8> {
-    let mut enc = Enc::new();
+pub(super) fn encode_shot_into(seq: u64, s: &BurstShot, enc: &mut Enc) {
     enc.u64(seq)
         .u64(s.at)
         .u64(s.seq)
@@ -280,7 +271,6 @@ pub(super) fn encode_shot(seq: u64, s: &BurstShot) -> Vec<u8> {
     for (name, n) in s.targets.iter().take(targets) {
         enc.str(name, W_ETARGET).u64(*n as u64);
     }
-    enc.0
 }
 
 pub(super) fn decode_shot(p: &[u8]) -> Option<BurstShot> {
@@ -344,4 +334,39 @@ pub(super) fn decode_shot(p: &[u8]) -> Option<BurstShot> {
         fds,
         max_fds,
     })
+}
+
+#[cfg(test)]
+pub(super) fn encode_closed(seq: u64, e: &RecentEntry) -> Vec<u8> {
+    let mut enc = Enc::new();
+    encode_closed_into(seq, e, &mut enc);
+    enc.0
+}
+
+#[cfg(test)]
+pub(super) fn encode_error(seq: u64, e: &ErrorEntry) -> Vec<u8> {
+    let mut enc = Enc::new();
+    encode_error_into(seq, e, &mut enc);
+    enc.0
+}
+
+#[cfg(test)]
+pub(super) fn encode_event(seq: u64, e: &Event) -> Vec<u8> {
+    let mut enc = Enc::new();
+    encode_event_into(seq, e, &mut enc);
+    enc.0
+}
+
+#[cfg(test)]
+pub(super) fn encode_log(seq: u64, line: &Line) -> Vec<u8> {
+    let mut enc = Enc::new();
+    encode_log_into(seq, line, &mut enc);
+    enc.0
+}
+
+#[cfg(test)]
+pub(super) fn encode_shot(seq: u64, s: &BurstShot) -> Vec<u8> {
+    let mut enc = Enc::new();
+    encode_shot_into(seq, s, &mut enc);
+    enc.0
 }

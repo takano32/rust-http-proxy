@@ -121,7 +121,7 @@ SERVER_PORT=8080 ./target/release/rust-http-proxy
 - **統計と履歴の永続化**: 固定サイズ (8 MiB) の状態ファイルに、履歴 3 解像度 (5 秒・1 分・1 時間) とホスト別・接続元別の統計を残す (S10)
 - **日次の snapshot**: 1 日 1 回 (UTC 0 時)、その時点の `/snapshot` をまるごと残す (既定 30 日ぶん、起動と停止の 1 枚も) (S10)
 - **個票の永続化**: 固定サイズ (4 MiB) の個票のファイルに `/recent` (閉じた接続) を残し、再起動しても読める (S10)
-- **状態ファイルの版 (`.rrd`)**: 先頭 8 バイトが版の印で、いまは `SHPRRD03` (版 3) (S10)
+- **状態ファイルの版 (`.rrd`)**: 先頭 8 バイトが版の印で、いまは `SHPRRD04` (版 4、標本レコード 2,048 B・予備 129 項目。T45.72) (S10)
 - **接続元別の統計**: 接続元 IP ごとの要求数・転送量・拒否数・応答時間を `/status` `/metrics` とダッシュボードに出す (S14)
 - **`/proxy.pac`**: ブラウザの自動設定スクリプト (S4)
 - **ヘルスチェック & メトリクス & 操作**: `/healthz`・`/status`・`/metrics` (Prometheus)・ダッシュボード・`/purge`・`/blocklist` など (一覧は「動作確認 (curl)」) (S11)
@@ -321,7 +321,7 @@ fmt に落ちるコミットを push しました)。`--only fmt,versions` / `--
 `apt-get install shellcheck` / `brew install shellcheck`。CI の `check` ジョブも同じ命令を回すので、
 引数は CI と揃えてください)。
 
-**文書とコードが同じ集合かを見るのは `scripts/check-docs.sh`** (T14.56)。エンドポイントも環境変数も
+**文書とコードが同じ集合かを見るのは `scripts/check-docs.sh`** (T14.56。T46.30 で `.rs` 700 行上限と `.rrd` マジック `SHPRRD04` 突合も追加)。エンドポイントも環境変数も
 別々の作業で増えていくので、「**コードにあるのに文書に無い / 文書にあるのにコードに無い**」を機械で見ます。
 突き合わせるのは 13 で、検査は何を見るかの名前で呼びます (出力の行の頭と NG の行に `[エンドポイント]` のように出ます。T37.7)。
 **[エンドポイント]** (`crates/endpoints/src/endpoints/dispatch.rs` の経路表と
@@ -627,20 +627,20 @@ CPU の絞りと PSI (`cgroup_cpu` / `cgroup_pressure`)・IPv6 (`ipv6_route`)・
 ```bash
 # 起動ログの 2 行 (待ち受けと統計ファイル)
 #   rust-http-proxy 0.29.35+<commit> listening on [::]:8080 (IPv6 + IPv4) (backlog 1024, log level: INFO)
-#   state file ~/.rust-http-proxy.rrd (8192 KiB, converted from version 2 in 66 ms): history 720/1440/720 samples, 800 hosts, 2 clients restored
+#   state file ~/.rust-http-proxy.rrd (8192 KiB, converted from version 3 in 66 ms): history 720/1440/720 samples, 800 hosts, 2 clients restored
 curl -i http://127.0.0.1:8080/healthz     # 200 と "ok":true (503 ならどの検査が偽かが本文に出る)
 curl http://127.0.0.1:8080/               # エンドポイントの案内 (この版で読める口の一覧)
 curl http://127.0.0.1:8080/config > config-$(date -u +%Y%m%dT%H%M%SZ).json   # そのときの設定を 1 枚残す
 ```
 
 `backlog` は `PROXY_LISTEN_BACKLOG` の実効値です (既定は `min(1024, somaxconn)`)。
-`state file` の括弧が `converted from version 2 in N ms` なら**版 2 の統計を版 3 に詰め直して引き継いだ**ということで、
+`state file` の括弧が `converted from version 3 in N ms` (または `version 2`) なら**版 3・版 2 の統計を版 4 (`SHPRRD04`) に詰め直して引き継いだ**ということで、
 `created` と出たら引き継げずに作り直しています (通算の統計は消えています)。
 隣の `recent file ... (4096 KiB, opened): N closed connections, ... restored` が前の版の個票です。
 **起動から 60 秒たつと `/status` の `memory.baseline` に `{"at":…,"bytes":…}` が出ます** (T24.4。
 `heap_used + mmap − cache_memory`)。これがこの起動の heap の基準で、**後のスナップショット 1 枚で増えが読めます**
 (0 時間のスナップショットは要りません。起動し直すと 60 秒たつまで `null` です)。
-**1 時間に 1 回の `malloc_trim` が返したかは `/status` の `memory.trim` で読みます** (T30.1。
+**適応間隔 (`PROXY_TRIM_SECS`、メモリ圧迫時は短縮) の `malloc_trim` が返したかは `/status` の `memory.trim` で読みます** (T30.1・T45.9。
 `count` = 呼んだ回数、`skipped` = 1 時間たったが `heap_free ≤ heap_used` で呼ばなかった回数、
 `last_at` (epoch 秒)・`last_returned_bytes` (前後の RSS の差)・`total_returned_bytes`・`last_us`、`every_secs` = 間隔)。
 info の 1 行 (`returned free heap to the OS`) は `/log` の 1,000 行が warn で埋まると流れて見えないので、こちらが正です。
@@ -701,7 +701,7 @@ scripts/collect-deployed.sh <host>:<port>
 BEFORE=status/<前>-snapshot.json ZERO=status/<0 時間>-snapshot.json scripts/collect-deployed.sh <host>:<port>
 # 締めを 1 コマンドで (T29.26): 取り寄せ → 前と 0 時間を版で選ぶ → 上の 1 回 → 要約の頭に前提の 1 行
 scripts/collect-deployed.sh --closeout <host>:<port> status/tokyo
-# 前の版の /profile?res=60 (12 時間以上) が手元の status/ に無いときは、取ってあるファイルを手で渡す (T40.1)
+# 12 時間締め運用 (PROFILE_MIN_HOURS=11.5)。前の版の /profile?res=60 (12 時間以上) が手元の status/ に無いときは、取ってあるファイルを手で渡す (T40.1・T45)
 PROFILE_BEFORE=<前の版の profile_res_60.json> scripts/collect-deployed.sh --closeout <host>:<port> status/tokyo
 curl http://127.0.0.1:8080/snapshots    # プロキシ自身が 1 日 1 回残したスナップショット (30 日ぶん)
 curl "http://127.0.0.1:8080/daily?n=365"  # 1 日 1 行の要約 (永久)

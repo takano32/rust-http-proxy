@@ -83,6 +83,8 @@ pub struct Workers {
     max_live: AtomicUsize,
     /// 各ワーカーへ割り振る通し番号 (タイムアウト終了時の `idle` 掃除に使う。T45.30)
     next_id: AtomicU64,
+    /// 現在仕事中のワーカー数の概算 (`live - idle.len()`。ロックレス使用率判定用、T46.11)。
+    busy: AtomicUsize,
 }
 
 impl Workers {
@@ -92,7 +94,16 @@ impl Workers {
             inner: Mutex::new(Inner::default()),
             max_live: AtomicUsize::new(max_live),
             next_id: AtomicU64::new(1),
+            busy: AtomicUsize::new(0),
         }
+    }
+
+    #[inline]
+    fn sync_busy(&self, inner: &Inner) {
+        self.busy.store(
+            inner.live.saturating_sub(inner.idle.len()),
+            Ordering::Relaxed,
+        );
     }
 
     /// 空きスレッドがあればそれに、無ければ新しいスレッドを起こして `job` を実行する。
@@ -141,6 +152,7 @@ impl Workers {
                     inner.queue.push_back((now, job));
                 }
             }
+            self.sync_busy(&inner);
         }
         for (tx, job) in ready {
             if let Err(returned) = tx.send(job)
@@ -201,6 +213,7 @@ impl Workers {
                 if cap == 0 || inner.live < cap {
                     // これから起こす 1 本ぶんの席を先に取る (取ってから鍵を放す)
                     inner.live += 1;
+                    self.sync_busy(&inner);
                     drop(inner);
                     return self.start(job);
                 }
@@ -214,6 +227,7 @@ impl Workers {
                 inner.queue.push_back((Instant::now(), job));
                 return Ok(());
             };
+            self.sync_busy(&inner);
             drop(inner);
             match tx.send(job) {
                 Ok(()) => return Ok(()),
@@ -259,17 +273,18 @@ impl Workers {
                 let mut inner = self.inner.locked();
                 debug_assert!(inner.live > 0, "席は取った数だけ戻す");
                 inner.live = inner.live.saturating_sub(1);
-                if inner.live > 0 || inner.queue.is_empty() {
+                if inner.live > 0 {
+                    self.sync_busy(&inner);
                     return;
                 }
+                let Some(queued) = inner.queue.pop_front() else {
+                    self.sync_busy(&inner);
+                    return;
+                };
                 // 代わりの 1 本ぶんの席を取ってから起こす
                 inner.live += 1;
-                take_queued(
-                    inner
-                        .queue
-                        .pop_front()
-                        .expect("just checked it is not empty"),
-                )
+                self.sync_busy(&inner);
+                take_queued(queued)
             };
             match self.spawn(job) {
                 Ok(()) => return,
@@ -296,6 +311,21 @@ impl Workers {
     /// 上限に達して待たせている仕事の数。
     pub fn queued(&self) -> usize {
         self.inner.locked().queue.len()
+    }
+
+    /// `(live, idle, queued)` を 1 回のロック取得でまとめて返す (`/status`・`/snapshot` 用、T46.42)。
+    pub fn counts(&self) -> (usize, usize, usize) {
+        let inner = self.inner.locked();
+        (inner.live, inner.idle.len(), inner.queue.len())
+    }
+
+    /// ワーカー使用率が `percent`% 未満か (ロックレス概算。T46.11)。
+    /// `max_threads == 0` (無制限) のときは常に低負荷とみなす。
+    #[inline]
+    pub fn utilization_below(&self, percent: usize) -> bool {
+        let cap = self.max_threads();
+        cap == 0
+            || self.busy.load(Ordering::Relaxed).saturating_mul(100) < cap.saturating_mul(percent)
     }
 
     /// 生きているスレッドの上限 (`0` で無制限)。
@@ -345,6 +375,7 @@ impl Workers {
             let job = take_queued(queued);
             // これから起こす 1 本ぶんの席を先に取る (取ってから鍵を放す)
             inner.live += 1;
+            self.sync_busy(&inner);
             job
         };
         // 失敗しても `start` が席を戻す。仕事はここで落ちる (接続が閉じ、持ち分は Drop で戻る)
@@ -423,23 +454,24 @@ fn worker_loop_with(
             // 殺さないので、こうして**仕事を終えたスレッドから 1 本ずつ**自然に減らす
             let cap = workers.max_threads();
             if cap != 0 && inner.live > cap {
+                let live = inner.live;
+                drop(inner);
                 log_debug!(
                     None,
                     "worker thread exiting ({} live over the limit of {})",
-                    inner.live,
+                    live,
                     cap
                 );
                 return;
             }
             if inner.idle.len() >= MAX_IDLE {
-                log_debug!(
-                    None,
-                    "worker thread exiting ({} already idle)",
-                    inner.idle.len()
-                );
+                let idle_len = inner.idle.len();
+                drop(inner);
+                log_debug!(None, "worker thread exiting ({} already idle)", idle_len);
                 return;
             }
             inner.idle.push((my_id, tx.clone()));
+            workers.sync_busy(&inner);
         }
         match rx.recv_timeout(idle_timeout) {
             Ok(j) => job = j,
@@ -453,6 +485,7 @@ fn worker_loop_with(
                         .locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_WORKERS]);
                     if let Some(pos) = inner.idle.iter().rposition(|(id, _)| *id == my_id) {
                         inner.idle.remove(pos);
+                        workers.sync_busy(&inner);
                         true
                     } else {
                         false

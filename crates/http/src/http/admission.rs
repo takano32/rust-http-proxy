@@ -202,11 +202,10 @@ pub(super) fn max_forwards(raw_headers: &[String]) -> Option<(usize, Option<u64>
     })
 }
 
-/// `Max-Forwards: N` (N > 0) の行を 1 減らした写し (そのほかの行はそのまま)。
-pub(super) fn decrement_max_forwards(raw_headers: &[String], index: usize, n: u64) -> Vec<String> {
-    let mut v = raw_headers.to_vec();
-    v[index] = format!("Max-Forwards: {}\r\n", n - 1);
-    v
+/// `Max-Forwards: N` (N > 0) をヘッダー複製なしで差し替える `(index, n - 1)` を返す (T46.41)。
+#[inline]
+pub(super) fn decrement_max_forwards(index: usize, n: u64) -> (usize, u64) {
+    (index, n - 1)
 }
 
 #[cfg(test)]
@@ -472,8 +471,18 @@ mod tests {
             .map(|s| s.to_string())
             .collect();
         assert_eq!(max_forwards(&raw), Some((1, Some(2))));
-        let v = decrement_max_forwards(&raw, 1, 2);
-        assert_eq!(v, vec!["Host: h\r\n", "Max-Forwards: 1\r\n", "A: b\r\n"]);
+        let replacement = decrement_max_forwards(1, 2);
+        assert_eq!(replacement, (1, 1));
+        let mut out = Vec::new();
+        crate::headers::write_request_headers_with_max_forwards(
+            &mut out,
+            &raw,
+            None,
+            Some(replacement),
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Max-Forwards: 1\r\n"), "{text}");
+        assert!(text.contains("A: b\r\n"), "{text}");
         assert_eq!(max_forwards(&["Host: h\r\n".to_string()]), None);
         assert_eq!(
             max_forwards(&["Max-Forwards: x\r\n".to_string()]),

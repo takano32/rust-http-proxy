@@ -95,6 +95,11 @@ impl Config {
             self.connect_negative = Duration::from_secs(secs);
             src.mark("PROXY_CONNECT_NEGATIVE_SECS");
         }
+        // 非 Web ポート (443/80 以外) の連続タイムアウト登録閾値 (T46.3。既定 1)
+        if let Some(n) = bad.num::<u32>("PROXY_CONNECT_NEGATIVE_NONWEB_STRIKES") {
+            self.connect_negative_nonweb_strikes = n;
+            src.mark("PROXY_CONNECT_NEGATIVE_NONWEB_STRIKES");
+        }
         // 要求行とヘッダーの締め切り (T28.0 / T45.44)。書かなければ `Config::new` の既定のまま
         if let Some(secs) = bad.num::<u64>("PROXY_HEADER_TIMEOUT_SECS") {
             self.header_timeout = header_timeout_for(self.timeout, Some(Duration::from_secs(secs)));
@@ -252,21 +257,20 @@ impl Config {
 
     /// 誰を・どこへ通すか: CONNECT のポート・ローカル宛て・読み取り専用・接続元・追跡・SNI・記録・keepalive。
     fn read_access(&mut self, src: &mut Sources, bad: &mut EnvProblems) {
+        self.read_access_acl(src, bad);
+        self.read_access_observability(src, bad);
+    }
+
+    /// 許可・拒否の枠組み: CONNECT ポート・ローカル宛て・読み取り専用・接続元 ACL・接続元上限 (T46.73)。
+    fn read_access_acl(&mut self, src: &mut Sources, bad: &mut EnvProblems) {
         if let Some(v) = envfile::var("PROXY_CONNECT_PORTS") {
             let (ports, skipped) = PortSet::parse_skipping(&v);
-            if !skipped.is_empty() {
-                let joined = skipped.join(",");
-                crate::log_warn!(
-                    None,
-                    "PROXY_CONNECT_PORTS ignored invalid item(s): {:?}",
-                    joined
-                );
-                bad.note(
-                    "PROXY_CONNECT_PORTS",
-                    &joined,
-                    "comma-separated ports or ranges (e.g. 443,8080-8099)",
-                );
-            }
+            warn_skipped_list(
+                bad,
+                "PROXY_CONNECT_PORTS",
+                &skipped,
+                "comma-separated ports or ranges (e.g. 443,8080-8099)",
+            );
             self.connect_ports = ports;
             src.mark("PROXY_CONNECT_PORTS");
         }
@@ -280,19 +284,12 @@ impl Config {
         }
         if let Some(v) = envfile::var("PROXY_ALLOW_CLIENTS") {
             let (clients, skipped) = ClientAcl::parse_skipping(&v);
-            if !skipped.is_empty() {
-                let joined = skipped.join(",");
-                crate::log_warn!(
-                    None,
-                    "PROXY_ALLOW_CLIENTS ignored invalid item(s): {:?}",
-                    joined
-                );
-                bad.note(
-                    "PROXY_ALLOW_CLIENTS",
-                    &joined,
-                    "comma-separated IP addresses or CIDRs",
-                );
-            }
+            warn_skipped_list(
+                bad,
+                "PROXY_ALLOW_CLIENTS",
+                &skipped,
+                "comma-separated IP addresses or CIDRs",
+            );
             self.allow_clients = clients;
             src.mark("PROXY_ALLOW_CLIENTS");
         }
@@ -300,17 +297,17 @@ impl Config {
             self.max_conns_per_client = n;
             src.mark("PROXY_MAX_CONNS_PER_CLIENT");
         }
+    }
+
+    /// 接続元の観測と死活監視: `PROXY_TRACE_CLIENT`・`PROXY_PEEK_SNI`・`PROXY_RECORDS`・`PROXY_TCP_KEEPALIVE` (T46.73)。
+    fn read_access_observability(&mut self, src: &mut Sources, bad: &mut EnvProblems) {
         // 追跡する接続元 (T14.27)。空 (と読めない書き方) は「追跡しない」= 既定のまま。
         // 覚えるのは `net::canonical_ip` を通した形なので、`::ffff:1.2.3.4` と書いても
         // `1.2.3.4` から来た接続に当たる
-        if let Some(v) = EnvProblems::present("PROXY_TRACE_CLIENT") {
-            match v.parse::<IpAddr>() {
-                Ok(ip) => {
-                    self.trace_client = Some(crate::net::canonical_ip(ip));
-                    src.mark("PROXY_TRACE_CLIENT");
-                }
-                Err(_) => bad.reject("PROXY_TRACE_CLIENT", &v, "an IP address"),
-            }
+        if let Some(ip) = read_parsed(src, bad, "PROXY_TRACE_CLIENT", "an IP address", |v| {
+            v.parse::<IpAddr>().ok().map(crate::net::canonical_ip)
+        }) {
+            self.trace_client = Some(ip);
         }
         // CONNECT の最初のバイトから SNI を覗くか (T14.38)。`off` / `on` / `on:<port>` で、
         // 読めない書き方は既定 (`on` = 443 だけ) のまま
@@ -333,29 +330,21 @@ impl Config {
             }
         }
         // 記録の一括 off とハッシュ化 (T14.41)。読めない書き方は既定 (`on`) のまま
-        if let Some(v) = EnvProblems::present("PROXY_RECORDS") {
-            match records::parse(&v) {
-                Some(m) => {
-                    self.records = m;
-                    src.mark("PROXY_RECORDS");
-                }
-                None => bad.reject("PROXY_RECORDS", &v, "on, off or hashed"),
-            }
+        if let Some(m) = read_parsed(src, bad, "PROXY_RECORDS", "on, off or hashed", |v| {
+            records::parse(v)
+        }) {
+            self.records = m;
         }
         // 消えたクライアントの検知 (T14.52)。`off` / `on` / `on:<idle>:<intvl>:<cnt>` で、
         // 読めない書き方は既定 (`on` = 60:10:3) のまま
-        if let Some(v) = EnvProblems::present("PROXY_TCP_KEEPALIVE") {
-            match TcpKeepalive::parse(&v) {
-                Some(k) => {
-                    self.tcp_keepalive = k;
-                    src.mark("PROXY_TCP_KEEPALIVE");
-                }
-                None => bad.reject(
-                    "PROXY_TCP_KEEPALIVE",
-                    &v,
-                    "off, on or on:<idle>:<intvl>:<count>",
-                ),
-            }
+        if let Some(k) = read_parsed(
+            src,
+            bad,
+            "PROXY_TCP_KEEPALIVE",
+            "off, on or on:<idle>:<intvl>:<count>",
+            TcpKeepalive::parse,
+        ) {
+            self.tcp_keepalive = k;
         }
     }
 
@@ -487,6 +476,42 @@ impl Config {
         bad.find_unknown(&known);
         cfg.problems = bad;
         cfg
+    }
+}
+
+/// カンマ区切りの設定値で無視された不正要素を WARN と `EnvProblems` へ記録する (T46.73)。
+fn warn_skipped_list(
+    bad: &mut EnvProblems,
+    key: &'static str,
+    skipped: &[&str],
+    expected: &'static str,
+) {
+    if skipped.is_empty() {
+        return;
+    }
+    let joined = skipped.join(",");
+    crate::log_warn!(None, "{} ignored invalid item(s): {:?}", key, joined);
+    bad.note(key, &joined, expected);
+}
+
+/// 空でない環境変数を `parse` し、成功したら出どころを印付け、失敗したら `bad.reject` する (T46.73)。
+fn read_parsed<T>(
+    src: &mut Sources,
+    bad: &mut EnvProblems,
+    key: &'static str,
+    expected: &'static str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let v = EnvProblems::present(key)?;
+    match parse(&v) {
+        Some(val) => {
+            src.mark(key);
+            Some(val)
+        }
+        None => {
+            bad.reject(key, &v, expected);
+            None
+        }
     }
 }
 

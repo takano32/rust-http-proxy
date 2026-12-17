@@ -39,13 +39,43 @@ pub(super) fn host_metrics(out: &mut String, hosts: &[(String, HostStats)]) {
     );
     header(out, "host_bytes_total", "counter", "Bytes per origin host");
     for (host, s) in hosts {
-        let l = format!("host=\"{}\"", escape(host));
-        line(out, "host_requests_total", &l, s.requests);
-        line(out, "host_hits_total", &l, s.hits);
-        line(out, "host_misses_total", &l, s.misses);
-        line(out, "host_bypass_total", &l, s.bypass);
-        line(out, "host_errors_total", &l, s.errors);
-        line(out, "host_bytes_total", &l, s.bytes);
+        let h = Escaped(host);
+        line_args(
+            out,
+            "host_requests_total",
+            format_args!("host=\"{}\"", h),
+            s.requests,
+        );
+        line_args(
+            out,
+            "host_hits_total",
+            format_args!("host=\"{}\"", h),
+            s.hits,
+        );
+        line_args(
+            out,
+            "host_misses_total",
+            format_args!("host=\"{}\"", h),
+            s.misses,
+        );
+        line_args(
+            out,
+            "host_bypass_total",
+            format_args!("host=\"{}\"", h),
+            s.bypass,
+        );
+        line_args(
+            out,
+            "host_errors_total",
+            format_args!("host=\"{}\"", h),
+            s.errors,
+        );
+        line_args(
+            out,
+            "host_bytes_total",
+            format_args!("host=\"{}\"", h),
+            s.bytes,
+        );
     }
     header(
         out,
@@ -55,10 +85,10 @@ pub(super) fn host_metrics(out: &mut String, hosts: &[(String, HostStats)]) {
     );
     for (host, s) in hosts {
         if s.blocked > 0 {
-            line(
+            line_args(
                 out,
                 "host_blocked_total",
-                &format!("host=\"{}\"", escape(host)),
+                format_args!("host=\"{}\"", Escaped(host)),
                 s.blocked,
             );
         }
@@ -66,7 +96,7 @@ pub(super) fn host_metrics(out: &mut String, hosts: &[(String, HostStats)]) {
 }
 
 /// 接続元別の数え物 (上位 100。`client_*_total`)。
-pub(super) fn client_metrics(out: &mut String, clients: &[(String, HostStats)]) {
+pub(super) fn client_metrics(out: &mut String, clients: &[(String, [u64; 3])]) {
     header(
         out,
         "client_requests_total",
@@ -85,11 +115,26 @@ pub(super) fn client_metrics(out: &mut String, clients: &[(String, HostStats)]) 
         "counter",
         "Refused requests per client address",
     );
-    for (client, c) in clients {
-        let l = format!("client=\"{}\"", escape(client));
-        line(out, "client_requests_total", &l, c.requests);
-        line(out, "client_bytes_total", &l, c.bytes);
-        line(out, "client_blocked_total", &l, c.blocked);
+    for (client, [requests, bytes, blocked]) in clients {
+        let c = Escaped(client);
+        line_args(
+            out,
+            "client_requests_total",
+            format_args!("client=\"{}\"", c),
+            requests,
+        );
+        line_args(
+            out,
+            "client_bytes_total",
+            format_args!("client=\"{}\"", c),
+            bytes,
+        );
+        line_args(
+            out,
+            "client_blocked_total",
+            format_args!("client=\"{}\"", c),
+            blocked,
+        );
     }
 }
 
@@ -116,7 +161,7 @@ pub(super) fn host_duration_metrics(out: &mut String, hosts: &[(String, HostStat
         if s.timed == 0 {
             continue;
         }
-        let h = escape(host);
+        let h = Escaped(host);
         let mut cum = 0u64;
         for (&le, n) in LATENCY_LE_LABELS.iter().zip(s.buckets.iter()) {
             cum += n;

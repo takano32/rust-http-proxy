@@ -10,11 +10,29 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// `PROXY_ALLOW_LOCAL=private` でも断るのはこちら (私設アドレスは [`is_private_ip`])。
 pub fn is_local_ip(ip: IpAddr) -> bool {
     match crate::net::canonical_ip(ip) {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.octets()[0] == 0
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
         IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xffc0) == 0xfe80
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+                || v6.is_multicast()
         }
     }
+}
+
+/// RFC 6761 の `localhost` / `localhost.` / `*.localhost` (末尾 `.` 付き含む) か (T46.44)。
+fn is_localhost_name(host: &str) -> bool {
+    let h = host.trim_end_matches('.');
+    h.eq_ignore_ascii_case("localhost")
+        || h.rsplit_once('.')
+            .is_some_and(|(_, tld)| tld.eq_ignore_ascii_case("localhost"))
 }
 
 /// 私設アドレス (T28.41): `10.0.0.0/8`・`172.16.0.0/12`・`192.168.0.0/16`・
@@ -95,8 +113,8 @@ pub fn resolve_target(host_or_addr: &str, allow_private: bool) -> (bool, Option<
                 Some(Resolved::new(host, addrs, preferred).with_stale(stale)),
             )
         }
-        // 解決できないときだけ名前で見る (リゾルバが壊れていても localhost は止める)
-        Err(_) => (host.eq_ignore_ascii_case("localhost"), None),
+        // 解決できないときだけ名前で見る (リゾルバが壊れていても localhost / *.localhost は止める。T46.44)
+        Err(_) => (is_localhost_name(host), None),
     }
 }
 
@@ -137,4 +155,72 @@ fn is_self_bench_target(ip: IpAddr, port: Option<u16>) -> bool {
 #[cfg(test)]
 pub(crate) fn is_local_target(host_or_addr: &str) -> bool {
     resolve_target(host_or_addr, false).0
+}
+
+#[cfg(test)]
+mod ssrf_tests {
+    use super::*;
+
+    /// T46.44: `0.0.0.0/8`・マルチキャスト・ブロードキャストが `off`/`private` 両方で拒否される。
+    #[test]
+    fn ssrf_edge_ips_are_refused() {
+        for addr in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "0.255.255.255",
+            "224.0.0.1",
+            "239.255.255.250",
+            "255.255.255.255",
+            "ff02::1",
+            "ff0e::1",
+            "::ffff:0.1.2.3",
+            "::ffff:224.0.0.1",
+            "::ffff:255.255.255.255",
+        ] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(is_local_ip(ip), "{addr} must be local");
+            assert!(is_refused_ip(ip, false), "{addr} refused under off");
+            assert!(is_refused_ip(ip, true), "{addr} refused under private");
+        }
+        // グローバル IP は拒否しない
+        for addr in ["1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"] {
+            let ip: IpAddr = addr.parse().unwrap();
+            assert!(!is_local_ip(ip), "{addr} must not be local");
+            assert!(!is_refused_ip(ip, false), "{addr} allowed");
+        }
+    }
+
+    /// T46.44: RFC 6761 の `localhost.` / `*.localhost` が名前判定および解決失敗フォールバックで拒否される。
+    #[test]
+    fn rfc6761_localhost_variants_are_refused() {
+        for name in [
+            "localhost",
+            "localhost.",
+            "LOCALHOST.",
+            "sub.localhost",
+            "a.b.localhost.",
+            "SUB.LOCALHOST",
+        ] {
+            assert!(is_localhost_name(name), "{name} must match localhost");
+        }
+        for name in ["notlocalhost", "localhost.example.com", "example.com"] {
+            assert!(!is_localhost_name(name), "{name} must not match localhost");
+        }
+
+        // 解決失敗時フォールバックでも `off` / `private` ともに拒否される
+        let _lock = crate::dns::RESOLVE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::dns::clear();
+        crate::dns::set_resolver_for_test(Some(|_, _| {
+            Err(std::io::Error::other("Name or service not known"))
+        }));
+        for target in ["localhost.:80", "sub.localhost:443", "a.b.localhost.:8080"] {
+            assert!(resolve_target(target, false).0, "{target} refused (off)");
+            assert!(resolve_target(target, true).0, "{target} refused (private)");
+        }
+        assert!(!resolve_target("nonexistent.example:443", false).0);
+        crate::dns::set_resolver_for_test(None);
+        crate::dns::clear();
+    }
 }

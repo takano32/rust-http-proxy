@@ -55,4 +55,6 @@ impl IdleWatch {
     pub fn evict_oldest_tunnel(&self) -> bool {
         false
     }
+
+    pub fn update_burst_limits(&self, _max_conns: usize, _burst_percent: usize) {}
 }

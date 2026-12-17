@@ -26,6 +26,7 @@ pub(super) fn build_request_head(
     raw_headers: &[String],
     client_ip: Option<&str>,
     conditional: &[String],
+    max_forwards: Option<(usize, u64)>,
 ) -> Vec<u8> {
     let mut head = Vec::with_capacity(256 + raw_headers.iter().map(|h| h.len()).sum::<usize>());
     head.extend_from_slice(method.as_bytes());
@@ -34,7 +35,12 @@ pub(super) fn build_request_head(
     head.extend_from_slice(b" HTTP/1.1\r\nHost: ");
     head.extend_from_slice(origin.host_port.as_bytes());
     head.extend_from_slice(b"\r\n");
-    headers::write_request_headers(&mut head, raw_headers, client_ip);
+    headers::write_request_headers_with_max_forwards(
+        &mut head,
+        raw_headers,
+        client_ip,
+        max_forwards,
+    );
     for line in conditional {
         head.extend_from_slice(line.as_bytes());
         head.extend_from_slice(b"\r\n");
@@ -49,17 +55,17 @@ pub(super) fn build_request_head(
 pub(super) fn request_head(
     method: &str,
     origin: &Origin,
-    forwarded: &[String],
+    forwarded: &[&str],
     conditional: &[String],
 ) -> Vec<u8> {
-    // 中間の `format!` 確保を避け、全要素の長さ合計から 1 回で確保する (T45.29)
+    // 中間の `format!` 確保を避け、全要素の長さ合計から 1 回で確保する (T45.29, T46.40)
     let cap = method.len()
         + 1
         + origin.path.len()
         + " HTTP/1.1\r\nHost: ".len()
         + origin.host_port.len()
         + 2
-        + forwarded.iter().map(String::len).sum::<usize>()
+        + forwarded.iter().map(|s| s.len()).sum::<usize>()
         + conditional.iter().map(|l| l.len() + 2).sum::<usize>()
         + 2;
     let mut head = Vec::with_capacity(cap);
@@ -257,7 +263,7 @@ mod tests {
             "A: b\r\n".to_string(),
         ];
         let cond = vec!["If-None-Match: \"e\"".to_string()];
-        let head = build_request_head("GET", &origin(), &raw, Some("203.0.113.7"), &cond);
+        let head = build_request_head("GET", &origin(), &raw, Some("203.0.113.7"), &cond, None);
         let text = String::from_utf8(head).unwrap();
         assert!(
             text.starts_with("GET /p?q=1 HTTP/1.1\r\nHost: h.example:8080\r\nA: b\r\n"),
@@ -275,7 +281,7 @@ mod tests {
             "Host は差し替える: {}",
             text
         );
-        let plain = request_head("GET", &origin(), &["A: b\r\n".to_string()], &cond);
+        let plain = request_head("GET", &origin(), &["A: b\r\n"], &cond);
         // T45.29: 事前容量確保で長さと容量が一致する
         assert_eq!(plain.capacity(), plain.len());
         assert_eq!(

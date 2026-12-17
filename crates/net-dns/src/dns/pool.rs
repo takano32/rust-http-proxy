@@ -14,10 +14,7 @@
 //!   裏の引き直し (`dns-refresh`) もここを通すことで、詰まった 1 件が待ち行列全体を止めないようにする (T44.6)。
 //!   canary (`resolve_uncached`) は通さない。
 
-use super::{
-    CHANGES, Entry, MAX_ENTRIES, OVERLAP_BACKOFF_CAP, TABLE, addrs_changed, addrs_overlap,
-    evict_oldest, lowercase_host, system_resolve,
-};
+use super::{CHANGES, Entry, MAX_ENTRIES, TABLE, evict_oldest, lowercase_host, system_resolve};
 use crate::log_warn;
 use crate::sync::LockExt;
 use std::collections::{HashMap, VecDeque};
@@ -40,8 +37,20 @@ pub const REFRESH_TIMEOUT_DEFAULT: Duration = Duration::from_secs(4);
 pub(crate) const LIMIT_DEFAULT: usize = 16;
 /// 締め切り・上限で諦めたエラーの文言の頭 (`/errors` と `/log` に出る。`dns_temp` に数える)。
 const TIMEOUT_PREFIX: &str = "dns_timeout";
-/// 仕事の無い `dns-resolve` スレッドが終わるまでの時間。
-const IDLE_EXIT: Duration = Duration::from_secs(30);
+/// 仕事の無い `dns-resolve` スレッドが終わるまでの時間 (2 本目以降。T46.7)。
+const IDLE_EXIT: Duration = Duration::from_secs(150);
+/// 最後の 1 本の `dns-resolve` スレッドを長めに保持する時間 (`pthread_create` 頻発抑止。T46.7)。
+const IDLE_EXIT_LAST: Duration = Duration::from_secs(180);
+
+/// 現在の生存スレッド数に応じたアイドル終了時間を返す (最後の 1 本は 180 秒保持。T46.7)。
+#[inline]
+fn idle_exit_for(spawned: usize) -> Duration {
+    if spawned <= 1 {
+        IDLE_EXIT_LAST
+    } else {
+        IDLE_EXIT
+    }
+}
 /// `dns-resolve` スレッドのスタック (接続スレッドと同じ。`getaddrinfo` はそこで動いていた)。
 const STACK_SIZE: usize = 256 * 1024;
 
@@ -104,16 +113,54 @@ pub fn counters() -> (u64, u64, u64, usize) {
     )
 }
 
-/// 締め切り・上限で諦めた名前解決のエラーか (呼び出し側が 502 でなく 504 を返すため)。
-///
-/// 負のキャッシュは文言だけを持ち直すので、型ではなく文言の頭で見る (エラーの経路だけ)。
-pub fn is_timeout(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::Other && e.to_string().starts_with(TIMEOUT_PREFIX)
+/// `e.get_ref()` の表示先頭をヒープ確保なしで `prefix` と突き合わせる (T46.19)。
+struct PrefixCheck<'a> {
+    prefix: &'a [u8],
+    pos: usize,
+    mismatch: bool,
 }
 
-/// 上限で断ったエラーか (負のキャッシュに載せない)。
+impl std::fmt::Write for PrefixCheck<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if self.mismatch || self.pos >= self.prefix.len() {
+            return Ok(());
+        }
+        let rem = &self.prefix[self.pos..];
+        let bytes = s.as_bytes();
+        let n = rem.len().min(bytes.len());
+        if rem[..n] != bytes[..n] {
+            self.mismatch = true;
+        }
+        self.pos += n;
+        Ok(())
+    }
+}
+
+fn error_starts_with(e: &io::Error, prefix: &str) -> bool {
+    if e.kind() != io::ErrorKind::Other {
+        return false;
+    }
+    let Some(inner) = e.get_ref() else {
+        return false;
+    };
+    use std::fmt::Write as _;
+    let mut chk = PrefixCheck {
+        prefix: prefix.as_bytes(),
+        pos: 0,
+        mismatch: false,
+    };
+    let _ = write!(&mut chk, "{inner}");
+    !chk.mismatch && chk.pos == chk.prefix.len()
+}
+
+/// 締め切り・上限で諦めた名前解決のエラーか (呼び出し側が 502 でなく 504 を返すため。T46.19)。
+pub fn is_timeout(e: &io::Error) -> bool {
+    error_starts_with(e, TIMEOUT_PREFIX)
+}
+
+/// 上限で断ったエラーか (負のキャッシュに載せない。T46.19)。
 pub(super) fn is_busy(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::Other && e.to_string().starts_with("dns_timeout (busy)")
+    error_starts_with(e, "dns_timeout (busy)")
 }
 
 /// 締め切りで諦めたことを数えてエラーを返す (single-flight の待機側からも使う。T44.6)。
@@ -256,8 +303,9 @@ fn worker() {
                     break job;
                 }
                 pool.waiting += 1;
+                let wait_for = idle_exit_for(pool.spawned);
                 let (next, timed_out) = WORK
-                    .wait_timeout(pool, IDLE_EXIT)
+                    .wait_timeout(pool, wait_for)
                     .unwrap_or_else(|e| e.into_inner());
                 pool = next;
                 pool.waiting -= 1;
@@ -298,28 +346,48 @@ pub(super) fn store_late(host: &str, addrs: Vec<IpAddr>) {
                 .entry(key.into_owned())
                 .or_insert_with(|| Entry::empty(now, None))
         };
-        let had_addrs = !slot.addrs.is_empty();
-        changed = addrs_changed(&slot.addrs, &addrs);
-        if changed {
-            slot.changes += 1;
-            if had_addrs && addrs_overlap(&slot.addrs, &addrs) {
-                slot.unchanged_streak = slot
-                    .unchanged_streak
-                    .saturating_add(1)
-                    .min(OVERLAP_BACKOFF_CAP);
-            } else {
-                slot.unchanged_streak = 0;
-            }
-        } else if had_addrs {
-            slot.unchanged_streak = slot.unchanged_streak.saturating_add(1);
-        }
-        slot.addrs = addrs;
-        slot.resolved_at = now;
-        slot.failed_at = None;
+        changed = slot.apply_refresh(addrs, now);
         slot.refreshing = false;
     }
     if changed {
         CHANGES.fetch_add(1, Ordering::Relaxed);
     }
     LATE.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T46.7: `IDLE_EXIT` が 120–180 秒帯へ延長され、最後の 1 本はさらに長く保持されること。
+    #[test]
+    fn idle_exit_keeps_threads_warm_and_last_thread_longer() {
+        assert!(IDLE_EXIT >= Duration::from_secs(120) && IDLE_EXIT <= Duration::from_secs(180));
+        assert!(IDLE_EXIT_LAST >= IDLE_EXIT);
+        assert_eq!(idle_exit_for(1), IDLE_EXIT_LAST);
+        assert_eq!(idle_exit_for(2), IDLE_EXIT);
+        assert_eq!(idle_exit_for(8), IDLE_EXIT);
+    }
+
+    /// T46.19: `is_timeout` / `is_busy` が `e.get_ref()` 経由で正しく判別できること。
+    #[test]
+    fn is_timeout_and_is_busy_classify_without_string_alloc() {
+        let t = timeout_error(10);
+        assert!(is_timeout(&t));
+        assert!(!is_busy(&t));
+
+        let b = busy_error(4);
+        assert!(is_timeout(&b));
+        assert!(is_busy(&b));
+
+        // 負のキャッシュで再構築される `io::Error::new(Other, String)` も一致
+        let cached = io::Error::other(t.to_string());
+        assert!(is_timeout(&cached));
+        assert!(!is_busy(&cached));
+
+        // 別の種類や別文言は偽
+        assert!(!is_timeout(&io::Error::other("Name or service not known")));
+        assert!(!is_timeout(&io::Error::from(io::ErrorKind::TimedOut)));
+        assert!(!is_busy(&io::Error::from(io::ErrorKind::Other)));
+    }
 }

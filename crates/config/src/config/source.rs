@@ -52,7 +52,11 @@ pub struct Sources(Vec<(&'static str, Source)>);
 impl Sources {
     /// `key` の値が効いたので、いまどの層から来ているかを覚える。
     pub fn mark(&mut self, key: &'static str) {
-        let src = Source::of(key);
+        self.mark_source(key, Source::of(key));
+    }
+
+    /// 明示的な出どころで記録する (テスト等で環境変数を汚さずに検証するため)。
+    pub fn mark_source(&mut self, key: &'static str, src: Source) {
         match self.0.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = src,
             None => self.0.push((key, src)),

@@ -18,7 +18,7 @@ use crate::recent::{CloseReason, SIDES};
 use proxy_base::minrate::MinRate;
 
 mod open;
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), test))]
 mod portable;
 #[cfg(target_os = "linux")]
 mod relay;

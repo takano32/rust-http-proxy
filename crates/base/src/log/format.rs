@@ -148,3 +148,52 @@ pub(super) fn push_access(buf: &mut Vec<u8>, rec: &Access<'_>) {
     buf.extend_from_slice(b"ms cache=");
     buf.extend_from_slice(rec.cache.as_bytes());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T46.75: `civil_from_epoch` のうるう年 (4 年 / 100 年 / 400 年)・2038 年超・日境境界。
+    #[test]
+    fn civil_from_epoch_leap_years_and_post_2038() {
+        // UNIX epoch と初日の末尾
+        assert_eq!(civil_from_epoch(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(civil_from_epoch(86_399), (1970, 1, 1, 23, 59, 59));
+        assert_eq!(civil_from_epoch(86_400), (1970, 1, 2, 0, 0, 0));
+
+        // 2000 年 (400 の倍数: うるう年)
+        assert_eq!(civil_from_epoch(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(civil_from_epoch(951_868_799), (2000, 2, 29, 23, 59, 59));
+        assert_eq!(civil_from_epoch(951_868_800), (2000, 3, 1, 0, 0, 0));
+
+        // 2023 年 (平年: 2/28 -> 3/1)
+        assert_eq!(civil_from_epoch(1_677_628_799), (2023, 2, 28, 23, 59, 59));
+        assert_eq!(civil_from_epoch(1_677_628_800), (2023, 3, 1, 0, 0, 0));
+
+        // 2024 年 (4 の倍数: うるう年)
+        assert_eq!(civil_from_epoch(1_709_164_800), (2024, 2, 29, 0, 0, 0));
+        assert_eq!(civil_from_epoch(1_709_251_200), (2024, 3, 1, 0, 0, 0));
+
+        // 2038 年問題境界 (`i32::MAX` とその 1 秒後)
+        assert_eq!(civil_from_epoch(2_147_483_647), (2038, 1, 19, 3, 14, 7));
+        assert_eq!(civil_from_epoch(2_147_483_648), (2038, 1, 19, 3, 14, 8));
+
+        // 2100 年 (100 の倍数かつ 400 の倍数でない: 平年)
+        assert_eq!(civil_from_epoch(4_107_456_000), (2100, 2, 28, 0, 0, 0));
+        assert_eq!(civil_from_epoch(4_107_542_400), (2100, 3, 1, 0, 0, 0));
+
+        // 2400 年 (400 の倍数: うるう年)
+        assert_eq!(civil_from_epoch(13_574_563_200), (2400, 2, 29, 0, 0, 0));
+    }
+
+    #[test]
+    fn push_timestamp_at_formats_iso8601_and_reuses_second_cache() {
+        let mut a = Vec::new();
+        push_timestamp_at(&mut a, 2_147_483_648, 7);
+        assert_eq!(std::str::from_utf8(&a).unwrap(), "2038-01-19T03:14:08.007Z");
+
+        let mut b = Vec::new();
+        push_timestamp_at(&mut b, 2_147_483_648, 999);
+        assert_eq!(std::str::from_utf8(&b).unwrap(), "2038-01-19T03:14:08.999Z");
+    }
+}

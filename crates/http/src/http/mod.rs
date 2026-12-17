@@ -174,6 +174,8 @@ struct Exchange<'a> {
     client_ip: Option<&'a str>,
     /// 転送するヘッダー (`Max-Forwards` を 1 減らしたときは差し替えた写し)
     raw_headers: &'a [String],
+    /// `TRACE`/`OPTIONS` の `Max-Forwards` 減算差し替え `(行添字, 新値)` (T46.41)
+    max_forwards: Option<(usize, u64)>,
     http11: bool,
     is_get: bool,
     /// 要求の本文の枠組み
@@ -279,7 +281,7 @@ fn forward(
     // そうでなければ 1 減らして転送する (T27.8)。今まではどちらもそのまま転送していた。
     // 値が読めないときは今までどおり触らない。**ほかのメソッドには 1 命令も足さない**
     let trace = method == "TRACE";
-    let mut decremented: Option<Vec<String>> = None;
+    let mut max_forwards: Option<(usize, u64)> = None;
     if trace || method == "OPTIONS" {
         match admission::max_forwards(raw_headers) {
             Some((_, Some(0))) => {
@@ -328,12 +330,11 @@ fn forward(
                 return done(false);
             }
             Some((i, Some(n))) => {
-                decremented = Some(admission::decrement_max_forwards(raw_headers, i, n));
+                max_forwards = Some(admission::decrement_max_forwards(i, n));
             }
             _ => {}
         }
     }
-    let raw_headers: &[String] = decremented.as_deref().unwrap_or(raw_headers);
 
     // ---- 要求先 ----
     let origin = match parse_origin(target, req.host.as_deref()) {
@@ -396,6 +397,7 @@ fn forward(
         cache,
         client_ip,
         raw_headers,
+        max_forwards,
         http11,
         is_get,
         req_framing,

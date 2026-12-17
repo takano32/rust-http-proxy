@@ -39,9 +39,11 @@ use crate::{log_info, log_warn};
 mod codec;
 
 use codec::{
-    decode_closed, decode_error, decode_event, decode_log, decode_shot, encode_closed,
-    encode_error, encode_event, encode_log, encode_shot,
+    decode_closed, decode_error, decode_event, decode_log, decode_shot, encode_closed_into,
+    encode_error_into, encode_event_into, encode_log_into, encode_shot_into,
 };
+#[cfg(test)]
+use codec::{encode_closed, encode_error, encode_event, encode_log, encode_shot};
 
 /// 版の印。**レコードの並びを変えたら末尾を上げる** (古いファイルは読み捨てて作り直す)。
 ///
@@ -323,53 +325,53 @@ impl RecentFile {
             let mut r = self.rings.locked();
             let g = &mut *r;
             if !closed.is_empty() {
-                let payloads: Vec<Vec<u8>> = closed
-                    .iter()
-                    .map(|e| encode_closed(bump(&mut g.seq[0]), e))
-                    .collect();
+                let seq = &mut g.seq[0];
                 self.note(
                     "closed",
-                    g.closed.push_batch(&self.file, &payloads, &mut g.scratch),
+                    g.closed
+                        .push_batch_with(&self.file, &closed, &mut g.scratch, |e, enc| {
+                            encode_closed_into(bump(seq), e, enc);
+                        }),
                 );
             }
             if !errors.is_empty() {
-                let payloads: Vec<Vec<u8>> = errors
-                    .iter()
-                    .map(|e| encode_error(bump(&mut g.seq[1]), e))
-                    .collect();
+                let seq = &mut g.seq[1];
                 self.note(
                     "errors",
-                    g.errors.push_batch(&self.file, &payloads, &mut g.scratch),
+                    g.errors
+                        .push_batch_with(&self.file, &errors, &mut g.scratch, |e, enc| {
+                            encode_error_into(bump(seq), e, enc);
+                        }),
                 );
             }
             if !bursts.is_empty() {
-                let payloads: Vec<Vec<u8>> = bursts
-                    .iter()
-                    .map(|s| encode_shot(bump(&mut g.seq[2]), s))
-                    .collect();
+                let seq = &mut g.seq[2];
                 self.note(
                     "bursts",
-                    g.bursts.push_batch(&self.file, &payloads, &mut g.scratch),
+                    g.bursts
+                        .push_batch_with(&self.file, &bursts, &mut g.scratch, |s, enc| {
+                            encode_shot_into(bump(seq), s, enc);
+                        }),
                 );
             }
             if !events.is_empty() {
-                let payloads: Vec<Vec<u8>> = events
-                    .iter()
-                    .map(|e| encode_event(bump(&mut g.seq[3]), e))
-                    .collect();
+                let seq = &mut g.seq[3];
                 self.note(
                     "events",
-                    g.events.push_batch(&self.file, &payloads, &mut g.scratch),
+                    g.events
+                        .push_batch_with(&self.file, &events, &mut g.scratch, |e, enc| {
+                            encode_event_into(bump(seq), e, enc);
+                        }),
                 );
             }
             if !lines.is_empty() {
-                let payloads: Vec<Vec<u8>> = lines
-                    .iter()
-                    .map(|line| encode_log(bump(&mut g.seq[4]), line))
-                    .collect();
+                let seq = &mut g.seq[4];
                 self.note(
                     "log",
-                    g.log.push_batch(&self.file, &payloads, &mut g.scratch),
+                    g.log
+                        .push_batch_with(&self.file, &lines, &mut g.scratch, |line, enc| {
+                            encode_log_into(bump(seq), line, enc);
+                        }),
                 );
             }
         }

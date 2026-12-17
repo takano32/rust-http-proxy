@@ -3,7 +3,7 @@
 
 use std::io;
 
-use super::{Dec, Fixed, Region};
+use super::{Dec, Enc, Fixed, Region, shrink_scratch};
 
 pub struct Ring {
     region: Region,
@@ -75,6 +75,47 @@ impl Ring {
             f.write_contiguous(self.region, 0, rest, scratch)?;
             self.next = rest.len() % count;
         }
+        shrink_scratch(scratch);
+        Ok(())
+    }
+
+    /// 複数アイテムを `scratch` へ直接エンコードして折り返し最大 2 分割で書き込む (T46.59)。
+    ///
+    /// レコードごとの一時 `Vec<u8>` を確保せず、書き込み後に `scratch` が 64 KiB 超なら縮退させる。
+    pub fn push_batch_with<T>(
+        &mut self,
+        f: &Fixed,
+        items: &[T],
+        scratch: &mut Vec<u8>,
+        mut encode: impl FnMut(&T, &mut Enc),
+    ) -> io::Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let count = self.region.count;
+        let slice = if items.len() > count {
+            let skip = items.len() - count;
+            self.next = (self.next + skip) % count;
+            &items[skip..]
+        } else {
+            items
+        };
+        let tail_space = count - self.next;
+        let first_n = slice.len().min(tail_space);
+        f.write_contiguous_with(
+            self.region,
+            self.next,
+            &slice[..first_n],
+            scratch,
+            &mut encode,
+        )?;
+        self.next = (self.next + first_n) % count;
+        if first_n < slice.len() {
+            let rest = &slice[first_n..];
+            f.write_contiguous_with(self.region, 0, rest, scratch, &mut encode)?;
+            self.next = rest.len() % count;
+        }
+        shrink_scratch(scratch);
         Ok(())
     }
 }
@@ -179,6 +220,40 @@ mod tests {
             got.iter().map(|p| Dec(p).u64()).collect::<Vec<_>>(),
             vec![20, 30, 40]
         );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// `push_batch_with` が直接エンコードで折り返しを正しく書き、
+    /// バースト後に `scratch` を 64 KiB 以下へ縮退させること (T46.59・T46.60)。
+    #[test]
+    fn push_batch_with_shrinks_scratch_and_streams_via_visit_valid() {
+        let path = std::env::temp_dir().join(format!("shp-ring-with-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let (rrd, _) = Rrd::open(&path).unwrap();
+        let region = rrd.layout.history_hour; // 720 * 2048 B = 1.44 MiB
+        let (mut ring, _) = Ring::load(&rrd, region).unwrap();
+        let mut scratch = Vec::new();
+        let items: Vec<u64> = (1..=200u64).collect(); // 200 * 2048 B = 400 KiB > 64 KiB
+        ring.push_batch_with(&rrd, &items, &mut scratch, |&t, enc| {
+            enc.u64(t).u64(t * 7);
+        })
+        .unwrap();
+        assert!(
+            scratch.capacity() <= crate::rrd::SCRATCH_KEEP_MAX,
+            "scratch capacity should shrink to <= 64 KiB, got {}",
+            scratch.capacity()
+        );
+        let mut seen = 0usize;
+        rrd.visit_valid(region, |idx, payload| {
+            let mut d = Dec(payload);
+            let t = d.u64();
+            let v = d.u64();
+            assert_eq!(t, (idx + 1) as u64);
+            assert_eq!(v, t * 7);
+            seen += 1;
+        })
+        .unwrap();
+        assert_eq!(seen, 200);
         let _ = std::fs::remove_file(&path);
     }
 }

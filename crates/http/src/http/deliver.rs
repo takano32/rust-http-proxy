@@ -1,27 +1,24 @@
 //! 配信の段: 保存の方針を決め、クライアント向けの先頭を組み、本文を運びながら保存し、
 //! オリジンの接続の後始末と状態の文字列・アクセスログまで。
 
-use std::borrow::Cow;
-#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
-// BufRead は splice の枝でだけ使う (T36.31)
-use std::io::{self, BufRead, Read, Write};
+mod body;
+mod head;
 
-use super::buffers::{COPY_BUF_SIZE, CopyBuf};
-use super::ctx::content_length_line;
+use std::borrow::Cow;
+use std::io::{self, Write};
+
+#[cfg(test)]
+use self::body::flush_buffered_prefix;
+use self::body::{read_small_body_first, relay_body};
+use self::head::{build_client_head, client_framing, invalidate_targets};
 use super::fetch::Fetched;
 use super::lookup::CacheState;
 use super::reply::HeadFacts;
-use super::respond::write_error;
-use super::serve::age_line;
-use super::upstream::{OriginConn, is_eof_like};
-use super::{ClientWriter, Exchange, Stage, done};
-use crate::body::{self, BodyReader, Framing};
+use super::{ClientWriter, Exchange, Stage};
+use crate::body::Framing;
 use crate::cache::{FetchOutcome, StoreSink};
 use crate::freshness;
 use crate::headers;
-use crate::metrics::{ErrCause, Failure};
-use crate::request::parse_origin;
-use crate::{log_debug, log_warn};
 
 /// 応答を配信しつつ保存し、後始末とアクセスログまで済ませる。戻り値はクライアント接続を次の要求に使えるか。
 #[inline]
@@ -39,8 +36,11 @@ pub(super) fn deliver(
         request_body_bytes,
         ..
     } = fetched;
-    // 応答の先頭を見た段 (`reply`) が 304 で接続を手放すときは `Done` で抜けているので、ここでは必ず持っている
-    let mut server = server.expect("the origin connection is handed over to deliver");
+    // 応答の先頭を見た段 (`reply`) が 304 で接続を手放すときは `Done` で抜けているので、通常は必ず持っている。
+    // 万一の不整合でも panic せず I/O エラーで安全に閉じる (T46.50)
+    let Some(mut server) = server else {
+        return Err(io::Error::other("origin connection missing in deliver").into());
+    };
     let HeadFacts {
         framing,
         age_secs,
@@ -126,7 +126,7 @@ pub(super) fn deliver(
     )?;
     body_bytes += moved;
     if clean && client_framing == Framing::Chunked {
-        body::write_last_chunk(client)?;
+        crate::body::write_last_chunk(client)?;
     }
     client.flush()?;
 
@@ -146,298 +146,6 @@ pub(super) fn deliver(
         (status, total, request_body_bytes),
     );
     Ok(keep)
-}
-
-/// unsafe メソッドへの成功応答で、対象 URL と `Location` / `Content-Location` の先 (同じオリジンのもの) の
-/// キャッシュを無効化する (RFC 9111 §4.4)。
-#[inline]
-fn invalidate_targets(x: &Exchange<'_>, head: &[u8]) {
-    x.cache.invalidate(x.ctx.url, x.ctx.conn_id);
-    for name in ["location", "content-location"] {
-        if let Some(target) = headers::response_value(head, name)
-            && let Ok(o) = parse_origin(target, None)
-            && o.scheme == x.origin.scheme
-            && o.server_addr() == x.server_addr
-        {
-            x.cache.invalidate(&o.url(), x.ctx.conn_id);
-        }
-    }
-}
-
-/// クライアント向けの枠組み: 長さが分かればそのまま、分からなければ HTTP/1.1 には再 chunk。
-/// 最後が chunked でない TE の応答 (`unframed_te`) は、オリジンの TE の行を残して閉じるまでを本文にする
-/// (T28.35。`gzip, chunked` に包み直してもよいが、バイト列をオリジンのまま渡す方を選んだ)
-#[inline]
-fn client_framing(framing: Framing, unframed_te: bool, http11: bool) -> Framing {
-    match framing {
-        Framing::None | Framing::Length(_) => framing,
-        Framing::Close if unframed_te => Framing::Close,
-        Framing::Chunked | Framing::Close => {
-            if http11 {
-                Framing::Chunked
-            } else {
-                Framing::Close
-            }
-        }
-    }
-}
-
-/// クライアントへ返す応答の先頭を組む。オリジンの先頭から hop-by-hop と枠組みの名前を落とし、
-/// 自分で決めた枠組み・`Date` (無ければ)・`Age`・`Via`・`Connection` の行を足す。
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn build_client_head(
-    head: &[u8],
-    sanitized: Option<&headers::ResponseHead>,
-    client_framing: Framing,
-    unframed_te: Option<&str>,
-    head_only: bool,
-    http11: bool,
-    has_date: bool,
-    age_secs: Option<u64>,
-    connection: &'static str,
-) -> Vec<u8> {
-    // 足すヘッダー行は借用のまま持つ (`Vec<String>` と `format!` を要求ごとに作らない)
-    let mut cl_buf = [0u8; 40];
-    // HEAD のときだけ確保する (それ以外は 1 バイトも作らない)
-    let cl_owned;
-    let mut age_buf = [0u8; 32];
-    let mut date_buf = [0u8; 35];
-    let mut extra: [&str; 5] = [""; 5];
-    let mut n_extra = 0usize;
-    match client_framing {
-        Framing::Length(len) => {
-            extra[0] = content_length_line(&mut cl_buf, len);
-            n_extra = 1;
-        }
-        Framing::Chunked => {
-            extra[0] = "Transfer-Encoding: chunked";
-            n_extra = 1;
-        }
-        Framing::Close if let Some(te) = unframed_te => {
-            extra[0] = te;
-            n_extra = 1;
-        }
-        Framing::None if head_only => {
-            // HEAD: GET と同じヘッダーを返す (本文は無い)。TE があれば GET と同じく、最後が chunked なら
-            // `Transfer-Encoding: chunked`、そうでなければオリジンの並びを 1 行で (HTTP/1.1 のクライアントだけ。
-            // T28.36)。TE が無ければ `Content-Length`
-            let te = if http11 {
-                Framing::response_transfer_encoding_line(head)
-            } else {
-                None
-            };
-            if let Some(te) = te {
-                let chunked = te
-                    .rsplit(',')
-                    .next()
-                    .is_some_and(|t| t.trim_ascii().eq_ignore_ascii_case("chunked"));
-                cl_owned = if chunked {
-                    "Transfer-Encoding: chunked".to_string()
-                } else {
-                    te
-                };
-                extra[0] = &cl_owned;
-                n_extra = 1;
-            } else if let Some(v) = headers::response_value(head, "content-length") {
-                cl_owned = format!("Content-Length: {}", v);
-                extra[0] = &cl_owned;
-                n_extra = 1;
-            }
-        }
-        _ => {}
-    }
-    // 応答にも自分の `Via` を足す (RFC 9110 §7.6.3。T28.10)。保存する先頭 (`cached_head`) には入れない
-    // `Date` の無い応答には自分で付ける (RFC 9110 §6.6.1: 時計を持つ送り手は付けなければならない。T29.9)。
-    // 有無は枠組みと同じ 1 回の走査で見ているので、`Date` のある応答 (ほとんど全部) には何も足さない
-    if !has_date {
-        extra[n_extra] = crate::httpdate::date_line(&mut date_buf);
-        n_extra += 1;
-    }
-    if let Some(age) = age_secs {
-        extra[n_extra] = age_line(&mut age_buf, age);
-        n_extra += 1;
-    }
-    extra[n_extra] = crate::via::field();
-    n_extra += 1;
-    extra[n_extra] = connection;
-    n_extra += 1;
-    let extra = &extra[..n_extra];
-    match sanitized {
-        Some(h) => h.assemble(extra),
-        None => {
-            let mut out = Vec::with_capacity(head.len() + 96);
-            headers::write_response_head(&mut out, head, None, &[], extra);
-            out
-        }
-    }
-}
-
-/// 小さな本文は、ヘッダーを出す前に読み切る (T19.5)。戻り値は (読んだ置き場, 読めたバイト数)。
-///
-/// オリジンが名乗った `Content-Length` より短い本文で閉じたとき、**ヘッダーをまだ
-/// 出していなければ 502 に差し替えられる**。出したあとでは差し替えられない (接続を
-/// 閉じるだけ) ので、手元のバッファ ([`CopyBuf`]、32 KiB) に収まる本文だけ先に読む。
-///
-/// 読む量も書く量も今までと同じで、変わるのはヘッダーを出す順番だけ
-/// (正常な応答のバイト列は 1 バイトも変わらない)。**代償は初バイト**: この大きさの
-/// 本文では、ヘッダーがクライアントに届くのが本文を読み終えた後ろになる。上限を
-/// 中継バッファと同じ 32 KiB にしてあるのは、この待ちを「ふつうの小さな応答が
-/// 1 パケットで届く範囲」に収めるため (それを超える本文は今までどおり流しながら運ぶ)
-#[inline]
-fn read_small_body_first(
-    x: &mut Exchange<'_>,
-    client: &mut ClientWriter<'_>,
-    server: &mut OriginConn,
-    sink: &mut Option<StoreSink<'_>>,
-    framing: Framing,
-    client_framing: Framing,
-    head_only: bool,
-) -> Stage<(Option<CopyBuf>, usize)> {
-    let conn_id = x.ctx.conn_id;
-    let mut pre_buf: Option<CopyBuf> = None;
-    let mut early = 0usize;
-    if !head_only
-        && client_framing == framing
-        && let Framing::Length(total) = framing
-        && total as usize <= COPY_BUF_SIZE
-    {
-        let buf = pre_buf.get_or_insert_with(CopyBuf::take);
-        let mut body = BodyReader::new(&mut *server, framing);
-        while early < total as usize {
-            match body.read(&mut buf[early..total as usize]) {
-                Ok(0) => break,
-                Ok(n) => early += n,
-                Err(ref e) if is_eof_like(e) => {
-                    log_debug!(Some(conn_id), "origin body ended early: {}", e);
-                    break;
-                }
-                Err(e) => {
-                    if let Some(s) = sink.take() {
-                        s.abort();
-                    }
-                    return Err(e.into());
-                }
-            }
-        }
-        if early < total as usize {
-            // 名乗った長さに足りないままオリジンが閉じた。**まだ 1 バイトも出していない**ので、
-            // 中途半端な `Content-Length` を残さず 502 に差し替える (この接続は再利用しない)
-            if let Some(s) = sink.take() {
-                s.abort();
-            }
-            // 原因は既存の 8 つ (EOF で切られた = `reset`)
-            x.ctx.detail.cause = Some(ErrCause::Reset);
-            if let Some(more) = x.ctx.metrics.origin_warn(Failure::of(ErrCause::Reset)) {
-                log_warn!(
-                    Some(conn_id),
-                    "502 Bad Gateway: origin body ended at {}B of {}B{}",
-                    early,
-                    total,
-                    more
-                );
-            }
-            write_error(client, 502, "Bad Gateway")?;
-            x.ctx.log_failure(502);
-            return done(false);
-        }
-        if let Some(s) = sink.as_mut() {
-            s.write(&buf[..early]);
-        }
-    }
-    Ok((pre_buf, early))
-}
-
-/// 本文を運ぶ (先に読み切った `early` バイトの続きから)。戻り値は (運んだバイト数, 最後まで届いたか)。
-///
-/// 書き換えも保存もしない大きな本文は `splice(2)` でカーネル内を運び、それ以外は中継バッファで
-/// 読んで書く (chunked には再 chunk)。保存する本文は同じバイトを保存の受け口にも流す。
-#[inline]
-#[allow(clippy::too_many_arguments)]
-fn relay_body(
-    x: &mut Exchange<'_>,
-    client: &mut ClientWriter<'_>,
-    server: &mut OriginConn,
-    sink: &mut Option<StoreSink<'_>>,
-    pre_buf: &mut Option<CopyBuf>,
-    early: usize,
-    framing: Framing,
-    client_framing: Framing,
-    head_only: bool,
-) -> Stage<(u64, bool)> {
-    let conn_id = x.ctx.conn_id;
-    let mut body_bytes = 0u64;
-    let mut clean = true;
-    // ---- 書き換えも保存もしない本文は splice(2) でカーネル内を運ぶ ----
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut spliced = false;
-    #[cfg(target_os = "linux")]
-    if early == 0
-        && sink.is_none()
-        && !head_only
-        && client_framing == framing
-        && let Framing::Length(total) = framing
-        && let crate::origin::OriginStream::Plain(origin_tcp) = server.get_ref()
-        && total.saturating_sub(server.buffer().len() as u64)
-            >= super::passthrough::SPLICE_MIN_BYTES
-    {
-        use std::os::fd::AsRawFd;
-        let (moved, ok) = splice_body(x, client, server, origin_tcp.as_raw_fd(), total)?;
-        body_bytes += moved;
-        clean = ok;
-        spliced = true;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = head_only;
-
-    if !spliced && early == 0 {
-        let buf: &mut [u8] = pre_buf.get_or_insert_with(CopyBuf::take);
-        let mut body = BodyReader::new(&mut *server, framing);
-        loop {
-            let n = match body.read(&mut *buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(ref e) if is_eof_like(e) => {
-                    log_debug!(Some(conn_id), "origin body ended early: {}", e);
-                    clean = false;
-                    break;
-                }
-                // chunk の枠が壊れている・行が長すぎる (T29.1)。先頭はもう出ているので、途中で切れた
-                // 本文と同じに扱う (終端の chunk を出さずに閉じる)。本数はオリジンが決めるので 1 分に 1 行
-                Err(ref e) if e.kind() == io::ErrorKind::InvalidData => {
-                    static FRAMING_WARN: crate::log::Throttle = crate::log::Throttle::new();
-                    if let Some(more) = FRAMING_WARN.pass(crate::log::WARN_EVERY_SECS) {
-                        log_warn!(
-                            Some(conn_id),
-                            "origin body from {} cut: {}{}",
-                            x.ctx.pool_key,
-                            e,
-                            more
-                        );
-                    }
-                    clean = false;
-                    break;
-                }
-                Err(e) => {
-                    if let Some(s) = sink.take() {
-                        s.abort();
-                    }
-                    return Err(e.into());
-                }
-            };
-            if client_framing == Framing::Chunked {
-                body::write_chunk(client, &buf[..n])?;
-            } else {
-                client.write_all(&buf[..n])?;
-            }
-            body_bytes += n as u64;
-            if let Some(s) = sink.as_mut() {
-                s.write(&buf[..n]);
-            }
-        }
-        clean = clean && body.finished_cleanly();
-    }
-    Ok((body_bytes, clean))
 }
 
 /// 保存の方針を決める (保存してよい要求で、閉じるまでの TE でない応答だけ)。保存しないと決まった
@@ -538,61 +246,6 @@ fn finish(
     x.ctx.up_bytes = request_body_bytes;
     x.ctx.log(status, total, &cache_state);
     x.ctx.keep_client
-}
-
-/// 書き換えも保存もしない大きな本文を `splice(2)` でカーネル内を運ぶ (Linux だけ)。
-/// 戻り値は (運んだバイト数, 最後まで届いたか)。
-#[cfg(target_os = "linux")]
-#[inline]
-fn splice_body(
-    x: &Exchange<'_>,
-    client: &mut ClientWriter<'_>,
-    server: &mut OriginConn,
-    origin_fd: std::os::fd::RawFd,
-    total: u64,
-) -> Stage<(u64, bool)> {
-    use std::os::fd::AsRawFd;
-    let conn_id = x.ctx.conn_id;
-    let client_fd = client.get_ref().get_ref().as_raw_fd();
-    // 応答ヘッダーを読むときに一緒に読んでしまった本文の先頭は、一時 Vec へ複製せずそのまま書く
-    // (ヘッダーと同じ 1 回の sendto に載る。T45.20)
-    let buffered = flush_buffered_prefix(client, server, total)?;
-    let moved_prefix = buffered as u64;
-    client.flush()?;
-    // 最小の速さを見るときだけ、運ぶ間クライアントを待たない形にする (T29.34)
-    let nonblocking = client.get_ref().is_on();
-    if nonblocking {
-        client.get_ref().get_ref().set_nonblocking(true)?;
-    }
-    let relayed = super::passthrough::relay(
-        origin_fd,
-        client_fd,
-        total - buffered as u64,
-        client.get_mut().guard(),
-        x.shared.timeout,
-    );
-    if nonblocking {
-        client.get_ref().get_ref().set_nonblocking(false)?;
-    }
-    let (moved, ok) = relayed?;
-    crate::log_trace!(Some(conn_id), "spliced {}B of body to the client", moved);
-    Ok((moved_prefix + moved, ok))
-}
-
-/// 応答ヘッダーと一緒に先読みしてしまった本文の先頭を、一時 `Vec` 複製なしで書き出す (T45.20)。
-#[cfg(any(target_os = "linux", test))]
-#[inline]
-fn flush_buffered_prefix<R: Read>(
-    client: &mut impl Write,
-    server: &mut io::BufReader<R>,
-    total: u64,
-) -> io::Result<usize> {
-    let buffered = server.buffer().len().min(total as usize);
-    if buffered > 0 {
-        client.write_all(&server.buffer()[..buffered])?;
-        server.consume(buffered);
-    }
-    Ok(buffered)
 }
 
 #[cfg(test)]

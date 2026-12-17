@@ -937,13 +937,16 @@ function pollTables(){
 // 開いたままにしても監視より重くならないようにする)
 // 非表示タブでのポーリング停止と、前の fetch 完了前の多重発火防止 (T45.70)
 function makePoller(fn){
-  var inFlight=false;
-  return function(){
-    if($('pause').checked||document.hidden||inFlight)return;
-    inFlight=true;
-    var done=function(){inFlight=false};
-    try{Promise.resolve(fn()).then(done,done)}catch(e){inFlight=false;throw e}
-  };
+  var inFlight=false,pending=false;
+  function run(force){
+    var manual=force===true;
+    if(!manual&&($('pause').checked||document.hidden))return;
+    if(inFlight){if(manual)pending=true;return}
+    inFlight=true;pending=false;
+    var done=function(){inFlight=false;if(pending){pending=false;run(true)}};
+    try{Promise.resolve(fn()).then(done,done)}catch(e){inFlight=false;pending=false;throw e}
+  }
+  return run;
 }
 var poll=makePoller(function(){
   return fetchJson('/status').then(function(s){
@@ -963,10 +966,10 @@ var pollHeavy=makePoller(function(){
   return pollTables().catch(function(e){ok(false,'取得失敗: '+e.message)});
 });
 
-$('range').addEventListener('change',poll);
-$('by').addEventListener('change',poll);
+$('range').addEventListener('change',function(){poll(true)});
+$('by').addEventListener('change',function(){poll(true)});
 $('win').addEventListener('change',pollWindow);
-$('clientsort').addEventListener('change',pollHeavy);
+$('clientsort').addEventListener('change',function(){pollHeavy(true)});
 window.addEventListener('resize',function(){drawTimeline();drawScatter();drawSeries()});
 if(document.addEventListener)document.addEventListener('visibilitychange',function(){if(!document.hidden){poll();pollHeavy()}});
 poll();pollHeavy();

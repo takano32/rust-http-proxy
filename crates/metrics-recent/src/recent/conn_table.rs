@@ -239,6 +239,14 @@ impl ConnTable {
     /// **鍵の内側では `(tid, state)` を `pairs` に写すだけ**にし、`out` に詰めるのは鍵を
     /// 放してから (T41.2)。鍵の内側で `HashMap` に詰めると、240 行すべてにスレッドが載る形で
     /// 鍵を 38.2 us 持つ (T40.2 の計測。写すだけなら 9.6 us)。`pairs` は呼ぶ側が使い回す。
+    /// `Serving` または `Reading` の接続が 1 本でもあるか (`profile-sample` の間引き判定用。T46.1)。
+    pub fn has_active_request(&self) -> bool {
+        let g = self.inner.locked();
+        g.slots
+            .values()
+            .any(|s| matches!(s.state(), ConnState::Serving | ConnState::Reading))
+    }
+
     pub fn tid_states(&self, pairs: &mut Vec<(u32, ConnState)>, out: &mut HashMap<u32, ConnState>) {
         pairs.clear();
         out.clear();

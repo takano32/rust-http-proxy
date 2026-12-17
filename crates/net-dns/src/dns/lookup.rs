@@ -23,7 +23,7 @@ use std::time::Instant;
 type FlightOutcome = Result<(Vec<IpAddr>, Option<bool>), (io::ErrorKind, String)>;
 
 /// 同じホストへの同時ミスを 1 本の解決に束ねる状態 (T44.6)。
-struct Flight {
+pub(super) struct Flight {
     state: Mutex<FlightState>,
     done: Condvar,
 }
@@ -37,24 +37,26 @@ struct FlightState {
 /// `TABLE` や `Flight::state` を握ったままこの鍵は取らない (デッドロック防止)。
 static IN_FLIGHT: Mutex<Option<HashMap<String, Arc<Flight>>>> = Mutex::new(None);
 
-enum Join {
+#[cfg_attr(test, allow(dead_code))]
+pub(super) enum Join {
     Leader(FlightGuard),
     Waiter(Arc<Flight>),
 }
 
 /// リーダーがパニックや早期 return で抜けても必ず登録を外し、待機中の全スレッドを起こす RAII 番兵。
-struct FlightGuard {
+pub(super) struct FlightGuard {
     key: String,
     flight: Arc<Flight>,
     completed: bool,
 }
 
 impl FlightGuard {
-    fn finish(mut self, result: FlightOutcome) {
-        self.complete(Some(result));
+    /// 解決完了を通知する。待機者 (`Arc::strong_count > 1`) がいる場合のみ `make_result` を呼ぶ (T46.39)。
+    pub(super) fn finish_with(mut self, make_result: impl FnOnce() -> FlightOutcome) {
+        self.complete_with(Some(make_result));
     }
 
-    fn complete(&mut self, result: Option<FlightOutcome>) {
+    fn complete_with(&mut self, make_result: Option<impl FnOnce() -> FlightOutcome>) {
         self.completed = true;
         {
             let mut map = IN_FLIGHT.locked();
@@ -65,6 +67,11 @@ impl FlightGuard {
                 m.remove(&self.key);
             }
         }
+        // `IN_FLIGHT` から外した直後に残る参照が自分だけなら待機者 0 件 (複製・ロック・起床を丸ごと省略)
+        if Arc::strong_count(&self.flight) <= 1 {
+            return;
+        }
+        let result = make_result.map(|f| f());
         {
             let mut st = self.flight.state.locked();
             st.result = result;
@@ -77,13 +84,13 @@ impl FlightGuard {
 impl Drop for FlightGuard {
     fn drop(&mut self) {
         if !self.completed {
-            self.complete(None);
+            self.complete_with(None::<fn() -> FlightOutcome>);
         }
     }
 }
 
 /// ホスト `key` の single-flight に参加する (先頭ならリーダー、後続なら待機側)。
-fn join_flight(key: String) -> Join {
+pub(super) fn join_flight(key: String) -> Join {
     let mut map = IN_FLIGHT.locked();
     let table = map.get_or_insert_with(HashMap::new);
     if let Some(flight) = table.get(&key) {
@@ -105,7 +112,7 @@ fn join_flight(key: String) -> Join {
 }
 
 /// リーダーの完了を `PROXY_DNS_TIMEOUT_SECS` の範囲内で待つ (T44.6)。
-fn wait_flight(flight: &Flight) -> io::Result<(Vec<IpAddr>, Option<bool>, bool)> {
+pub(super) fn wait_flight(flight: &Flight) -> io::Result<(Vec<IpAddr>, Option<bool>, bool)> {
     let timeout = pool::timeout();
     let mut st = flight.state.locked();
     if timeout.is_zero() {
@@ -227,24 +234,28 @@ pub fn resolve_host_marked(host: &str, port: u16) -> io::Result<(Vec<IpAddr>, Op
     let t0 = Instant::now();
     // 締め切りつきで別のスレッドに引かせる (T32.11。`PROXY_DNS_TIMEOUT_SECS=0` なら自分で引く)
     let result = pool::resolve(host, port);
+    // T46.39: 解決完了後の時刻を `store_answer` へ渡し、遅延解決時の TTL 目減りを防ぐ
+    let resolved_at = Instant::now();
     // `pool::is_busy` で `getaddrinfo` を実行しなかった回はミス統計・解決時間に混ぜない (T45.31)
     if !matches!(&result, Err(e) if pool::is_busy(e)) {
         MISSES.fetch_add(1, Ordering::Relaxed);
         // 種類別も同じ場所で 1 つ (T15.0。**4 つの和は `MISSES` と一致する**)
         miss_kind.counter().fetch_add(1, Ordering::Relaxed);
-        let us = t0.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let us = resolved_at
+            .saturating_duration_since(t0)
+            .as_micros()
+            .min(u64::MAX as u128) as u64;
         RESOLVE_US_SUM.fetch_add(us, Ordering::Relaxed);
         RESOLVE_COST.set({
             let (s, n) = RESOLVE_COST.get();
             (s + us, n + 1)
         });
     }
-    let out = store_answer(owned_key, now, pref, miss_kind, result);
-    let outcome = match &out {
+    let out = store_answer(owned_key, resolved_at, pref, miss_kind, result);
+    flight_guard.finish_with(|| match &out {
         Ok((addrs, pref, _)) => Ok((addrs.clone(), *pref)),
         Err(e) => Err((e.kind(), e.to_string())),
-    };
-    flight_guard.finish(outcome);
+    });
     out
 }
 
@@ -276,6 +287,7 @@ fn store_answer(
                 slot.unchanged_streak = 0;
                 CHANGES.fetch_add(1, Ordering::Relaxed);
             }
+            slot.record_recent_ips(&addrs);
             slot.addrs = addrs.clone();
             slot.resolved_at = now;
             slot.last_used = now;
@@ -338,7 +350,7 @@ pub fn relookup_after_stale(
             .as_mut()
             .and_then(|t| t.get_mut(key.as_ref()))
             .and_then(|e| {
-                e.unchanged_streak = 0;
+                e.reset_backoff();
                 (!e.addrs.is_empty()
                     && Instant::now().saturating_duration_since(e.resolved_at) < ttl)
                     .then(|| (e.addrs.clone(), e.last_win_v6))
@@ -386,7 +398,7 @@ fn relookup_sync(host: &str, port: u16, key: &str) -> Option<(Vec<IpAddr>, Optio
         if let Some(e) = guard.as_mut().and_then(|t| t.get_mut(key)) {
             e.misses += 1;
             e.misses_by_kind[MissKind::Expired.index()] += 1;
-            e.unchanged_streak = 0;
+            e.reset_backoff();
             pref = e.last_win_v6;
             match &result {
                 Ok(addrs) => {
@@ -406,10 +418,9 @@ fn relookup_sync(host: &str, port: u16, key: &str) -> Option<(Vec<IpAddr>, Optio
     if changed {
         CHANGES.fetch_add(1, Ordering::Relaxed);
     }
-    let outcome = match &result {
+    flight_guard.finish_with(|| match &result {
         Ok(addrs) => Ok((addrs.clone(), pref)),
         Err(e) => Err((e.kind(), e.to_string())),
-    };
-    flight_guard.finish(outcome);
+    });
     Some((result.ok()?, pref))
 }

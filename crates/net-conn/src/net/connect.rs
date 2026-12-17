@@ -36,7 +36,7 @@ pub fn connect_with(
 ) -> io::Result<TcpStream> {
     let gate = NEGATIVE.admit(addr_str, Instant::now);
     if let Gate::Skip(left) = gate {
-        return Err(skipped_error(left));
+        return Err(skipped_error(left, NEGATIVE.strikes_for(addr_str)));
     }
     let result = connect_with_inner(addr_str, resolved, timeout);
     let timed_out = matches!(&result, Err(e) if e.kind() == io::ErrorKind::TimedOut);

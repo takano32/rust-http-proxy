@@ -1,6 +1,6 @@
 //! `/metrics` 用の Prometheus テキスト形式 (text/plain; version=0.0.4) の生成。
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -40,13 +40,21 @@ fn stage_metrics(out: &mut String, m: &Metrics) {
     );
     let connect = stages.folded_connect();
     for (stage, w) in crate::profile::CONNECT_STAGES.iter().zip(connect.iter()) {
-        let l = format!("kind=\"connect\",stage=\"{}\"", stage);
-        window_histogram(out, "stage_seconds", &l, w);
+        window_histogram_args(
+            out,
+            "stage_seconds",
+            format_args!("kind=\"connect\",stage=\"{}\"", stage),
+            w,
+        );
     }
     let forward = stages.folded_forward();
     for (stage, w) in crate::profile::FORWARD_STAGES.iter().zip(forward.iter()) {
-        let l = format!("kind=\"forward\",stage=\"{}\"", stage);
-        window_histogram(out, "stage_seconds", &l, w);
+        window_histogram_args(
+            out,
+            "stage_seconds",
+            format_args!("kind=\"forward\",stage=\"{}\"", stage),
+            w,
+        );
     }
 }
 
@@ -90,16 +98,67 @@ fn window_histogram(out: &mut String, name: &str, labels: &str, w: &crate::histo
     }
 }
 
-/// ラベル値のエスケープ (RFC: `\`、`"`、改行)。
+/// 12 段ヒストグラム (ラベルを `fmt::Arguments` で受け取り一時 `String` を避ける。T46.62)。
+fn window_histogram_args(
+    out: &mut String,
+    name: &str,
+    labels: fmt::Arguments<'_>,
+    w: &crate::history::Window,
+) {
+    let mut cum = 0u64;
+    for (&le, &n) in WINDOW_LE_LABELS.iter().zip(w.buckets.iter()) {
+        cum += u64::from(n);
+        let _ = writeln!(
+            out,
+            "sorahost_{}_bucket{{{},le=\"{}\"}} {}",
+            name, labels, le, cum
+        );
+    }
+    let _ = writeln!(
+        out,
+        "sorahost_{}_sum{{{}}} {}",
+        name,
+        labels,
+        w.ms_sum as f64 / 1000.0
+    );
+    let _ = writeln!(out, "sorahost_{}_count{{{}}} {}", name, labels, w.count);
+}
+
+/// ラベル値のエスケープをヒープ確保なしで書くアダプタ (RFC: `\`、`"`、改行。T46.62)。
+struct Escaped<'a>(&'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for ch in self.0.chars() {
+            match ch {
+                '\\' => f.write_str("\\\\")?,
+                '"' => f.write_str("\\\"")?,
+                '\n' => f.write_str("\\n")?,
+                c => f.write_char(c)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 fn escape(v: &str) -> String {
-    v.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
+    format!("{}", Escaped(v))
 }
 
 #[inline]
 fn line(out: &mut String, name: &str, labels: &str, value: impl std::fmt::Display) {
     line_dyn(out, name, labels, &value);
+}
+
+#[inline]
+fn line_args(
+    out: &mut String,
+    name: &str,
+    labels: fmt::Arguments<'_>,
+    value: impl std::fmt::Display,
+) {
+    let _ = writeln!(out, "sorahost_{}{{{}}} {}", name, labels, value);
 }
 
 /// 型の数だけ `writeln!` を単相化しないための本体 (`/metrics` は冷たい経路)。
@@ -153,7 +212,9 @@ pub fn render(m: &Metrics, cache: Option<&Cache>, conc: Concurrency) -> String {
     let hosts: Vec<_> = m.hosts_sorted().into_iter().take(100).collect();
     tables::host_metrics(&mut out, &hosts);
     let mut clients = Vec::with_capacity(100);
-    m.visit_top_clients(100, |k, s| clients.push((k.to_string(), s.clone())));
+    m.visit_top_clients(100, |k, s| {
+        clients.push((k.to_string(), [s.requests, s.bytes, s.blocked]));
+    });
     tables::client_metrics(&mut out, &clients);
     tables::host_duration_metrics(&mut out, &hosts);
 
@@ -189,7 +250,12 @@ fn boot_id_info(out: &mut String, id: Option<&str>) {
         "gauge",
         "Kernel boot id: a new value means the host rebooted (always 1)",
     );
-    line(out, "boot_id_info", &format!("id=\"{}\"", escape(id)), 1);
+    line_args(
+        out,
+        "boot_id_info",
+        format_args!("id=\"{}\"", Escaped(id)),
+        1,
+    );
 }
 
 /// 版とビルドの種類を **info 型** (値は常に `1`) で出す (T29.19)。
@@ -205,13 +271,13 @@ pub fn build_info(out: &mut String, version: &str, build: &str) {
         "gauge",
         "Version and build profile of this binary (always 1)",
     );
-    line(
+    line_args(
         out,
         "build_info",
-        &format!(
+        format_args!(
             "version=\"{}\",build=\"{}\"",
-            escape(version),
-            escape(build)
+            Escaped(version),
+            Escaped(build)
         ),
         1,
     );

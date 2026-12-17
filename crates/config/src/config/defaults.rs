@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use super::{
-    Config, DEFAULT_BURST_PERCENT, DEFAULT_MAX_REQUESTS_PER_CONN, DEFAULT_PEEK_SNI_PORT,
-    DEFAULT_SLO, DEFAULT_SNAPSHOT_DAYS, DEFAULT_TCP_KEEPALIVE, EnvProblems, Sources,
-    burst_threshold, connect_timeout_for, default_max_conns, default_max_threads,
-    header_timeout_for,
+    Config, DEFAULT_BURST_PERCENT, DEFAULT_CONNECT_NEGATIVE_NONWEB_STRIKES,
+    DEFAULT_MAX_REQUESTS_PER_CONN, DEFAULT_PEEK_SNI_PORT, DEFAULT_SLO, DEFAULT_SNAPSHOT_DAYS,
+    DEFAULT_TCP_KEEPALIVE, EnvProblems, Sources, burst_threshold, connect_timeout_for,
+    default_max_conns, default_max_threads, header_timeout_for,
 };
 use crate::acl::{AclConfig, AllowLocal, ClientAcl, PortSet};
 use crate::cache::CacheConfig;
@@ -36,6 +36,7 @@ impl Config {
             // `Config::new` を呼ぶ既存の所 (テストと `/config` の組み立て) が自動で追随する
             connect_timeout: connect_timeout_for(timeout, None),
             connect_negative: crate::net::DEFAULT_CONNECT_NEGATIVE,
+            connect_negative_nonweb_strikes: DEFAULT_CONNECT_NEGATIVE_NONWEB_STRIKES,
             // 未設定のときの実効値は `header_timeout_for` (既定 10 秒と `timeout` の小さい方。T28.0)
             header_timeout: header_timeout_for(timeout, None),
             he_stagger: crate::net::DEFAULT_STAGGER,

@@ -31,6 +31,40 @@
 #   scripts/build-memory.sh [上限 MB]            上限の中で通るか (既定 120)
 #   scripts/build-memory.sh --find 85 90 95 100  通る最小の上限を探す (調べるとき用)
 set -u
+
+# どこから呼ばれてもリポジトリ直下で動かす (T46.79)
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+  SCRIPT_PATH=$(readlink -f -- "$SCRIPT_PATH" 2>/dev/null || printf '%s' "$SCRIPT_PATH")
+fi
+SCRIPT_DIR=$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
+cd "$REPO_ROOT" || exit 1
+
+SAMPLER_PID=""
+CARGO_PID=""
+ROWS_TMP=""
+# shellcheck disable=SC2317
+cleanup() {
+  if [ -n "${CARGO_PID:-}" ]; then
+    kill "$CARGO_PID" 2>/dev/null || true
+    wait "$CARGO_PID" 2>/dev/null || true
+    CARGO_PID=""
+  fi
+  if [ -n "${SAMPLER_PID:-}" ]; then
+    kill "$SAMPLER_PID" 2>/dev/null || true
+    wait "$SAMPLER_PID" 2>/dev/null || true
+    SAMPLER_PID=""
+  fi
+  if [ -n "${ROWS_TMP:-}" ]; then
+    rm -f "$ROWS_TMP"
+    ROWS_TMP=""
+  fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
 MODE=gate
 if [ "${1:-}" = "--find" ]; then MODE="find"; shift; fi
 LIMIT_MB="${1:-120}"
@@ -76,8 +110,8 @@ run_in_cgroup() {
 }
 
 report_rss() {
-  local rows
-  rows=$(mktemp)
+  ROWS_TMP=$(mktemp)
+  local rows="$ROWS_TMP"
   (
     while true; do
       for p in $(pgrep -x rustc 2>/dev/null); do
@@ -93,11 +127,16 @@ report_rss() {
       sleep 0.02
     done
   ) &
-  local sampler=$!
-  cargo build --release
+  SAMPLER_PID=$!
+  cargo build --release &
+  CARGO_PID=$!
+  wait "$CARGO_PID"
   local rc=$?
+  CARGO_PID=""
   sleep 0.3
-  kill "$sampler" 2>/dev/null
+  kill "$SAMPLER_PID" 2>/dev/null || true
+  wait "$SAMPLER_PID" 2>/dev/null || true
+  SAMPLER_PID=""
   echo
   echo "クレートごとの rustc の最大メモリ (RssAnon 順。**上限と直接比べてはいけない**。"
   echo "同じ機械の中でどのクレートが大きいかを見るためのもの):"
@@ -106,6 +145,7 @@ report_rss() {
     | awk '!seen[$3]++ {printf "  %-22s %6.1f MB %6.1f MB\n", $3, $1/1024, $2/1024}' \
     | sort -k2,2rn
   rm -f "$rows"
+  ROWS_TMP=""
   return $rc
 }
 

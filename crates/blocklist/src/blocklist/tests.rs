@@ -1,3 +1,4 @@
+use super::loader::next_fetch_at;
 use super::*;
 use std::time::Duration;
 
@@ -64,7 +65,7 @@ fn parses_hosts_and_plain_formats() {
 #[test]
 fn overrides_win_over_the_list_and_expire() {
     let _g = TEST_LOCK.lock().unwrap();
-    *SET.write().unwrap() = Some(Arc::new(parse("0.0.0.0 tracker.example\n")));
+    set_for_test(Some(parse("0.0.0.0 tracker.example\n")));
     assert_eq!(check("cdn.tracker.example"), Verdict::Listed);
     set_override("tracker.example", false, Duration::from_secs(60));
     assert_eq!(check("cdn.tracker.example"), Verdict::OverrideAllow);
@@ -82,16 +83,14 @@ fn overrides_win_over_the_list_and_expire() {
     assert_eq!(check("cdn.tracker.example"), Verdict::Listed);
     assert!(overrides().is_empty());
     overrides::clear_all();
-    *SET.write().unwrap() = None;
+    set_for_test(None);
 }
 
 #[test]
 fn matches_exact_and_parent_domains_with_exemptions() {
     let _g = TEST_LOCK.lock().unwrap();
-    *SET.write().unwrap() = Some(Arc::new(parse(
-        "0.0.0.0 doubleclick.net\nexact.example.com\n",
-    )));
-    *EXEMPT.write().unwrap() = vec!["*.safe.example.com".into()];
+    set_for_test(Some(parse("0.0.0.0 doubleclick.net\nexact.example.com\n")));
+    set_exempt_for_test(vec!["*.safe.example.com".into()]);
     assert!(is_blocked("doubleclick.net"));
     assert!(is_blocked("ad.doubleclick.net"));
     assert!(is_blocked("Exact.Example.com."));
@@ -104,10 +103,10 @@ fn matches_exact_and_parent_domains_with_exemptions() {
         "parent of an entry is not blocked"
     );
     assert!(!is_blocked("net"));
-    *SET.write().unwrap() = Some(Arc::new(parse("0.0.0.0 safe.example.com\n")));
+    set_for_test(Some(parse("0.0.0.0 safe.example.com\n")));
     assert!(!is_blocked("x.safe.example.com"), "exempt pattern wins");
     assert!(!is_blocked("safe.example.com"));
-    *SET.write().unwrap() = None;
+    set_for_test(None);
     assert!(!is_blocked("doubleclick.net"));
 }
 
@@ -155,4 +154,30 @@ fn write_atomic_replaces_target_without_leaving_temp_file() {
     let tmp = PathBuf::from(format!("{}.tmp.{}", target.display(), std::process::id()));
     assert!(!tmp.exists(), "temporary file must be renamed away");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T46.31: `SET_LEN == 0` 時は `SET` / `EXEMPT` ロックを取らず `Verdict::Clear` を返し、
+/// `EXEMPT_LEN == 0` 時は `EXEMPT` ロックを取らずに判定する。
+#[test]
+fn check_is_lockless_when_disabled_or_no_exemptions() {
+    let _g = TEST_LOCK.lock().unwrap();
+    overrides::clear_all();
+    set_for_test(None);
+    set_exempt_for_test(Vec::new());
+
+    // SET と EXEMPT の write lock を握ったまま呼んでもデッドロックしない
+    {
+        let _w_set = SET.write().unwrap();
+        let _w_ex = EXEMPT.write().unwrap();
+        assert_eq!(check("ads.example.com"), Verdict::Clear);
+    }
+
+    // SET 有効・EXEMPT 0 件なら EXEMPT の write lock を握ったまま判定できる
+    set_for_test(Some(parse("0.0.0.0 ads.example.com\n")));
+    {
+        let _w_ex = EXEMPT.write().unwrap();
+        assert_eq!(check("ads.example.com"), Verdict::Listed);
+        assert_eq!(check("ok.example.com"), Verdict::Clear);
+    }
+    set_for_test(None);
 }

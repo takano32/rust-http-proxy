@@ -23,8 +23,9 @@ fn log_listening(config: &Config, listeners: &[TcpListener]) {
         // 追えるようにするため (同じ文字列が `-V` と `/status` の `version` に出る。T12.6)。
         // 待ち受けのあとの backlog は T14.47 (128 では足りないことがあるので、効いている値が
         // ログだけで分かるようにする。カーネルは somaxconn で頭打ちにする)
-        "rust-http-proxy {} listening on {} (backlog {}, log level: {})",
+        "rust-http-proxy {} (build={}) listening on {} (backlog {}, log level: {})",
         proxy_server::VERSION,
+        proxy_server::BUILD,
         listeners
             .iter()
             .map(net::describe_listener)

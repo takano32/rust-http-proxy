@@ -251,7 +251,16 @@ impl ErrorEntry {
 
     /// `/errors` の 1 要素。**`repeats` と `last_at` は末尾** (T20.3。足すだけ)。
     pub fn to_json(&self) -> String {
-        format!(
+        let mut out = String::with_capacity(192);
+        self.push_json(&mut out);
+        out
+    }
+
+    /// `/errors` の 1 要素を直接 `out` へ書き込む (T46.61)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let _ = write!(
+            out,
             "{{\"at\":{},\"kind\":\"{}\",\"target\":\"{}\",\"cause\":\"{}\",\"dns_ms\":{},\"connect_ms\":{},\"status\":{},\"client\":\"{}\",\"repeats\":{},\"last_at\":{}}}",
             self.at,
             self.kind.name(),
@@ -263,7 +272,7 @@ impl ErrorEntry {
             crate::json::escape(&self.client),
             self.repeats,
             self.last_at,
-        )
+        );
     }
 }
 

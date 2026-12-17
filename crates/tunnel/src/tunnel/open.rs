@@ -77,6 +77,7 @@ pub(super) struct Info {
     /// 名前そのものは覗いたその場で `/connections` の枠 ([`ConnSlot::set_sni`]) へ
     /// 書くので、ここに持つのは統計に足す旗 1 つだけ (`report` が `Detail` に載せる)
     pub(super) sni_mismatch: bool,
+    pub(super) sni_ip_literal: bool,
 }
 
 /// 宛先へつなぎ、`200` と先読みぶん (`prefix`) を送る。
@@ -157,6 +158,7 @@ pub(super) fn open(req: TunnelRequest<'_>) -> io::Result<Opened> {
             parked_ms_at_start: slot.as_ref().map_or(0, |s| s.parked_ms()),
             slot,
             sni_mismatch: false,
+            sni_ip_literal: false,
         },
     })
 }
@@ -182,13 +184,7 @@ fn refuse_connect(
     stages: StageMs,
     dns_before: u64,
 ) {
-    // 名前解決が締め切りを過ぎた (または上限で断った) ときは 504 (T32.11)。
-    // 確立が続けて時間切れになった宛先を、繋ぎに行かずに断ったときも 504 (T36.8)
-    let (code, reason): (u16, &str) = if dns::is_timeout(e) || net::is_skipped(e) {
-        (504, "Gateway Timeout")
-    } else {
-        (502, "Bad Gateway")
-    };
+    let (code, reason) = connect_error_status(e);
     // 理由ごとに 1 分に 1 行 (T29.15。本数は `/errors` と `/hosts` が持つ)
     if let Some(more) = a.metrics.origin_warn(Failure::from_io(e)) {
         log_warn!(
@@ -304,6 +300,19 @@ impl ConnectKey {
     }
 }
 
+/// 接続失敗の HTTP ステータス契約 (SPECS.md S2 / T46.19)。
+///
+/// - DNS タイムアウト (`dns::is_timeout`)・負キャッシュ即断 (`net::is_skipped`): `504 Gateway Timeout`
+/// - 実 TCP 接続タイムアウト・拒否・その他: `502 Bad Gateway`
+///   (`crates/http/src/http/fetch.rs` の `connect_error_status` と同一契約)
+pub(crate) fn connect_error_status(e: &io::Error) -> (u16, &'static str) {
+    if dns::is_timeout(e) || net::is_skipped(e) {
+        (504, "Gateway Timeout")
+    } else {
+        (502, "Bad Gateway")
+    }
+}
+
 /// `u16` をスタック上で 10 進文字列化する (T45.28: `code.to_string()` のヒープ確保排除)。
 fn fmt_u16(mut n: u16, buf: &mut [u8; 5]) -> &str {
     let mut i = buf.len();
@@ -342,6 +351,15 @@ mod tests {
         let heap = ConnectKey::new(&over);
         assert!(matches!(heap, ConnectKey::Heap(_)));
         assert_eq!(heap.as_str(), format!("connect://{over}"));
+    }
+
+    /// T46.19: 実接続タイムアウトは 502、負キャッシュ即断と DNS タイムアウトは 504 (SPECS.md S2)。
+    #[test]
+    fn connect_error_status_matches_s2_contract() {
+        let timed_out = io::Error::new(io::ErrorKind::TimedOut, "connect timed out");
+        assert_eq!(connect_error_status(&timed_out), (502, "Bad Gateway"));
+        let refused = io::Error::new(io::ErrorKind::ConnectionRefused, "refused");
+        assert_eq!(connect_error_status(&refused), (502, "Bad Gateway"));
     }
 
     /// T45.28: ステータスコードのスタック 10 進変換が `to_string()` と完全一致する。

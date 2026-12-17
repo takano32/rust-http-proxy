@@ -87,7 +87,7 @@ fn test_read_response_head() {
 fn cached(wire: &[u8]) -> CachedResponse {
     let offset = wire.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
     CachedResponse {
-        head: wire[..offset].to_vec(),
+        head: wire[..offset].to_vec().into(),
         size: wire.len() as u64,
         body: Body::Memory {
             data: Arc::new(wire.to_vec()),

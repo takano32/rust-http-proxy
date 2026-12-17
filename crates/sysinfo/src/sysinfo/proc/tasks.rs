@@ -113,6 +113,35 @@ impl TaskStatFiles {
         self.dir_reads
     }
 
+    /// 保持している合計 FD 数 (`stat` + `schedstat`。T46.10)。
+    pub fn open_fds(&self) -> usize {
+        self.map.len() + self.sched.len()
+    }
+
+    /// 合計 FD 上限 (T46.10)。
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// 長期休眠ワーカー等の開いたままの FD (`stat`・`schedstat`) を解放する (T46.10)。
+    pub fn release_tid(&mut self, tid: u32) {
+        self.map.remove(&tid);
+        self.sched.remove(&tid);
+    }
+
+    /// 生存 TID 一覧に無い終了済み TID の FD を即座に閉じる (T46.10)。
+    fn prune_dead(&mut self, live_tasks: &[TaskSample]) {
+        if self.is_empty() {
+            return;
+        }
+        self.live_scratch.clear();
+        self.live_scratch.extend(live_tasks.iter().map(|t| t.tid));
+        self.live_scratch.sort_unstable();
+        let live = &self.live_scratch;
+        self.map.retain(|tid, _| live.binary_search(tid).is_ok());
+        self.sched.retain(|tid, _| live.binary_search(tid).is_ok());
+    }
+
     /// `tid` の `stat` (`root/<tid>/stat`) を読む。記述子がキャッシュにあれば `PathBuf` は作らない。
     fn read<'a>(
         &mut self,
@@ -120,9 +149,11 @@ impl TaskStatFiles {
         tid: u32,
         buf: &'a mut Vec<u8>,
     ) -> Option<&'a str> {
+        let other_len = self.sched.len();
         read_kept(
             &mut self.map,
-            self.cap,
+            self.cap.saturating_sub(other_len),
+            self.cap > 0,
             tid,
             || task_file_path(root, tid, "stat"),
             buf,
@@ -136,14 +167,21 @@ impl TaskStatFiles {
         tid: u32,
         buf: &'a mut Vec<u8>,
     ) -> Option<&'a str> {
+        let other_len = self.map.len();
         read_kept(
             &mut self.sched,
-            self.cap,
+            self.cap.saturating_sub(other_len),
+            self.cap > 0,
             tid,
             || task_file_path(root, tid, "schedstat"),
             buf,
         )
     }
+}
+
+/// `RLIMIT_NOFILE` に応じた `TaskStatFiles` の動的 FD 上限 `min(64, max_fds / 16)` (T46.10)。
+pub fn dynamic_task_files_cap(max_fds: Option<u64>) -> usize {
+    max_fds.map_or(64, |m| ((m / 16) as usize).min(64))
 }
 
 /// `<root>/<tid>/<name>` を組み立てる (記述子キャッシュを外したときだけ呼ぶ。T44.7)。
@@ -158,12 +196,13 @@ fn task_file_path(root: &std::path::Path, tid: u32, name: &str) -> std::path::Pa
 /// 上限 0 は開いて読むだけ (open・read・close)。記述子が当たれば `make_path` は呼ばない (T44.7)。
 fn read_kept<'a>(
     map: &mut std::collections::HashMap<u32, std::fs::File>,
-    cap: usize,
+    budget: usize,
+    keep_enabled: bool,
     tid: u32,
     make_path: impl FnOnce() -> std::path::PathBuf,
     buf: &'a mut Vec<u8>,
 ) -> Option<&'a str> {
-    if cap == 0 {
+    if !keep_enabled {
         let path = make_path();
         return read_into(&path, buf);
     }
@@ -176,7 +215,7 @@ fn read_kept<'a>(
     let path = make_path();
     let f = std::fs::File::open(&path).ok()?;
     let n = pread_all(&f, buf)?;
-    if map.len() < cap {
+    if map.len() < budget {
         map.insert(tid, f);
     }
     std::str::from_utf8(&buf[..n]).ok()
@@ -190,6 +229,9 @@ fn read_kept<'a>(
 pub struct Known {
     /// `syscall` の値 ([`TaskSample::syscall`] と同じ意味)
     pub syscall: Option<Option<i64>>,
+    /// 休眠スレッドで `schedstat` の `pread` を省くときの `(run_ns, run_delay_ns)` (T46.24)。
+    /// `Some` なら `schedstat` を読まずにこの値を使う。
+    pub schedstat: Option<(Option<u64>, Option<u64>)>,
 }
 
 /// [`scan_tasks`] の、前回の値を使い回せる版 (T29.21)。
@@ -250,6 +292,7 @@ pub fn scan_tasks_into(
         }
         if all_ok {
             files.since_dir_read += 1;
+            files.prune_dead(&out.tasks);
             return true;
         }
         // キャッシュした TID が 1 本でも消えていた: ディレクトリを読み直す
@@ -273,15 +316,8 @@ pub fn scan_tasks_into(
             files.tids.push(tid);
         }
     }
-    // 消えたスレッドの記述子を閉じる (読めたスレッドだけ残す。配列を使い回す)
-    if !files.is_empty() {
-        files.live_scratch.clear();
-        files.live_scratch.extend(out.tasks.iter().map(|t| t.tid));
-        files.live_scratch.sort_unstable();
-        let live = &files.live_scratch;
-        files.map.retain(|tid, _| live.binary_search(tid).is_ok());
-        files.sched.retain(|tid, _| live.binary_search(tid).is_ok());
-    }
+    // 消えたスレッドの記述子を毎スキャン末尾で即座に閉じる (T46.10)
+    files.prune_dead(&out.tasks);
     true
 }
 
@@ -300,15 +336,21 @@ fn sample_one_tid(
     let Some((comm, state, ticks, utime)) = parse_task_stat(text) else {
         return false;
     };
-    let sched = files
-        .read_sched(root, tid, buf)
-        .and_then(parse_schedstat_pair);
-    let run_delay_ns = sched.map(|(_, delay)| delay);
-    // `"0 0 0"` しか出さないカーネル (`sched_info` が切ってある) は、走った時間を tick で数える側に残す
-    let run_ns = sched
-        .map(|(run, _)| run)
-        .filter(|run| *run > 0 || ticks == 0);
     let known = reuse(tid, state, ticks);
+    let (run_ns, run_delay_ns) = match known.schedstat {
+        Some(pair) => pair,
+        None => {
+            let sched = files
+                .read_sched(root, tid, buf)
+                .and_then(parse_schedstat_pair);
+            let run_delay_ns = sched.map(|(_, delay)| delay);
+            // `"0 0 0"` しか出さないカーネル (`sched_info` が切ってある) は、走った時間を tick で数える側に残す
+            let run_ns = sched
+                .map(|(run, _)| run)
+                .filter(|run| *run > 0 || ticks == 0);
+            (run_ns, run_delay_ns)
+        }
+    };
     let syscall = known.syscall.unwrap_or_else(|| {
         let path = task_file_path(root, tid, "syscall");
         read_into(&path, buf).and_then(parse_syscall)
@@ -384,4 +426,116 @@ pub(crate) fn parse_syscall(text: &str) -> Option<i64> {
         return Some(-1);
     }
     first.parse::<i64>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_mock_tid(root: &std::path::Path, tid: u32, comm: &str, ticks: u64, sched: &str) {
+        let d = root.join(tid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!("{tid} ({comm}) S 1 1 0 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 8 0 100 0\n"),
+        )
+        .unwrap();
+        std::fs::write(d.join("schedstat"), sched).unwrap();
+    }
+
+    /// 128 スレッドから 33 スレッドへ戻った後、保持 FD が動的上限 (64) 以下で
+    /// 終了 TID 分が 0 になること、および長期休眠 TID の FD 解放を検証する (T46.10・T46.75)。
+    #[test]
+    fn task_stat_files_caps_fds_and_cleans_up_dead_and_idle_tids() {
+        assert_eq!(dynamic_task_files_cap(Some(1024)), 64);
+        assert_eq!(dynamic_task_files_cap(Some(512)), 32);
+        assert_eq!(dynamic_task_files_cap(Some(4096)), 64);
+        assert_eq!(dynamic_task_files_cap(None), 64);
+
+        let dir = std::env::temp_dir().join(format!("t4610-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for tid in 100..228u32 {
+            write_mock_tid(&dir, tid, "conn", 1, "1000 50 1\n");
+        }
+        let mut files = TaskStatFiles::new(dynamic_task_files_cap(Some(1024)));
+        let mut buf = Vec::new();
+        let mut out = TaskScan::default();
+        assert!(scan_tasks_into(
+            &dir,
+            &mut buf,
+            &mut files,
+            Some(128),
+            &mut out,
+            |_, _, _| Known::default(),
+        ));
+        assert_eq!(out.tasks.len(), 128);
+        assert!(files.open_fds() <= 64, "open_fds={}", files.open_fds());
+
+        // 128 -> 33 スレッドへ縮小 (133..228 を終了させる)
+        for tid in 133..228u32 {
+            std::fs::remove_dir_all(dir.join(tid.to_string())).unwrap();
+        }
+        assert!(scan_tasks_into(
+            &dir,
+            &mut buf,
+            &mut files,
+            Some(33),
+            &mut out,
+            |_, _, _| Known::default(),
+        ));
+        assert_eq!(out.tasks.len(), 33);
+        assert!(files.open_fds() <= 64, "open_fds={}", files.open_fds());
+        assert!(files.map.keys().all(|&tid| tid < 133));
+        assert!(files.sched.keys().all(|&tid| tid < 133));
+
+        // 長期休眠ワーカーの FD を個別解放できること
+        files.release_tid(100);
+        assert!(!files.map.contains_key(&100));
+        assert!(!files.sched.contains_key(&100));
+
+        // TID 再利用: 同じ TID 番号で別スレッド名に置き換わっても最新が読めること
+        write_mock_tid(&dir, 100, "reused", 9, "5000 10 2\n");
+        assert!(scan_tasks_into(
+            &dir,
+            &mut buf,
+            &mut files,
+            None,
+            &mut out,
+            |_, _, _| Known::default(),
+        ));
+        let t100 = out.tasks.iter().find(|t| t.tid == 100).unwrap();
+        assert_eq!(t100.comm, "reused");
+        assert_eq!(t100.ticks, 9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `Known::schedstat` 指定時に `schedstat` を読まずに前回の値を使えること (T46.24)。
+    #[test]
+    fn known_schedstat_skips_file_read() {
+        let dir = std::env::temp_dir().join(format!("t4624-sched-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_mock_tid(&dir, 50, "conn", 2, "1000 20 1\n");
+        std::fs::remove_file(dir.join("50").join("schedstat")).unwrap();
+        let mut files = TaskStatFiles::new(16);
+        let mut buf = Vec::new();
+        let mut out = TaskScan::default();
+        assert!(scan_tasks_into(
+            &dir,
+            &mut buf,
+            &mut files,
+            None,
+            &mut out,
+            |_, _, _| Known {
+                syscall: Some(Some(-1)),
+                schedstat: Some((Some(1000), Some(20))),
+            },
+        ));
+        assert_eq!(out.tasks.len(), 1);
+        assert_eq!(out.tasks[0].run_ns, Some(1000));
+        assert_eq!(out.tasks[0].run_delay_ns, Some(20));
+        assert!(out.schedstat_readable);
+        assert_eq!(files.sched_len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

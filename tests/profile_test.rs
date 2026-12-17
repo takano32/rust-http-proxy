@@ -18,9 +18,9 @@ use rust_http_proxy::profile;
 fn close_window(metrics: &rust_http_proxy::metrics::Metrics, t: u64, requests: u64, cpu_us: u64) {
     metrics.profile.push(profile::Sample {
         t,
-        requests,
-        cpu_us,
-        cpu_user_us: cpu_us * 3 / 10,
+        requests: requests as u32,
+        cpu_us: cpu_us as u32,
+        cpu_user_us: (cpu_us * 3 / 10) as u32,
         stages: metrics.take_stages(),
         ..profile::Sample::default()
     });
@@ -186,8 +186,8 @@ fn test_integration_profile_stays_under_256_kib() {
     }
     let mut threads = profile::Threads::default();
     for (i, t) in threads.iter_mut().enumerate() {
-        t.cpu_us = 1_234_567 + i as u64;
-        t.user_us = 1_234_000 + i as u64;
+        t.cpu_us = 1_234_567 + i as u32;
+        t.user_us = 1_234_000 + i as u32;
         t.samples = 5;
         for (k, c) in t.states.iter_mut().enumerate() {
             *c = 10_000 + k as u32;
@@ -198,7 +198,7 @@ fn test_integration_profile_stays_under_256_kib() {
     for (i, t) in threads_top.iter_mut().enumerate() {
         t.tid = 4_000_000 + i as u32;
         t.role = (i % profile::ROLES.len()) as u8;
-        t.cpu_us = 1_234_567 + i as u64;
+        t.cpu_us = 1_234_567 + i as u32;
         t.running = 5;
         t.comm = *b"conn-123456789\0\0";
     }

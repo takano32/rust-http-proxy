@@ -19,6 +19,14 @@ struct CpuPoint {
     used_us: u64,
 }
 
+/// 5 分間の DNS ミス内訳 (`cold` / `expired`) の 1 点 (T46.13)。
+#[derive(Clone, Copy, Debug, Default)]
+struct DnsKindPoint {
+    t: u64,
+    cold: u64,
+    expired: u64,
+}
+
 /// 5 分の窓ぶんの CPU の増分 (いちばん古い点と今の点の差)。
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct CpuWindow {
@@ -99,6 +107,8 @@ pub(crate) struct Detector {
     /// [`KindState`] は「立つ / 解除」しか持たないので、「1 分続いたら」は
     /// **[`KINDS`] の外に状態を持つ規則** ([`NewClients`] と同じ形) で数える
     spin_since: Option<u64>,
+    /// 直近 5 分ぶんの DNS `cold`/`expired` 累計 (T46.13)
+    dns_kind_hist: VecDeque<DnsKindPoint>,
 }
 
 /// 規則 6 の覚えていること (T14.54)。
@@ -137,6 +147,11 @@ pub(super) struct Reading {
     pub(super) spin_secs: u64,
     /// `dns_slow` の閾 (ms。[`dns_miss_limit`])
     pub(super) dns_limit: f64,
+    /// 直近または基準線の canary DNS 時間 (ms。T46.13)
+    pub(super) canary_dns_ms: Option<u64>,
+    /// 直近 5 分の `cold` / `expired` ミス増分 (T46.13)
+    pub(super) dns_cold: u64,
+    pub(super) dns_expired: u64,
     /// 起動からの秒 ([`Counters::uptime_secs`])
     pub(super) uptime_secs: u64,
 }
@@ -159,6 +174,7 @@ impl Detector {
             cpu_hist: VecDeque::new(),
             cpu_since: None,
             spin_since: None,
+            dns_kind_hist: VecDeque::new(),
         }
     }
 
@@ -212,6 +228,7 @@ impl Detector {
         let base = fold(h, now, BASE_SECS);
         // (7) CPU の絞り: 5 分の窓の**増分どうしの比** (累計は親の階層の値のことがある)
         let cpu = self.cpu_window(c);
+        let (dns_cold, dns_expired) = self.dns_kind_window(c);
         // (8) 回っているトンネル。**1 分続いたら**立てる (回り始めた瞬間ではない)
         let (spinning, spinning_total) = match conns {
             Some(t) => t.spinning(TUNNEL_SPIN_DELTA, 1),
@@ -236,6 +253,9 @@ impl Detector {
             spin_secs,
             // (2) ミスの平均の閾。canary の基準線の 3 倍と 100 ms の大きい方 (T17.1)
             dns_limit: dns_miss_limit(c.canary_dns_p50_ms),
+            canary_dns_ms: c.canary_dns_latest_ms.or(c.canary_dns_p50_ms),
+            dns_cold,
+            dns_expired,
             uptime_secs: c.uptime_secs,
         }
     }
@@ -295,6 +315,8 @@ impl Detector {
         // 100 ms 以上の遅いミスが [`DNS_MIN_SLOW_MISSES`] 回以上あることも要求する (T44.8)
         hits[I_DNS_SLOW] = w5.web_dns_misses >= DNS_MIN_MISSES
             && w5.web_dns_slow_misses >= DNS_MIN_SLOW_MISSES
+            && w5.web_dns_slow_misses.saturating_mul(100)
+                >= w5.web_dns_misses.saturating_mul(DNS_MIN_SLOW_RATIO_PCT)
             && w5.web_dns_miss_avg_ms() >= r.dns_limit
             && w5.web_dns_ms_sum >= DNS_MIN_SUM_MS;
         hits[I_ERRORS] = errors >= ERRORS_MIN;
@@ -328,6 +350,9 @@ impl Detector {
             spinning_total: r.spinning_total,
             spin_secs: r.spin_secs,
             dns_limit: r.dns_limit,
+            canary_dns_ms: r.canary_dns_ms,
+            dns_cold: r.dns_cold,
+            dns_expired: r.dns_expired,
         };
         let (w5, base) = (&r.w5, &r.base);
         let mut out = Vec::new();
@@ -409,6 +434,31 @@ impl Detector {
             top_tid: c.cpu_top_tid,
             top_role: c.cpu_top_role,
         }
+    }
+
+    /// 直近 [`WINDOW_SECS`] 秒の DNS `cold` / `expired` ミス増分 (T46.13)。
+    fn dns_kind_window(&mut self, c: Counters) -> (u64, u64) {
+        self.dns_kind_hist.push_back(DnsKindPoint {
+            t: c.t,
+            cold: c.dns_cold_misses,
+            expired: c.dns_expired_misses,
+        });
+        while self.dns_kind_hist.len() > 2
+            && self
+                .dns_kind_hist
+                .front()
+                .is_some_and(|p| c.t.saturating_sub(p.t) > WINDOW_SECS)
+        {
+            self.dns_kind_hist.pop_front();
+        }
+        let (Some(first), Some(last)) = (self.dns_kind_hist.front(), self.dns_kind_hist.back())
+        else {
+            return (0, 0);
+        };
+        (
+            last.cold.saturating_sub(first.cold),
+            last.expired.saturating_sub(first.expired),
+        )
     }
 
     /// **規則 6**: この周期に初めて見た接続元を `/events` の 1 行にする (T14.54)。

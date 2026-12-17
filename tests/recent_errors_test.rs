@@ -31,6 +31,10 @@ fn test_integration_errors_records_a_refused_connect() {
     );
     assert!(out.starts_with("HTTP/1.1 502"), "{}", out);
 
+    wait_until(
+        || endpoint_json(proxy_port, "/errors").contains("\"recorded\":1"),
+        "refused CONNECT が /errors に記録される",
+    );
     let json = endpoint_json(proxy_port, "/errors");
     assert!(json.contains("\"recorded\":1"), "{}", json);
     assert!(json.contains("\"count\":1"), "{}", json);
@@ -75,6 +79,10 @@ fn test_integration_errors_keeps_the_newest_first_and_honours_n() {
         let r = get_via_proxy(proxy_port, &format!("http://{}/{}", dead, path), &dead);
         assert!(r.starts_with("HTTP/1.1 502"), "{}", r);
     }
+    wait_until(
+        || endpoint_json(proxy_port, "/errors").contains("\"recorded\":2"),
+        "2 件の 502 が /errors に記録される",
+    );
     let json = endpoint_json(proxy_port, "/errors");
     assert!(json.contains("\"recorded\":2"), "{}", json);
     assert!(json.contains("\"kind\":\"forward\""), "{}", json);
@@ -111,6 +119,10 @@ fn test_integration_errors_keeps_the_newest_first_and_honours_n() {
     let dead = format!("127.0.0.1:{}", first_port);
     let r = get_via_proxy(proxy_port, &format!("http://{}/again", dead), &dead);
     assert!(r.starts_with("HTTP/1.1 502"), "{}", r);
+    wait_until(
+        || endpoint_json(proxy_port, "/errors").contains("\"recorded\":3"),
+        "3 件目の 502 が /errors に記録される",
+    );
     let again = endpoint_json(proxy_port, "/errors");
     assert!(again.contains("\"recorded\":3"), "{}", again);
     assert!(again.contains("\"kept\":2"), "{}", again);
@@ -157,6 +169,10 @@ fn test_integration_errors_records_a_403_with_its_reason() {
     );
     assert!(out.starts_with("HTTP/1.1 403"), "{}", out);
 
+    wait_until(
+        || endpoint_json(proxy_port, "/errors").contains("\"recorded\":1"),
+        "403 ACL 拒否が /errors に記録される",
+    );
     let json = endpoint_json(proxy_port, "/errors");
     assert!(json.contains("\"recorded\":1"), "{}", json);
     assert!(json.contains("\"cause\":\"acl\""), "{}", json);

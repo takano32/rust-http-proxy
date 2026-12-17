@@ -161,6 +161,7 @@ pub fn configure(spec: &str, period: Duration, ipv6: bool) {
     *MODE.locked() = Mode::parse(spec);
     PERIOD_SECS.store(period.as_secs().max(1), Ordering::Relaxed);
     IPV6.store(ipv6, Ordering::Relaxed);
+    probe::reset_ipv6_backoff();
     // 既にスレッドが居れば、次の待ち時間を計算し直させる (`.env` で即時反映)
     if let Some(Some(tx)) = THREAD.get() {
         let _ = tx.send(Msg::Wake);
@@ -208,6 +209,7 @@ fn spawn(metrics: Arc<Metrics>) -> Option<Sender<Msg>> {
     let (tx, rx) = mpsc::channel::<Msg>();
     let started = thread::Builder::new()
         .name("canary".into())
+        .stack_size(512 * 1024)
         .spawn(move || canary_loop(&rx, &metrics));
     match started {
         Ok(_) => Some(tx),
@@ -350,6 +352,7 @@ fn reset() {
     FAILURES.store(0, Ordering::Relaxed);
     IPV6_RUNS.store(0, Ordering::Relaxed);
     IPV6_SKIPPED.store(0, Ordering::Relaxed);
+    probe::reset_ipv6_backoff();
 }
 
 #[cfg(test)]

@@ -13,9 +13,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+/// `Keep-Alive: timeout` 未指定時の既定アイドル保持時間 (75 秒。T46.12)。
+/// 60 秒間隔の HTTP forward 定期要求が期限切れ直前で破棄されないよう 65 秒以上の余裕を持たせる。
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
 struct Idle {
     stream: BufReader<OriginStream>,
-    since: Instant,
+    /// この接続のアイドル期限 (`now + eff_idle`)
+    expires_at: Instant,
     /// このソケットに今設定してあるタイムアウト (同じなら setsockopt を省く)
     timeout: Duration,
 }
@@ -150,6 +155,11 @@ impl Pool {
         if !self.enabled() {
             return None;
         }
+        // T46.32: 空プール時はロックも時計も取らずにミス計上して即返却する
+        if self.total.load(Ordering::Relaxed) == 0 {
+            self.stats.misses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         loop {
             let mut expired_batch: Vec<Idle> = Vec::new();
             let candidate = {
@@ -160,35 +170,30 @@ impl Pool {
                     self.stats.misses.fetch_add(1, Ordering::Relaxed);
                     return None;
                 };
-                // LIFO で末尾が最新なので、末尾が期限切れならそのホストのキュー全体が期限切れ (T45.14)
+                // T46.32: ロック内の単一 `Instant::now()` で期限判定まで完結させる
                 let now = Instant::now();
-                let c = match queue.back() {
-                    None => None,
-                    Some(back) if now.duration_since(back.since) >= self.idle_timeout => {
-                        expired_batch.extend(queue.drain(..));
-                        self.total.fetch_sub(expired_batch.len(), Ordering::Relaxed);
-                        self.stats
-                            .discard_expired
-                            .fetch_add(expired_batch.len() as u64, Ordering::Relaxed);
-                        None
-                    }
-                    Some(_) => {
-                        let c = queue.pop_back();
-                        if c.is_some() {
-                            self.total.fetch_sub(1, Ordering::Relaxed);
+                let mut c = None;
+                while let Some(back) = queue.back() {
+                    if now >= back.expires_at {
+                        if let Some(item) = queue.pop_back() {
+                            expired_batch.push(item);
                         }
-                        c
+                    } else {
+                        c = queue.pop_back();
+                        break;
                     }
-                };
-                // **行が空になってもエントリは残す** (T9.5 のやり残し)。消すと次の `put` が
-                // 鍵の `String` を作り直すことになる (実測で要求あたり 0.2 回の確保)。
-                // 空になったエントリは `sweep()` が掃除する。
-                // ただし `sweep()` は `.env` の監視スレッドが回している (`HOME` が無い環境では
-                // そのスレッドが立たない) ので、掃除が来なくても溜まらないように歯止めを置く:
-                // **行の数が「持てるアイドル接続の本数」を超えたら余りは必ず空行**なので、
-                // そのときだけその場で消す (行数は `max_total + 1` で頭打ちになる)
-                let empty = queue.is_empty();
-                if empty && rows > self.max_total {
+                }
+                let removed = expired_batch.len() + usize::from(c.is_some());
+                if removed > 0 {
+                    self.total.fetch_sub(removed, Ordering::Relaxed);
+                }
+                if !expired_batch.is_empty() {
+                    self.stats
+                        .discard_expired
+                        .fetch_add(expired_batch.len() as u64, Ordering::Relaxed);
+                }
+                // 空行は `sweep()` まで残して鍵の再確保を避け、`max_total` 超過時のみ除去
+                if queue.is_empty() && rows > self.max_total {
                     idle.remove(host);
                 }
                 c
@@ -198,18 +203,11 @@ impl Pool {
                     self.note_discard(host, item);
                 }
                 drop(expired_batch);
-                self.stats.misses.fetch_add(1, Ordering::Relaxed);
-                return None;
             }
             let Some(candidate) = candidate else {
                 self.stats.misses.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
-            if candidate.since.elapsed() >= self.idle_timeout {
-                self.stats.discard_expired.fetch_add(1, Ordering::Relaxed);
-                self.note_discard(host, &candidate);
-                continue;
-            }
             match check_alive(candidate.stream.get_ref().tcp()) {
                 Liveness::Alive => {
                     if candidate.timeout != want
@@ -245,9 +243,25 @@ impl Pool {
     /// 応答を読み切った接続を戻す。読み残しがあるものは捨てる。
     /// `timeout` は今このソケットに設定してある値。
     pub fn put(&self, host: &str, stream: BufReader<OriginStream>, timeout: Duration) {
+        self.put_with_idle_timeout(host, stream, timeout, None);
+    }
+
+    /// サーバー指定の `Keep-Alive: timeout` (未指定時は `self.idle_timeout`) を考慮して接続を戻す (T46.12)。
+    pub fn put_with_idle_timeout(
+        &self,
+        host: &str,
+        stream: BufReader<OriginStream>,
+        timeout: Duration,
+        max_idle: Option<Duration>,
+    ) {
         if !self.enabled() {
             return;
         }
+        let eff_idle = match max_idle {
+            Some(d) if d.is_zero() => return,
+            Some(d) => d.min(self.idle_timeout),
+            None => self.idle_timeout,
+        };
         if !stream.buffer().is_empty() {
             self.stats
                 .discard_stray_bytes
@@ -259,14 +273,12 @@ impl Pool {
         let mut rejected_stream = None;
         {
             let mut idle = self.idle.locked();
-            // `since` がキュー内で常に単調非減少になるよう、ロック取得後に時刻を採る (T45.36)
             let now = Instant::now();
             let mut current = self.total.load(Ordering::Relaxed);
-            // 全体上限に達しているとき、`sweep()` 未実行で期限切れが枠を塞いでいれば先頭から回収する (T45.14)
             if current >= self.max_total {
                 idle.retain(|h, q| {
                     while let Some(front) = q.front() {
-                        if now.duration_since(front.since) >= self.idle_timeout {
+                        if now >= front.expires_at {
                             if let Some(item) = q.pop_front() {
                                 expired.push((h.clone(), item));
                             }
@@ -288,7 +300,6 @@ impl Pool {
                 self.stats.discard_evicted.fetch_add(1, Ordering::Relaxed);
                 rejected_stream = Some(stream);
             } else {
-                // ロックを持つ時間を短くする: 既にある行はキーを作り直さず、上限だけ見る
                 let queue = match idle.get_mut(host) {
                     Some(q) => q,
                     None => idle.entry(host.to_string()).or_default(),
@@ -297,7 +308,7 @@ impl Pool {
                 let mut host_evicted = 0u64;
                 while queue.len() >= self.max_per_host {
                     if let Some(old) = queue.pop_front() {
-                        if now.duration_since(old.since) >= self.idle_timeout {
+                        if now >= old.expires_at {
                             host_expired += 1;
                         } else {
                             host_evicted += 1;
@@ -317,7 +328,7 @@ impl Pool {
                 }
                 queue.push_back(Idle {
                     stream,
-                    since: now,
+                    expires_at: now + eff_idle,
                     timeout,
                 });
                 // ロックの中で total を更新する (`get` / `sweep` と競合してアンダーフローさせない。T44.1)
@@ -350,13 +361,14 @@ impl Pool {
         {
             let mut idle = self.idle.locked();
             idle.retain(|host, q| {
-                while let Some(front) = q.front() {
-                    if now.duration_since(front.since) >= self.idle_timeout {
-                        if let Some(item) = q.pop_front() {
+                let mut i = 0;
+                while i < q.len() {
+                    if now >= q[i].expires_at {
+                        if let Some(item) = q.remove(i) {
                             expired.push((host.clone(), item));
                         }
                     } else {
-                        break;
+                        i += 1;
                     }
                 }
                 !q.is_empty()
@@ -405,48 +417,10 @@ impl Pool {
     }
 }
 
-/// 生存確認の結果 (T45.14: 相手 EOF と読み残しを分けて数える)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Liveness {
-    Alive,
-    PeerClosed,
-    StrayBytes,
-    Error,
-}
+mod liveness;
+use liveness::{Liveness, check_alive};
 
-/// 相手が閉じていないか、読み残しが無いかを確かめる。
-///
-/// Linux では `recv(MSG_PEEK | MSG_DONTWAIT)` の 1 回で済ませる
-/// (`set_nonblocking` → `peek` → `set_nonblocking` は 3 システムコールだった)。
-#[cfg(target_os = "linux")]
-fn check_alive(stream: &TcpStream) -> Liveness {
-    use std::os::fd::AsRawFd;
-    let mut byte = [0u8; 1];
-    match crate::sys::peek(stream.as_raw_fd(), &mut byte) {
-        Ok(0) => Liveness::PeerClosed,
-        Ok(_) => Liveness::StrayBytes,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Liveness::Alive,
-        Err(_) => Liveness::Error,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn check_alive(stream: &TcpStream) -> Liveness {
-    if stream.set_nonblocking(true).is_err() {
-        return Liveness::Error;
-    }
-    let mut byte = [0u8; 1];
-    let state = match stream.peek(&mut byte) {
-        Ok(0) => Liveness::PeerClosed,
-        Ok(_) => Liveness::StrayBytes,
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Liveness::Alive,
-        Err(_) => Liveness::Error,
-    };
-    if stream.set_nonblocking(false).is_err() {
-        return Liveness::Error;
-    }
-    state
-}
-
+#[cfg(test)]
+mod t46_tests;
 #[cfg(test)]
 mod tests;

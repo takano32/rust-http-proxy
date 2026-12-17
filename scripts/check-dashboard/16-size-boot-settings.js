@@ -5,7 +5,8 @@
 // 1 ページという方針を守るための歯止めで、超えたら**中身を削るか上限を上げるか**を先に決める
 // T28.25 (2026-10-25) で 80 → 96 KiB に上げた (余白が 1,405 B しか無く、起動のカードを足すと越えた)。
 // inspect.html と同じ上限。コメントを削って入れる案は、読み手のための注をなくすので採らなかった
-const DASH_MAX = 96 * 1024;
+// T46.65 (2026-12-17) で重複ヘルパを整理して 96 → 88 KiB に引き締めた (埋め込み後は 76 KiB 以下を Rust 側で監視)
+const DASH_MAX = 88 * 1024;
 
 // 18. 起動のカード (T28.25): `/events` から「普通の再起動 / 無言の再起動」を決める `bootKind`
 const bootStart = (at, boot) => ({ at, kind: 'start', text: 'version 0.28.0+abc on port 60357 boot ' + boot + ' (profile default)' });
@@ -80,3 +81,108 @@ console.log(
     'dashboard.html は ' + dashBytes + ' B / 上限 ' + DASH_MAX + ' B'
 );
 
+
+// 20. T46.67 / T46.68: makePoller の手動強制実行・pending 1 回再実行、pollBad の /hosts 化、タブ復帰時 <= 4 同時 fetch
+(function () {
+  const dashRangeListeners = (js.match(/\bon\('range','change'|\$\('range'\)\.addEventListener\('change'/g) || []).length;
+  if (dashRangeListeners !== 1) fail('dashboard.html の range change リスナーが 1 つに統合されていない: ' + dashRangeListeners);
+
+  // makePoller 単体検証 (一時停止中の手動操作と inFlight 中の 1 回 pending 再実行)
+  const mpAt = js.indexOf('function makePoller(');
+  if (mpAt < 0) fail('dashboard.html に makePoller が無い');
+  let depth = 0, i = js.indexOf('{', mpAt), mpEnd = -1;
+  for (; i < js.length; i++) {
+    if (js[i] === '{') depth++;
+    else if (js[i] === '}' && --depth === 0) { mpEnd = i + 1; break; }
+  }
+  const pauseEl = { checked: true };
+  const doc = { hidden: false };
+  const makePoller = new Function('$', 'document', js.slice(mpAt, mpEnd) + ';return makePoller;')(
+    () => pauseEl, doc
+  );
+  let calls = 0, resolvers = [];
+  const p = makePoller(() => {
+    calls++;
+    return new Promise((res) => resolvers.push(res));
+  });
+  p(); // 一時停止中の自動実行は無視
+  if (calls !== 0) fail('makePoller: 一時停止中の自動実行が走った');
+  p(true); // 手動強制実行は通る
+  if (calls !== 1) fail('makePoller: 一時停止中の手動操作が無視された');
+  p(true); p(true); // inFlight 中の複数回手動操作は 1 回だけ pending 予約
+  if (calls !== 1) fail('makePoller: inFlight 中に多重発火した');
+  resolvers.shift()();
+  Promise.resolve().then(() => Promise.resolve()).then(() => {
+    if (calls !== 2) fail('makePoller: inFlight 完了後に pending が 1 回再実行されなかった: ' + calls);
+    resolvers.shift()();
+    console.log('OK: makePoller (T46.67) 一時停止中の手動強制実行と inFlight 完了後 1 回 pending 再実行を確認');
+  });
+
+  // T46.68: dashboard.html の煙試験で pollBad の /hosts 化とタブ復帰時同時 fetch <= 4 を確認
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id, value: id === 'range' ? '5' : 'requests', checked: false, hidden: false,
+        textContent: '', innerHTML: '', title: '', className: '', style: {},
+        clientWidth: 600, clientHeight: 150, width: 600, height: 150,
+        tBodies: [{ innerHTML: '' }],
+        addEventListener() {},
+        getContext: () => ({
+          setTransform() {}, clearRect() {}, beginPath() {}, moveTo() {}, lineTo() {},
+          stroke() {}, fill() {}, fillText() {}, closePath() {}, setLineDash() {},
+        }),
+      });
+    }
+    return els.get(id);
+  };
+  const asked = [];
+  let inFlightNow = 0, maxConcurrent = 0;
+  let visHandler = null;
+  const timers = [];
+  const docMock = {
+    hidden: false,
+    getElementById: getEl,
+    addEventListener(ev, fn) { if (ev === 'visibilitychange') visHandler = fn; },
+  };
+  const winMock = { devicePixelRatio: 1, addEventListener() {} };
+  const fetchMock = (u) => {
+    asked.push(u);
+    inFlightNow++;
+    if (inFlightNow > maxConcurrent) maxConcurrent = inFlightNow;
+    return Promise.resolve({
+      ok: true, status: 200,
+      json: () => {
+        inFlightNow--;
+        if (u.indexOf('/hosts') === 0) return Promise.resolve({ hosts: [] });
+        if (u.indexOf('/status') === 0) return Promise.resolve({ hosts: [], clients: [], cache: {} });
+        if (u.indexOf('/history') === 0) return Promise.resolve({ interval_secs: 5, keys: [], samples: [] });
+        if (u.indexOf('/profile') === 0) return Promise.resolve({ off: true });
+        return Promise.resolve({});
+      },
+    });
+  };
+  const fakeSetTimeout = (fn, ms) => { const id = timers.length + 1; timers.push({ id, fn, ms, cleared: false }); return id; };
+  const fakeClearTimeout = (id) => { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; };
+  new Function('document', 'window', 'fetch', 'setTimeout', 'clearTimeout', 'setInterval', 'localStorage', js)(
+    docMock, winMock, fetchMock, fakeSetTimeout, fakeClearTimeout, () => 0, { getItem: () => null, setItem() {} }
+  );
+  if (maxConcurrent > 4) fail('dashboard.html 初回起動の同時 fetch が 4 を超えた: ' + maxConcurrent);
+  // 予約された wave (pollBad 等) を発火して /hosts?sort=errors&limit=50 と /hosts?sort=dns&limit=50 を確認
+  const initialTimers = timers.slice();
+  for (const t of initialTimers) if (!t.cleared) t.fn();
+  if (!asked.some((u) => u === '/hosts?sort=errors&limit=50') || !asked.some((u) => u === '/hosts?sort=dns&limit=50')) {
+    fail('pollBad が /hosts?sort=errors&limit=50 と /hosts?sort=dns&limit=50 を引いていない: ' + JSON.stringify(asked));
+  }
+  if (asked.some((u) => u.indexOf('/status?sort=') === 0)) {
+    fail('pollBad が正常時に /status?sort= を引いた: ' + JSON.stringify(asked));
+  }
+  // タブ復帰 (hidden -> visible) のバーストも同時 4 本以下
+  setTimeout(() => {
+    inFlightNow = 0; maxConcurrent = 0;
+    docMock.hidden = true; if (visHandler) visHandler();
+    docMock.hidden = false; if (visHandler) visHandler();
+    if (maxConcurrent < 1 || maxConcurrent > 4) fail('タブ復帰時の同時 fetch が 1..4 でない: ' + maxConcurrent);
+    console.log('OK: dashboard.html (T46.68) pollBad の /hosts 化とタブ復帰時同時 fetch <= 4 (実測 ' + maxConcurrent + ') を確認');
+  }, 0);
+})();

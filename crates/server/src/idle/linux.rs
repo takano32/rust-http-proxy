@@ -68,6 +68,9 @@ pub struct IdleWatch {
     next_key: AtomicU64,
     /// ロック外で `epoll_ctl` 実行中〜`entries` 挿入完了前のワーカー数 (T45.7)。
     in_flight: AtomicUsize,
+    /// バースト時のトンネルアイドル短縮に使う上限と閾値 (%) (T46.15)。
+    max_conns: AtomicUsize,
+    burst_percent: AtomicUsize,
     inner: Mutex<Inner>,
     workers: Arc<Workers>,
     metrics: Arc<Metrics>,
@@ -77,10 +80,65 @@ pub struct IdleWatch {
 ///
 /// 依存の向きが 本体 → `proxy-tunnel` なので、トンネル側はこの型を知らない
 /// (trait 越しに預けて、起きたら `tunnel::resume` で戻す)。
+/// 負荷に応じたトンネルの有効アイドル期限 (T46.15)。
+///
+/// `active_conns` が `max_conns` の `burst_percent`% (既定 50%) を超えると 120 秒へ、
+/// 75% を超えると 60 秒へ短縮し、503 に達する前にアイドルなトンネルを回収する。
+pub(crate) fn effective_tunnel_idle(
+    base: std::time::Duration,
+    active_conns: usize,
+    max_conns: usize,
+    burst_percent: usize,
+) -> std::time::Duration {
+    if base.is_zero() || max_conns == 0 {
+        return base;
+    }
+    let pct = active_conns.saturating_mul(100) / max_conns;
+    if pct >= 75 {
+        base.min(std::time::Duration::from_secs(60))
+    } else if burst_percent > 0 && pct >= burst_percent {
+        base.min(std::time::Duration::from_secs(120))
+    } else {
+        base
+    }
+}
+
+/// 低負荷 (ワーカー稼働率 < 50%) かつ低 RTT (< 30 ms) なら `park_grace` を 25 ms へ延長し、
+/// 高負荷時は `base` (既定 3 ms) に戻す (T46.11)。
+#[cfg(test)]
+pub(crate) fn adaptive_park_grace(
+    base: std::time::Duration,
+    low_load: bool,
+    peer_rtt_us: Option<u32>,
+) -> std::time::Duration {
+    const LOW_LOAD_GRACE: std::time::Duration = std::time::Duration::from_millis(25);
+    const LOW_RTT_MAX_US: u32 = 30_000;
+    if base.is_zero() {
+        return base;
+    }
+    if low_load && peer_rtt_us.is_some_and(|us| us < LOW_RTT_MAX_US) {
+        base.max(LOW_LOAD_GRACE)
+    } else {
+        base
+    }
+}
+
 impl tunnel::Park for IdleWatch {
     fn park(&self, idle: Box<tunnel::Idle>) -> Result<(), Box<tunnel::Idle>> {
-        // 期限が作れない (Instant が溢れる) なら預けない
-        let Some(deadline) = idle.deadline() else {
+        // バースト時はトンネルのアイドル期限を段階的に短縮する (T46.15)
+        let deadline = match idle.idle_duration() {
+            Some(base) => {
+                let effective = effective_tunnel_idle(
+                    base,
+                    self.metrics.active_connections.load(Ordering::Relaxed),
+                    self.max_conns.load(Ordering::Relaxed),
+                    self.burst_percent.load(Ordering::Relaxed),
+                );
+                Instant::now().checked_add(effective)
+            }
+            None => idle.deadline(),
+        };
+        let Some(deadline) = deadline else {
             return Err(idle);
         };
         match self.park_any(Parked::Tunnel(idle), deadline) {
@@ -88,6 +146,10 @@ impl tunnel::Park for IdleWatch {
             Err(Parked::Tunnel(idle)) => Err(idle),
             Err(Parked::Http(_)) => unreachable!("we passed a tunnel in"),
         }
+    }
+
+    fn low_load(&self) -> bool {
+        self.workers.utilization_below(50)
     }
 }
 
@@ -142,6 +204,8 @@ impl IdleWatch {
             alive: AtomicBool::new(true),
             next_key: AtomicU64::new(1),
             in_flight: AtomicUsize::new(0),
+            max_conns: AtomicUsize::new(0),
+            burst_percent: AtomicUsize::new(50),
             inner: Mutex::new(Inner {
                 alive: true,
                 entries: HashMap::new(),
@@ -168,6 +232,16 @@ impl IdleWatch {
     /// T45.7: `/status` のポーリングが `LOCK_PARK` を奪わないよう原子読み取りにする。
     pub fn parked(&self) -> usize {
         self.metrics.parked_connections.load(Ordering::Relaxed)
+    }
+
+    /// バースト時のトンネルアイドル短縮に使う同時接続上限とバースト閾値 (%) を更新する (T46.15)。
+    pub fn update_burst_limits(&self, max_conns: usize, burst_percent: usize) {
+        if self.max_conns.load(Ordering::Relaxed) != max_conns {
+            self.max_conns.store(max_conns, Ordering::Relaxed);
+        }
+        if self.burst_percent.load(Ordering::Relaxed) != burst_percent {
+            self.burst_percent.store(burst_percent, Ordering::Relaxed);
+        }
     }
 
     /// 預かる。断ったら渡されたものをそのまま返す。
@@ -400,7 +474,9 @@ impl IdleWatch {
                 return false;
             };
             inner.order.remove(deadline, key, true);
-            let entry = inner.entries.remove(&key).expect("just found");
+            let Some(entry) = inner.entries.remove(&key) else {
+                return false;
+            };
             (entry.what, inner.entries.len(), inner.order.tunnels())
         };
         self.publish_counts(total, tunnels);

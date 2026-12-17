@@ -419,3 +419,89 @@ fn a_peer_evicted_from_the_full_table_is_still_counted_as_known() {
         2
     );
 }
+
+/// **T46.9**: 大文字ホストは小文字に統合され、満杯時の単発非 443/80 nxdomain/timeout は
+/// 既存ホストを追い出さず直接 `other` へ計上される。
+#[test]
+fn host_table_lowercases_keys_and_routes_nonweb_first_errors_to_other_when_full() {
+    let m = Metrics::new();
+    // 大文字・小文字が統合されること
+    m.record_host("connect://imap.SINA.COM:993", HostOutcome::Bypass, 100);
+    m.record_host("connect://imap.sina.com:993", HostOutcome::Bypass, 200);
+    let rows = m.hosts_sorted();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "connect://imap.sina.com:993");
+    assert_eq!(rows[0].1.requests, 2);
+
+    // 表を MAX_HOSTS 件の正常ホストで満杯にする
+    for i in 1..MAX_HOSTS {
+        m.record_host(
+            &format!("connect://good-{i}.example:443"),
+            HostOutcome::Bypass,
+            50,
+        );
+    }
+    assert_eq!(m.hosts_sorted().len(), MAX_HOSTS);
+    assert_eq!(m.hosts_evicted(), 0);
+
+    // 満杯時に非 443/80 ポートへの初回 nxdomain / timeout が来ても既存行を追い出さない
+    for i in 0..20 {
+        m.record_host_detail(
+            &format!("connect://bad-{i}.mail.example:993"),
+            HostOutcome::Error,
+            0,
+            None,
+            Detail {
+                cause: Some(ErrCause::Dns),
+                dns_cause: Some(DnsCause::Nxdomain),
+                ..Detail::default()
+            },
+        );
+        m.record_host_detail(
+            &format!("connect://timeout-{i}.mail.example:995"),
+            HostOutcome::Error,
+            0,
+            None,
+            Detail {
+                cause: Some(ErrCause::Timeout),
+                ..Detail::default()
+            },
+        );
+    }
+    assert_eq!(
+        m.hosts_evicted(),
+        0,
+        "非 Web 初回 nxdomain/timeout で追い出しが発生しない"
+    );
+    let map: std::collections::HashMap<_, _> = m.hosts_sorted().into_iter().collect();
+    assert_eq!(map.get("other").map(|s| s.errors), Some(40));
+    assert!(map.contains_key("connect://good-1.example:443"));
+}
+
+/// **T46.22**: `detail.sni_ip_literal` が `sni_ip_literals` カウンタと `/status` 末尾へ反映される。
+#[test]
+fn sni_ip_literals_counter_is_recorded_and_exposed_in_status() {
+    let m = Metrics::new();
+    m.record_host_detail(
+        "connect://93.184.216.34:443",
+        HostOutcome::Bypass,
+        10,
+        None,
+        Detail {
+            sni_ip_literal: true,
+            ..Detail::default()
+        },
+    );
+    assert_eq!(
+        m.sni_ip_literals.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    let status = m.to_json();
+    assert!(
+        status.ends_with(r#","sni_ip_literals":1}"#.replace(r#"\""#, r#"""#).as_str())
+            || status.ends_with(r#","sni_ip_literals":1}"#),
+        "{}",
+        &status[status.len().saturating_sub(80)..]
+    );
+    assert!(status.contains(r#""pool":{"hits":0,"misses":0,"hit_ratio":0.0000,"#));
+}

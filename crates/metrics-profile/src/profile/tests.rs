@@ -138,7 +138,7 @@ fn rows_are_cut_to_the_budget_newest_first() {
     for i in 0..50u64 {
         p.push(Sample {
             t: 1_000_000 + i * 5,
-            requests: i,
+            requests: i as u32,
             ..Sample::default()
         });
     }
@@ -166,7 +166,7 @@ fn rows_can_be_paged_from_the_newest_end() {
     for i in 0..50u64 {
         p.push(Sample {
             t: 1_000_000 + i * 5,
-            requests: i,
+            requests: i as u32,
             ..Sample::default()
         });
     }
@@ -320,7 +320,7 @@ fn an_empty_window_writes_a_bare_zero() {
 /// 60 秒へ畳むとき、上位のスレッドは **tid を鍵に**足して上位 8 に切り直す。
 #[test]
 fn the_top_threads_merge_by_tid() {
-    let t = |tid: u32, cpu_us: u64| TopThread {
+    let t = |tid: u32, cpu_us: u32| TopThread {
         tid,
         cpu_us,
         running: 1,
@@ -392,7 +392,12 @@ fn a_sample_stays_small_enough_for_the_rings() {
         capacity_bytes(),
         capacity_bytes() as f64 / 1_048_576.0
     );
-    assert!(bytes <= 4096, "1 標本が大きすぎる: {} B", bytes);
+    assert!(bytes <= 2280, "1 標本が大きすぎる (T46.20): {} B", bytes);
+    assert!(
+        capacity_bytes() <= 4_920_000,
+        "T46.20: 500 KiB 以上削減されていること (元 5,425,920 B): {} B",
+        capacity_bytes()
+    );
     assert_eq!(sample_bytes(), bytes);
     assert_eq!(
         capacity_bytes(),
@@ -461,7 +466,7 @@ fn push_windows_writes_zero_for_an_empty_window_and_the_buckets_otherwise() {
 /// `merge_top` は空の枠 (`tid == 0`) を飛ばし、同じ tid は足して新しい方の名前と役割を採る。
 #[test]
 fn merge_top_adds_by_tid_and_keeps_the_newer_name() {
-    let t = |tid: u32, cpu_us: u64, comm: &str, role: u8| TopThread {
+    let t = |tid: u32, cpu_us: u32, comm: &str, role: u8| TopThread {
         tid,
         cpu_us,
         running: 1,

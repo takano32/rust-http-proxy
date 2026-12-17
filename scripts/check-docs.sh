@@ -5,7 +5,7 @@
 #
 # 今日の版はエンドポイントが 10 本以上増え、環境変数も増えた。増やしたのは別々のエージェントで、
 # **コードにあるのに文書に無い / 文書にあるのにコードに無い**が目で見つからなくなっている。
-# 突き合わせるのは次の 14。検査は何を見るかの名前で呼び、出力の行の頭と NG の行にも `[名前]` で出す
+# 突き合わせるのは次の 16。検査は何を見るかの名前で呼び、出力の行の頭と NG の行にも `[名前]` で出す
 # (T37.7 で `(a)`〜`(k)` の記号から変えた):
 #
 #   [エンドポイント]   … `crates/endpoints/src/endpoints/dispatch.rs` の経路表 (match の腕)
@@ -31,6 +31,8 @@
 #                        中身は `scripts/check-position-refs.py` (試験は `scripts/test_check_position_refs.py`)
 #   [言葉の決まり]     … 道具・CI・README に、使わないと決めた言葉 (`AGENTS.md` の「言葉の決まり」の表の左の欄) が
 #                        戻っていないこと (T39.10)。中身は `scripts/check-words.py` (試験は `scripts/test_check_words.py`)
+#   [.rs 行数上限]     … `crates/`・`src/`・`tests/` 配下の `.rs` が 700 行を超えていないこと (T46.30)
+#   [.rrd 版の印]      … `crates/rrd` の `MAGIC` 定数 (`SHPRRD04`) と `SPECS.md`・`README.md` の記載が一致すること (T46.30)
 #
 # **意図的に外してあるものは下の除外表に理由つきで持つ** (黙って無視しない)。
 # 差分が 1 件でもあれば理由を印字して exit 1。
@@ -399,10 +401,78 @@ python3 scripts/check-position-refs.py || NG=1
 # 出力の文面と、それを確かめる試験の期待値は、`scripts/check-words.py` の除外表に理由つきで持つ
 python3 scripts/check-words.py || NG=1
 
+# --- [.rs 行数上限] (T46.30) --------------------------------------------------------
+# `crates/`・`src/`・`tests/` 配下の `.rs` ファイルが 700 行を超えていないか (T45.75 の再肥大化防止)
+python3 - <<'RSLINESPY' || NG=1
+import os, sys
+
+LIMIT = 700
+over = []
+total = 0
+for root_dir in ("crates", "src", "tests"):
+    if not os.path.isdir(root_dir):
+        continue
+    for dirpath, _, filenames in os.walk(root_dir):
+        for fn in sorted(filenames):
+            if not fn.endswith(".rs"):
+                continue
+            path = os.path.join(dirpath, fn)
+            total += 1
+            with open(path, encoding="utf-8") as fh:
+                lines = sum(1 for _ in fh)
+            if lines > LIMIT:
+                over.append((path, lines))
+
+print("[.rs 行数上限] crates/・src/・tests/ の .rs %d ファイルを見た (上限 %d 行)" % (total, LIMIT))
+for path, lines in sorted(over):
+    print("  NG [.rs 行数上限]: %s が %d 行 (上限 %d 行を超過)" % (path, lines, LIMIT))
+sys.exit(1 if over else 0)
+RSLINESPY
+
+# --- [.rrd 版の印] (T46.30) ---------------------------------------------------------
+# `crates/rrd` の MAGIC 定数 (`SHPRRD04`) と `SPECS.md`・`README.md` の記載を自動突合する
+python3 - <<'RRDMAGICPY' || NG=1
+import os, re, sys
+
+magic = None
+source_path = None
+for cand in ("crates/rrd/src/rrd/codec.rs", "crates/rrd/src/rrd/mod.rs"):
+    if not os.path.isfile(cand):
+        continue
+    text = open(cand, encoding="utf-8").read()
+    m = re.search(r'const\s+MAGIC\s*:\s*&\[u8;\s*8\]\s*=\s*b"(SHPRRD\d\d)"', text)
+    if m:
+        magic = m.group(1)
+        source_path = cand
+        break
+
+if not magic:
+    print("  NG [.rrd 版の印]: crates/rrd/src/rrd/{codec,mod}.rs に MAGIC 定数が見つからない")
+    sys.exit(1)
+
+ver = int(magic[-2:])
+print("[.rrd 版の印] %s の MAGIC は %s (版 %d)" % (source_path, magic, ver))
+ng = 0
+for doc in ("SPECS.md", "README.md"):
+    body = open(doc, encoding="utf-8").read()
+    if magic not in body:
+        print("  NG [.rrd 版の印]: %s に %s の記載が無い" % (doc, magic))
+        ng = 1
+    for m in re.finditer(r"いまは[^。\n]*?(SHPRRD(\d\d))", body):
+        if m.group(1) != magic:
+            print("  NG [.rrd 版の印]: %s に古い版の記載 (%s; 正は %s)" % (doc, m.group(1), magic))
+            ng = 1
+    for m in re.finditer(r"いまは\*{0,2}版\s*(\d+)\*{0,2}", body):
+        if int(m.group(1)) != ver:
+            print("  NG [.rrd 版の印]: %s に古い版の記載 (版 %s; 正は 版 %d)" % (doc, m.group(1), ver))
+            ng = 1
+sys.exit(ng)
+RRDMAGICPY
+
 echo
 if [ "$NG" = 0 ]; then
-  echo "14 を突き合わせて 差分 0 件。"
+  echo "16 を突き合わせて 差分 0 件。"
   exit 0
 fi
-echo "差分あり。README / \`/\` の案内 / \`/snapshot\` / 環境変数の表 / 台帳 (\`docs/task-index.md\` と \`docs/tasks/\`) / 判定表の既定 / \`-h\` の既定 / 上の・下の / いまの数字 / 仕様に載っているか / 位置で指す識別 / 言葉の決まり を直すか、理由を除外表に書くこと。"
+echo "差分あり。README / \`/\` の案内 / \`/snapshot\` / 環境変数の表 / 台帳 (\`docs/task-index.md\` と \`docs/tasks/\`) / 判定表の既定 / \`-h\` の既定 / 上の・下の / いまの数字 / 仕様に載っているか / 位置で指す識別 / 言葉の決まり / .rs 行数上限 / .rrd 版の印 を直すか、理由を除外表に書くこと。"
 exit 1

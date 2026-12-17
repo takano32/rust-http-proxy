@@ -61,8 +61,60 @@ pub(super) struct DestTable {
     counts: Vec<(String, u64)>,
     top: String,
     top_errors: u64,
+    /// その時間の親ドメイン (eTLD+1 近似) ごとのエラー (T46.4)。回転ランダムサブドメイン集約用
+    parent_counts: Vec<(String, u64)>,
+    top_parent: String,
+    top_parent_errors: u64,
     /// 確定した前の時間 (切り替えたときに写す)
     prev: Option<DestHour>,
+}
+
+/// ホスト別統計の鍵 (`scheme://host:port`) から親ドメイン (eTLD+1 近似) を抽出する (T46.4)。
+/// IP リテラルや単一ラベルは `None`。
+pub fn parent_domain(key: &str) -> Option<String> {
+    let rest = key.split_once("://").map_or(key, |(_, r)| r);
+    // IPv6 リテラルは対象外
+    if rest.starts_with('[') {
+        return None;
+    }
+    let host = rest.rsplit_once(':').map_or(rest, |(h, _)| h);
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.len() < 2 {
+        return None;
+    }
+    // IPv4 リテラル (全ラベルが ASCII 数字) は対象外
+    if labels.iter().all(|l| l.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let last = labels[labels.len() - 1].to_ascii_lowercase();
+    let second = labels[labels.len() - 2].to_ascii_lowercase();
+    let two_level_tld = matches!(
+        (second.as_str(), last.as_str()),
+        ("co" | "ne" | "or" | "ac" | "go", "jp")
+            | ("co" | "org" | "gov" | "ac" | "me", "uk")
+            | ("com" | "net" | "org" | "edu" | "gov", "au")
+            | (
+                "com" | "net" | "org",
+                "br" | "cn" | "tw" | "hk" | "mx" | "ar" | "tr" | "sg"
+            )
+            | ("co", "kr" | "nz" | "za" | "in" | "id" | "il")
+    );
+    let take = if two_level_tld && labels.len() >= 3 {
+        3
+    } else {
+        2
+    };
+    let mut out = String::new();
+    for (i, label) in labels[labels.len() - take..].iter().enumerate() {
+        if i > 0 {
+            out.push('.');
+        }
+        out.push_str(&label.to_ascii_lowercase());
+    }
+    Some(out)
 }
 
 impl DestTable {
@@ -87,6 +139,9 @@ impl DestTable {
         self.counts.clear();
         self.top.clear();
         self.top_errors = 0;
+        self.parent_counts.clear();
+        self.top_parent.clear();
+        self.top_parent_errors = 0;
     }
 
     /// エラー 1 件 (ホスト別統計の行を数えたあと。**エラーの経路だけ**から呼ぶ)。
@@ -100,24 +155,47 @@ impl DestTable {
             return;
         }
         self.errors += 1;
-        // 宛先は小さな表で数える (64 行を舐めるのはエラーの経路だけ)
+        // 完全ホスト名で数える (64 行を舐めるのはエラーの経路だけ)
         let n = match self.counts.iter().position(|(k, _)| k == key) {
             Some(i) => {
                 self.counts[i].1 += 1;
-                self.counts[i].1
+                Some(self.counts[i].1)
             }
             None if self.counts.len() < MAX_DESTS => {
                 self.counts.push((key.to_string(), 1));
-                1
+                Some(1)
             }
-            // 溢れた宛先は 1 つの宛先として数えない (合計には入れる)
-            None => return,
+            None => None,
         };
-        if n > self.top_errors {
+        if let Some(n) = n
+            && n > self.top_errors
+        {
             self.top_errors = n;
             if self.top != key {
                 self.top.clear();
                 self.top.push_str(key);
+            }
+        }
+        // 親ドメイン (eTLD+1 近似) でも集約する (T46.4: 回転ランダムサブドメイン対策)
+        if let Some(parent) = parent_domain(key) {
+            let pn = match self.parent_counts.iter().position(|(p, _)| *p == parent) {
+                Some(i) => {
+                    self.parent_counts[i].1 += 1;
+                    Some(self.parent_counts[i].1)
+                }
+                None if self.parent_counts.len() < MAX_DESTS => {
+                    self.parent_counts.push((parent.clone(), 1));
+                    Some(1)
+                }
+                None => None,
+            };
+            if let Some(pn) = pn
+                && pn > self.top_parent_errors
+            {
+                self.top_parent_errors = pn;
+                if self.top_parent != parent {
+                    self.top_parent = parent;
+                }
             }
         }
     }
@@ -129,12 +207,35 @@ impl DestTable {
             errors: self.errors,
             ..DestHour::default()
         };
-        if self.top_errors == 0 {
+        if self.top_errors == 0 && self.top_parent_errors == 0 {
+            return out;
+        }
+        // 完全ホスト名だけで過半を占める場合は従来どおり exact host を優先する (後方互換)。
+        // そうでない場合に親ドメイン (eTLD+1) 群が過半 (≥ 50%) を占めていれば親ドメイン群を採用する (T46.4)。
+        let exact_majority = self.top_errors > 0 && self.top_errors * 2 >= self.errors;
+        let use_parent = !exact_majority
+            && self.top_parent_errors > self.top_errors
+            && self.top_parent_errors * 2 >= self.errors;
+        if use_parent {
+            let mut ok = 0u64;
+            for (k, s) in map {
+                if super::host_table::counted_key(k)
+                    && parent_domain(k).as_deref() == Some(self.top_parent.as_str())
+                {
+                    let w = &s.web_hour;
+                    ok = ok.saturating_add(
+                        s.timed
+                            .saturating_sub(w.base_timed)
+                            .saturating_sub(w.timed_errors.saturating_sub(w.base_timed_errors)),
+                    );
+                }
+            }
+            out.destination = format!("*.{}", self.top_parent);
+            out.top_errors = self.top_parent_errors;
+            out.top_attempts = ok + self.top_parent_errors;
             return out;
         }
         let errors = self.top_errors;
-        // 窓に入る成功 (forward の `blocked://`・`loop://` は窓に入らない。CONNECT はいつも入る)。
-        // 成功の本数はホスト別統計の行から (行が無ければ 0)
         let counted = super::host_table::counted_key(&self.top);
         let ok = match map.get(&self.top) {
             Some(s) if counted => {

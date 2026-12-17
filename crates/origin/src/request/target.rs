@@ -272,19 +272,20 @@ pub fn map_locations(lines: &mut [String]) {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        let lower = name.trim().to_ascii_lowercase();
-        if lower != "location" && lower != "content-location" {
+        let trimmed_name = name.trim();
+        if !trimmed_name.eq_ignore_ascii_case("location")
+            && !trimmed_name.eq_ignore_ascii_case("content-location")
+        {
             continue;
         }
         let v = value.trim();
-        let mapped = if let Some(rest) = v.strip_prefix("https://") {
-            Some(format!("/https/{}", rest))
-        } else {
-            v.strip_prefix("http://")
-                .map(|rest| format!("/http/{}", rest))
+        let mapped = match strip_scheme(v) {
+            Some((Scheme::Https, rest)) => Some(format!("/https/{}", rest)),
+            Some((Scheme::Http, rest)) => Some(format!("/http/{}", rest)),
+            None => None,
         };
         if let Some(m) = mapped {
-            *line = format!("{}: {}", name.trim(), m);
+            *line = format!("{}: {}", trimmed_name, m);
         }
     }
 }
@@ -308,5 +309,23 @@ mod port_digits_tests {
         assert_eq!(without_fragment("/a#frag"), "/a");
         assert_eq!(without_fragment("#frag"), "/");
         assert_eq!(without_fragment("/a?q"), "/a?q");
+    }
+
+    /// T46.36: `map_locations` は大小文字無視でヘッダー名とスキーム (`HTTPS://` 等) を変換する。
+    #[test]
+    fn map_locations_handles_uppercase_schemes_and_header_names() {
+        let mut lines = vec![
+            "Content-Type: text/html".to_string(),
+            "Location: HTTPS://example.com/a".to_string(),
+            "CONTENT-LOCATION: HTTP://example.com/b".to_string(),
+            "location: HtTpS://cdn.example.com/c?x=1".to_string(),
+            "Location: /relative/path".to_string(),
+        ];
+        map_locations(&mut lines);
+        assert_eq!(lines[0], "Content-Type: text/html");
+        assert_eq!(lines[1], "Location: /https/example.com/a");
+        assert_eq!(lines[2], "CONTENT-LOCATION: /http/example.com/b");
+        assert_eq!(lines[3], "location: /https/cdn.example.com/c?x=1");
+        assert_eq!(lines[4], "Location: /relative/path");
     }
 }

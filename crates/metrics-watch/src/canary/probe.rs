@@ -2,8 +2,11 @@
 
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+use crate::sync::LockExt;
 
 use crate::metrics::ErrCause;
 
@@ -141,16 +144,85 @@ pub(super) fn split_addrs(
 /// **試さなかった回は印を更新しない** (試していないのに「探っている」とは言えない)。
 /// 試したかどうかは `/status` の `canary.ipv6_runs` / `ipv6_skipped` に数える (T18.1):
 /// [`probe`] の 1 回につき、必ずここを 1 回通ってどちらかが 1 増える。
+/// IPv6 連続失敗後に指数バックオフする閾値 (3 回連続失敗で 1 -> 5 -> 15 -> 60 分。T46.6)。
+const IPV6_BACKOFF_THRESHOLD: u32 = 3;
+/// バックオフ段階ごとの間隔 (秒: 1 分, 5 分, 15 分, 60 分。T46.6)。
+const IPV6_BACKOFF_SECS: [u64; 4] = [60, 300, 900, 3600];
+
+/// IPv6 canary 試行の指数バックオフ状態 (T46.6)。
+#[derive(Debug, Default)]
+pub(super) struct Ipv6Backoff {
+    fail_streak: u32,
+    next_due_at: u64,
+}
+
+impl Ipv6Backoff {
+    /// 現在の連続失敗数に対する次回間隔 (秒)。
+    pub(super) fn interval_secs(&self) -> u64 {
+        let step = self.fail_streak.saturating_sub(IPV6_BACKOFF_THRESHOLD - 1) as usize;
+        IPV6_BACKOFF_SECS[step.min(IPV6_BACKOFF_SECS.len() - 1)]
+    }
+
+    /// `now` (epoch 秒) に IPv6 試行を実行すべきか。
+    pub(super) fn should_run(&self, now: u64) -> bool {
+        self.next_due_at == 0 || now >= self.next_due_at
+    }
+
+    /// 試行結果を受けてバックオフ状態を更新する (成功で 1 分へリセット)。
+    pub(super) fn on_result(&mut self, now: u64, connected: bool) {
+        if connected {
+            self.reset();
+            return;
+        }
+        self.fail_streak = self.fail_streak.saturating_add(1);
+        self.next_due_at = now.saturating_add(self.interval_secs());
+    }
+
+    /// 成功または設定変更時に 1 分周期へ戻す。
+    pub(super) fn reset(&mut self) {
+        self.fail_streak = 0;
+        self.next_due_at = 0;
+    }
+}
+
+static IPV6_BACKOFF: Mutex<Ipv6Backoff> = Mutex::new(Ipv6Backoff {
+    fail_streak: 0,
+    next_due_at: 0,
+});
+
+/// 設定変更や試験のリセット時に IPv6 バックオフを 1 分へ戻す (T46.6)。
+pub(super) fn reset_ipv6_backoff() {
+    IPV6_BACKOFF.locked().reset();
+}
+
 fn probe_ipv6(addr: Option<SocketAddr>) -> Option<u64> {
+    probe_ipv6_with(addr, crate::cache::now_epoch(), |a| {
+        crate::net::connect_addr(&a, DEADLINE).is_ok()
+    })
+}
+
+/// 時刻と接続関数を差し替えられる IPv6 試行本体 (T46.6 単体試験用)。
+pub(super) fn probe_ipv6_with(
+    addr: Option<SocketAddr>,
+    now: u64,
+    connect: impl FnOnce(SocketAddr) -> bool,
+) -> Option<u64> {
     // `PROXY_IPV6=off` のときは利用者も AAAA を使わないので測らない
     let Some(addr) = addr.filter(|_| ipv6_enabled() && crate::net::ipv6_enabled()) else {
         IPV6_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
     };
+    if !IPV6_BACKOFF.locked().should_run(now) {
+        // バックオフ中も canary が IPv6 監視を継続している印を更新し、利用者経路の探りへ戻さない (T46.6)
+        crate::net::note_canary_ipv6(false);
+        IPV6_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
     IPV6_RUNS.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
     // 握れたら**その場で捨てる** (`drop` = FIN)。TLS も HTTP も送らない
-    let connected = crate::net::connect_addr(&addr, DEADLINE).is_ok();
+    let connected = connect(addr);
+    IPV6_BACKOFF.locked().on_result(now, connected);
     crate::net::note_canary_ipv6(connected);
     connected.then(|| ms(started.elapsed()))
 }

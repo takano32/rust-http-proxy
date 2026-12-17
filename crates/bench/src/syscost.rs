@@ -68,6 +68,37 @@ mod linux {
         unsafe { sched_setaffinity(0, size_of::<u64>(), &raw const mask) == 0 }
     }
 
+    /// `/proc/self/task/<tid>/stat` 文字列から `(utime, stime)` (tick) を取り出す。
+    pub(super) fn parse_stat_ticks(stat: &str) -> (u64, u64) {
+        // comm に空白や ')' が入りうるので、最後の ')' から後ろを見る
+        let rest = stat.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+        let mut fields = rest.split_whitespace();
+        // rest の先頭は 3 番目のフィールド (state) なので、utime は 14 - 3、stime は 15 - 3
+        let utime = fields
+            .nth(11)
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        let stime = fields
+            .next()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        (utime, stime)
+    }
+
+    /// `_SC_CLK_TCK` の値から 1 tick あたりのマイクロ秒を算出する (異常時は 100 Hz 既定)。
+    pub(super) fn us_per_tick_from(tck: i64) -> f64 {
+        if tck > 0 { 1e6 / tck as f64 } else { 10_000.0 }
+    }
+
+    /// tick 増分と周回数から 1 周あたりの CPU 時間 (us) を算出する。
+    pub(super) fn ticks_to_us_per_iter(delta: u64, us_per_tick: f64, iters: u64) -> f64 {
+        if iters == 0 {
+            0.0
+        } else {
+            delta as f64 * us_per_tick / iters as f64
+        }
+    }
+
     /// このスレッドの utime + stime (tick)。プロセス全体ではなくスレッド単位で見るので、
     /// 相手役のスレッドの CPU が混ざらない。
     fn cpu_ticks() -> (u64, u64) {
@@ -75,18 +106,12 @@ mod linux {
         let tid = unsafe { gettid() };
         let stat =
             std::fs::read_to_string(format!("/proc/self/task/{}/stat", tid)).unwrap_or_default();
-        // comm に空白や ')' が入りうるので、最後の ')' から後ろを見る
-        let rest = stat.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
-        let f: Vec<&str> = rest.split_whitespace().collect();
-        // rest の先頭は 3 番目のフィールド (state) なので、utime は 14 - 3、stime は 15 - 3
-        let get = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-        (get(11), get(12))
+        parse_stat_ticks(&stat)
     }
 
     fn us_per_tick() -> f64 {
         // SAFETY: 定数を渡すだけ。
-        let tck = unsafe { sysconf(SC_CLK_TCK) };
-        if tck > 0 { 1e6 / tck as f64 } else { 10_000.0 }
+        us_per_tick_from(unsafe { sysconf(SC_CLK_TCK) })
     }
 
     /// 1 行ぶんの計測結果。`calls` は 1 周で発行するシステムコールの数。
@@ -149,8 +174,8 @@ mod linux {
             bytes,
             calls,
             iters,
-            user_us: (u1 - u0) as f64 * us / n,
-            kern_us: (s1 - s0) as f64 * us / n,
+            user_us: ticks_to_us_per_iter(u1.saturating_sub(u0), us, iters),
+            kern_us: ticks_to_us_per_iter(s1.saturating_sub(s0), us, iters),
             wall_us: wall.as_secs_f64() * 1e6 / n,
         }
     }
@@ -356,4 +381,28 @@ pub(crate) use linux::run;
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn run(_seconds: u64) {
     println!("syscall-cost: linux only");
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::linux::{parse_stat_ticks, ticks_to_us_per_iter, us_per_tick_from};
+
+    #[test]
+    fn parse_stat_ticks_handles_comm_with_spaces_and_parens() {
+        let stat = "123 (worker (1) foo) R 1 2 3 4 5 6 7 8 9 10 42 17 0 0 20 0";
+        assert_eq!(parse_stat_ticks(stat), (42, 17));
+        assert_eq!(parse_stat_ticks(""), (0, 0));
+        assert_eq!(parse_stat_ticks("123 (short) R 1 2"), (0, 0));
+    }
+
+    #[test]
+    fn us_per_tick_and_per_iter_math() {
+        assert!((us_per_tick_from(100) - 10_000.0).abs() < 1e-9);
+        assert!((us_per_tick_from(250) - 4_000.0).abs() < 1e-9);
+        assert!((us_per_tick_from(0) - 10_000.0).abs() < 1e-9);
+        assert!((us_per_tick_from(-1) - 10_000.0).abs() < 1e-9);
+
+        assert!((ticks_to_us_per_iter(5, 10_000.0, 1000) - 50.0).abs() < 1e-9);
+        assert_eq!(ticks_to_us_per_iter(5, 10_000.0, 0), 0.0);
+    }
 }

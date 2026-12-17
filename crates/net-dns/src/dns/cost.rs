@@ -91,3 +91,52 @@ pub fn resolve_cost_total() -> (u64, u64) {
         MISSES.load(Ordering::Relaxed),
     )
 }
+
+/// このスレッドの 3 つの計測値 (`family`・`syn_retrans`・`resolve_cost`) をまとめて 0 / `None` に戻す (T46.46)。
+pub fn clear_thread_cost() {
+    RESOLVE_COST.set((0, 0));
+    LAST_FAMILY.set(None);
+    LAST_SYN_RETRANS.set(0);
+}
+
+/// 接続・要求処理の終了時 (早期失敗・パニックを含む) に 3 つの thread-local 計測値を
+/// 必ずリセットする RAII ガード (T46.46)。
+#[derive(Debug, Default)]
+pub struct ThreadCostGuard {
+    _private: (),
+}
+
+impl ThreadCostGuard {
+    /// スコープ離脱時に [`clear_thread_cost`] を呼ぶガードを作る。
+    pub fn new() -> Self {
+        Self { _private: () }
+    }
+}
+
+impl Drop for ThreadCostGuard {
+    fn drop(&mut self) {
+        clear_thread_cost();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T46.46: `clear_thread_cost` と `ThreadCostGuard` が早期 return でも 3 値を必ずリセットする。
+    #[test]
+    fn guard_clears_all_thread_local_costs_on_drop() {
+        clear_thread_cost();
+        {
+            let _guard = ThreadCostGuard::new();
+            note_family(true);
+            note_syn_retrans(3);
+            note_resolve_cost(2500, 1);
+            assert_eq!(peek_resolve_cost(), (3, 1));
+            // 早期終了を想定して take_* を呼ばずにドロップ
+        }
+        assert_eq!(take_family(), None);
+        assert_eq!(take_syn_retrans(), 0);
+        assert_eq!(take_resolve_cost(), (0, 0));
+    }
+}

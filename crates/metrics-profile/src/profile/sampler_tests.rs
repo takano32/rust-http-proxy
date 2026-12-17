@@ -84,7 +84,11 @@ fn the_sampler_accumulates_per_role_deltas() {
     );
     s.sample(&p);
     let delta = s.pending[1].cpu_us - first;
-    assert_eq!(delta, 5 * (1_000_000 / clock_tick()), "増分だけ積む");
+    assert_eq!(
+        delta,
+        (5 * (1_000_000 / clock_tick())) as u32,
+        "増分だけ積む"
+    );
     assert_eq!(
         s.pending_run_delay[1],
         5_000 + 3_000,
@@ -257,7 +261,7 @@ fn the_user_time_is_split_per_role() {
         )
         .unwrap();
     };
-    let tick = 1_000_000 / clock_tick();
+    let tick = (1_000_000 / clock_tick()) as u32;
     let p = Profile::default();
     let mut s = Sampler::new(dir.clone(), 1);
     write(7, 13);

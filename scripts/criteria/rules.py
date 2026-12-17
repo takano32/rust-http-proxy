@@ -38,6 +38,7 @@ from .t40 import (
 )
 from .t41 import _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
 from .t43 import CONN_SPLIT_BAND_MAX, _t43_conn_split
+from .t46 import MACHINE_DIVERGENCE_MAX, _t46_conn_split, _t46_idle_cost, _t46_machine_speed
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -368,6 +369,15 @@ T43_REPLACED = {5: _t43_conn_split}
 RULES["T43"] = replaced(RULES["T41"], T43_REPLACED)
 T43_TH = dict(T41_TH, conn_split_band_max=CONN_SPLIT_BAND_MAX)
 CRITERIA["T43"] = T43_TH
+
+# T46 = T43 の 27 行のうち 5 番目 (`conn` 役の CPU)・25 番目 (暇なときの費用)・27 番目 (機械の速さの物差し) を
+# 差し替えたもの (T46.17・T46.18)。T45.5 の `history` 役削減跨ぎや `history` 単独変動時は物差し補正を 1.00 倍へ
+# 固定し、`conn` 役中継 CPU は中継秒ベースと転送 MiB ベースの両面 (`min(g_sec, g_mib)`) で判定する。
+# **T43 以前の並びと文面は 1 バイトも動かない**
+T46_REPLACED = {5: _t46_conn_split, 25: _t46_idle_cost, 27: _t46_machine_speed}
+RULES["T46"] = replaced(RULES["T43"], T46_REPLACED)
+T46_TH = dict(T43_TH, machine_divergence_max=MACHINE_DIVERGENCE_MAX)
+CRITERIA["T46"] = T46_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを
 # 同じ命令で出し直せるように名前を残し、タスクの番号の名前を**別名**として足す (中身と出力は同じもの)。

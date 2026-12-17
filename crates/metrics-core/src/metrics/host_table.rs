@@ -205,6 +205,17 @@ pub(super) fn web_port(key: &str) -> bool {
     key.ends_with(":443") || key.ends_with(":80")
 }
 
+/// ホスト別統計の鍵をゼロ確保 `Cow` で ASCII 小文字正規化する (T46.9)。
+/// 大文字が含まれない通常経路はヒープ確保 0 回で借用を返す。
+#[inline]
+pub(super) fn normalize_host_key(key: &str) -> std::borrow::Cow<'_, str> {
+    if key.bytes().any(|b| b.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(key.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(key)
+    }
+}
+
 /// ホスト別統計の鍵が、確立 / 初バイトの窓・段階の窓に入る鍵か (T34.40。`Shape::of` と
 /// `/slo` の宛先 (`web_dest`) の 2 か所の判定を 1 つにした)。
 ///
@@ -254,7 +265,8 @@ impl Metrics {
     ///
     /// `host` を渡すとそのホストだけ、渡さなければ直近 1 時間の要求数の多い順に `top` 件。
     pub fn host_series(&self, host: Option<&str>, top: usize) -> crate::hostseries::View {
-        self.hosts.locked().series.view(host, top)
+        let norm = host.map(normalize_host_key);
+        self.hosts.locked().series.view(norm.as_deref(), top)
     }
 
     /// 時系列の窓を差し替える (**結合テスト用の口**。本番は 5 分。T14.22)。
@@ -336,7 +348,8 @@ impl Metrics {
         let mut hosts = self.hosts.locked();
         // **行は作らない**: ここへ来る接続は直前に必ず数えられているので、無いのは
         // 表が [`MAX_HOSTS`] で溢れて `other` に畳まれたときだけ (その 1 標本は捨てる)
-        if let Some(s) = hosts.map.get_mut(host) {
+        let key = normalize_host_key(host);
+        if let Some(s) = hosts.map.get_mut(key.as_ref()) {
             s.observe_rtt(rtt_us, retrans);
         }
     }
@@ -350,7 +363,10 @@ impl Metrics {
     pub fn restore(&self, hosts: Vec<(String, HostStats)>, clients: Vec<(String, HostStats)>) {
         let mut h = self.hosts.locked();
         if h.map.is_empty() {
-            h.map.extend(hosts);
+            for (k, s) in hosts {
+                let norm = normalize_host_key(&k).into_owned();
+                h.map.entry(norm).and_modify(|e| e.absorb(&s)).or_insert(s);
+            }
         }
         if !crate::records::recording() {
             return;

@@ -75,6 +75,7 @@ static TRIM_LAST_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static TRIM_LAST_RETURNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TRIM_TOTAL_RETURNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static TRIM_LAST_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TRIM_ADAPTIVE_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// [`trim_if_due`] の通算 (T30.1)。`last_*` は 1 回も返していなければ `None`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +92,8 @@ pub struct TrimStats {
     pub total_returned_bytes: u64,
     /// 最後の 1 回の `malloc_trim(0)` にかかった時間 (us)
     pub last_us: Option<u64>,
+    /// 適応的前倒しトリムが発火した回数 (T46.2)
+    pub adaptive_count: u64,
 }
 
 /// いまの [`TrimStats`]。`history` スレッドが動かない (`--lite` / `PROXY_STATS_PERSIST=off`)
@@ -106,6 +109,7 @@ pub fn trim_stats() -> TrimStats {
         last_returned_bytes: some(TRIM_LAST_RETURNED.load(Relaxed)),
         total_returned_bytes: TRIM_TOTAL_RETURNED.load(Relaxed),
         last_us: some(TRIM_LAST_US.load(Relaxed)),
+        adaptive_count: TRIM_ADAPTIVE_COUNT.load(Relaxed),
     }
 }
 
@@ -116,7 +120,7 @@ impl TrimStats {
         format!(
             concat!(
                 "{{\"count\":{},\"skipped\":{},\"last_at\":{},\"last_returned_bytes\":{},",
-                "\"total_returned_bytes\":{},\"last_us\":{},\"every_secs\":{}}}"
+                "\"total_returned_bytes\":{},\"last_us\":{},\"every_secs\":{},\"adaptive_count\":{}}}"
             ),
             self.count,
             self.skipped,
@@ -124,7 +128,8 @@ impl TrimStats {
             opt(self.last_returned_bytes),
             self.total_returned_bytes,
             opt(self.last_us),
-            trim_every_secs()
+            trim_every_secs(),
+            self.adaptive_count
         )
     }
 }
@@ -143,33 +148,52 @@ impl TrimStats {
 /// (musl / Linux 以外) では何もしない。
 /// 適応的トリムの点検間隔 (秒。T45.9)。定期 1 時間より短く見て空き 4 MiB 超の滞留を防ぐ。
 pub(crate) const ADAPTIVE_CHECK_SECS: u64 = 300;
-/// 適応的トリムを前倒し発火する `heap_free` の絶対閾値 (4 MiB。T45.9)。
+/// 適応的トリムを前倒し発火する `heap_free` の絶対閾値 (4 MiB。T45.9・T46.2)。
 pub(crate) const ADAPTIVE_FREE_BYTES: u64 = 4 << 20;
-/// 前回トリム時点から `heap_free` がさらにこの量 (1 MiB) 以上増えたときに再発火する (T45.9)。
-/// `malloc_trim(0)` 後も `fordblks` 自体は下がらない場合があるため、無意味な連打を防ぐ。
-pub(crate) const ADAPTIVE_GROWTH_BYTES: u64 = 1 << 20;
+/// 直近トリム後から `rss_anon` がさらにこの量 (2 MiB) 以上増えたときに前倒し発火する (T46.2)。
+/// `malloc_trim(0)` は `MADV_DONTNEED` で RSS を下げるが `mallinfo2().fordblks` は下げないため、
+/// `fordblks` ではなく `rss_anon` 増分で判定する。
+pub(crate) const ADAPTIVE_RSS_GROWTH_BYTES: u64 = 2 << 20;
 
 static LAST_ADAPTIVE_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static LAST_TRIMMED_FREE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_TRIMMED_RSS_ANON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 適応的前倒しトリムを発火すべきかの純粋判定 (T45.9)。
-pub(crate) fn should_trim_early(m: MallocInfo, last_trimmed_free: u64) -> bool {
+/// 適応的前倒しトリムを発火すべきかの純粋判定 (T46.2)。
+/// `heap_free >= 4 MiB` (または `heap_free > heap_used`) かつ、
+/// 初回または直近トリム後から `rss_anon` が 2 MiB 以上増えているときに発火する。
+pub(crate) fn should_trim_early(m: MallocInfo, rss_anon: u64, last_trimmed_rss_anon: u64) -> bool {
     if m.free < ADAPTIVE_FREE_BYTES && m.free <= m.used {
         return false;
     }
-    last_trimmed_free == 0 || m.free >= last_trimmed_free.saturating_add(ADAPTIVE_GROWTH_BYTES)
+    last_trimmed_rss_anon == 0
+        || rss_anon >= last_trimmed_rss_anon.saturating_add(ADAPTIVE_RSS_GROWTH_BYTES)
 }
 
-fn execute_and_record_trim(now_secs: u64, m: MallocInfo) -> Option<Trimmed> {
+fn current_rss_anon() -> u64 {
+    super::mem::process_rss_detail()
+        .map(|d| d.anon.unwrap_or(d.rss))
+        .unwrap_or(0)
+}
+
+fn execute_and_record_trim(now_secs: u64, m: MallocInfo, adaptive: bool) -> Option<Trimmed> {
     use std::sync::atomic::Ordering;
     let t = trim()?;
-    LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
+    let rss_after_anon = current_rss_anon();
+    let baseline = if rss_after_anon > 0 {
+        rss_after_anon
+    } else {
+        t.rss_after
+    };
+    LAST_TRIMMED_RSS_ANON.store(baseline, Ordering::Relaxed);
     // 通算は `history` スレッドだけが書く (T30.1)。`last_at` を最後に書くのは、
     // `/status` が `count` を読んでから `last_*` を読むとき、0 時刻を拾わないため
     TRIM_LAST_RETURNED.store(t.released(), Ordering::Relaxed);
     TRIM_TOTAL_RETURNED.fetch_add(t.released(), Ordering::Relaxed);
     TRIM_LAST_US.store(t.took_us, Ordering::Relaxed);
     TRIM_LAST_AT.store(now_secs, Ordering::Relaxed);
+    if adaptive {
+        TRIM_ADAPTIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
     TRIM_COUNT.fetch_add(1, Ordering::Release);
     let msg = format!(
         "returned free heap to the OS (malloc_trim, {} us): rss {} -> {} MiB, heap used {} MiB / free {} MiB",
@@ -205,12 +229,12 @@ pub fn trim_if_due(now_secs: u64) -> Option<Trimmed> {
         TRIM_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
     }
-    execute_and_record_trim(now_secs, m)
+    execute_and_record_trim(now_secs, m, false)
 }
 
-/// 定期周期 ([`TRIM_EVERY_SECS`]) に加え、[`ADAPTIVE_CHECK_SECS`] (5 分) ごとに `heap_free` を点検し、
-/// `heap_free >= 4 MiB` または `heap_free > heap_used` で空き滞留が増えている場合に前倒しで
-/// `malloc_trim(0)` を実行する適応版 (T45.9)。
+/// 定期周期 ([`TRIM_EVERY_SECS`]) に加え、[`ADAPTIVE_CHECK_SECS`] (5 分) ごとに `rss_anon` 増分と
+/// `heap_free` を点検し、`heap_free >= 4 MiB` (または `heap_free > heap_used`) かつ
+/// 直近トリム後から `rss_anon` が 2 MiB 以上増えていれば前倒しで `malloc_trim(0)` を実行する適応版 (T45.9・T46.2)。
 pub fn trim_adaptive_if_due(now_secs: u64) -> Option<Trimmed> {
     use std::sync::atomic::Ordering;
     let last = LAST_TRIM_CHECK.load(Ordering::Relaxed);
@@ -226,13 +250,14 @@ pub fn trim_adaptive_if_due(now_secs: u64) -> Option<Trimmed> {
         let m = malloc_info()?;
         if m.free <= m.used && m.free < ADAPTIVE_FREE_BYTES {
             TRIM_SKIPPED.fetch_add(1, Ordering::Relaxed);
-            let prev = LAST_TRIMMED_FREE.load(Ordering::Relaxed);
-            if m.free < prev {
-                LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
+            let rss = current_rss_anon();
+            let prev = LAST_TRIMMED_RSS_ANON.load(Ordering::Relaxed);
+            if rss > 0 && rss < prev {
+                LAST_TRIMMED_RSS_ANON.store(rss, Ordering::Relaxed);
             }
             return None;
         }
-        return execute_and_record_trim(now_secs, m);
+        return execute_and_record_trim(now_secs, m, false);
     }
     let check_every = ADAPTIVE_CHECK_SECS.min(every);
     let last_check = LAST_ADAPTIVE_CHECK.load(Ordering::Relaxed);
@@ -241,13 +266,14 @@ pub fn trim_adaptive_if_due(now_secs: u64) -> Option<Trimmed> {
     }
     LAST_ADAPTIVE_CHECK.store(now_secs, Ordering::Relaxed);
     let m = malloc_info()?;
-    let prev_free = LAST_TRIMMED_FREE.load(Ordering::Relaxed);
-    if m.free < prev_free {
-        LAST_TRIMMED_FREE.store(m.free, Ordering::Relaxed);
+    let rss = current_rss_anon();
+    let prev_rss = LAST_TRIMMED_RSS_ANON.load(Ordering::Relaxed);
+    if rss > 0 && rss < prev_rss {
+        LAST_TRIMMED_RSS_ANON.store(rss, Ordering::Relaxed);
     }
-    if should_trim_early(m, prev_free) {
+    if should_trim_early(m, rss, prev_rss) {
         LAST_TRIM_CHECK.store(now_secs, Ordering::Relaxed);
-        return execute_and_record_trim(now_secs, m);
+        return execute_and_record_trim(now_secs, m, true);
     }
     None
 }
@@ -470,10 +496,10 @@ mod tests {
         set_arena_max(0);
     }
 
-    /// `heap_free` が 4 MiB または `heap_used` を超えたときに適応的前倒しトリムが発火し、
-    /// 同一残高では連打しないこと (T45.9)。
+    /// `fordblks` が不変のまま停滞していても `rss_anon` が 2 MiB 以上増えれば前倒しトリムが発火し、
+    /// 2 MiB 未満の増分では連打しないこと (T46.2)。
     #[test]
-    fn adaptive_trim_triggers_on_high_free_heap_without_thrashing() {
+    fn adaptive_trim_triggers_on_rss_anon_growth_even_with_flat_fordblks() {
         let low = MallocInfo {
             arena: 8 << 20,
             used: 6 << 20,
@@ -481,27 +507,24 @@ mod tests {
             mmap: 0,
             mmap_blocks: 0,
         };
-        assert!(!should_trim_early(low, 0));
+        assert!(!should_trim_early(low, 30 << 20, 20 << 20));
 
-        // 4 MiB 超え (used より小さくても前倒し発火)
-        let over_4m = MallocInfo {
-            arena: 12 << 20,
-            used: 6 << 20,
-            free: 5 << 20,
+        // fordblks が 11.4 MiB で不変のまま停滞している状況を再現
+        let stalled_free = MallocInfo {
+            arena: 24 << 20,
+            used: 12 << 20,
+            free: 11_400_000,
             mmap: 0,
             mmap_blocks: 0,
         };
-        assert!(should_trim_early(over_4m, 0));
-        // 直前に 5 MiB でトリム済みなら、増分が 1 MiB 未満の間は連打しない
-        assert!(!should_trim_early(over_4m, 5 << 20));
-        // さらに 1 MiB 増えたら再発火する
-        let grew = MallocInfo {
-            free: 6 << 20,
-            ..over_4m
-        };
-        assert!(should_trim_early(grew, 5 << 20));
+        // 初回 (last_trimmed_rss_anon == 0) は即発火
+        assert!(should_trim_early(stalled_free, 20 << 20, 0));
+        // 直近トリム後から rss_anon 増分が 2 MiB 未満なら連打しない
+        assert!(!should_trim_early(stalled_free, 21 << 20, 20 << 20));
+        // fordblks 不変でも rss_anon が 2 MiB 以上増えたら発火
+        assert!(should_trim_early(stalled_free, 22 << 20, 20 << 20));
 
-        // 4 MiB 未満でも free > used (断片化率 > 50%) なら前倒し発火
+        // 4 MiB 未満でも free > used (断片化率 > 50%) なら rss_anon 増分で発火
         let fragmented = MallocInfo {
             arena: 5 << 20,
             used: 2 << 20,
@@ -509,6 +532,22 @@ mod tests {
             mmap: 0,
             mmap_blocks: 0,
         };
-        assert!(should_trim_early(fragmented, 0));
+        assert!(should_trim_early(fragmented, 12 << 20, 10 << 20));
+
+        // TrimStats::to_json() に adaptive_count が含まれること
+        let s = TrimStats {
+            count: 3,
+            skipped: 1,
+            last_at: Some(100),
+            last_returned_bytes: Some(2 << 20),
+            total_returned_bytes: 4 << 20,
+            last_us: Some(500),
+            adaptive_count: 2,
+        };
+        assert!(
+            s.to_json().ends_with(",\"adaptive_count\":2}"),
+            "{}",
+            s.to_json()
+        );
     }
 }

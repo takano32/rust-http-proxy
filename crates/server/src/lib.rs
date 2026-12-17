@@ -184,10 +184,20 @@ fn serve_inner(
     // 組み立ては要求で来たときと同じ関数で、**下の層 (`proxy-metrics`) から上の層を
     // 呼ばない**ためにここで預ける。書くかどうかを決めるのは `snapshots::configure`
     // (`PROXY_STATS_PERSIST=off` では呼ばれないので、預けても 1 ファイルも書かない)
+    let live_max_conns = Arc::new(AtomicUsize::new(config_of().max_conns));
     {
         let cfg = config_of();
+        if live_max_conns.load(Ordering::Relaxed) != cfg.max_conns {
+            live_max_conns.store(cfg.max_conns, Ordering::Relaxed);
+        }
+        if let Some(p) = park.as_ref() {
+            p.update_burst_limits(cfg.max_conns, cfg.burst_percent);
+        }
+        if let Some(p) = park.as_ref() {
+            p.update_burst_limits(cfg.max_conns, cfg.burst_percent);
+        }
         let workers = Arc::clone(&workers);
-        let max_conns = cfg.max_conns;
+        let max_conns = Arc::clone(&live_max_conns);
         endpoints::register_snapshot(endpoints::SnapshotSource {
             metrics: Arc::clone(&metrics),
             cache: Arc::clone(&cache),
@@ -196,12 +206,15 @@ fn serve_inner(
             build: BUILD,
             lite: cfg.lite,
             readonly: cfg.endpoints_readonly,
-            concurrency: Box::new(move || crate::metrics::Concurrency {
-                max_conns,
-                max_threads: workers.max_threads(),
-                live_threads: workers.live_count(),
-                idle_threads: workers.idle_count(),
-                queued_jobs: workers.queued(),
+            concurrency: Box::new(move || {
+                let (live_threads, idle_threads, queued_jobs) = workers.counts();
+                crate::metrics::Concurrency {
+                    max_conns: max_conns.load(Ordering::Relaxed),
+                    max_threads: workers.max_threads(),
+                    live_threads,
+                    idle_threads,
+                    queued_jobs,
+                }
             }),
         });
     }

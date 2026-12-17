@@ -1,6 +1,6 @@
 [package]
 name = "proxy-selfbench"
-version = "0.44.11"
+version = "0.46.80"
 edition = "2024"
 
 [lib]

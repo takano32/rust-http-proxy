@@ -45,7 +45,7 @@ fn the_sampler_skips_idle_seconds_but_rereads_when_threads_come_and_go() {
     );
     std::fs::remove_dir_all(dir.join("9")).unwrap();
     // 3. 読み飛ばした秒も 1 標本ぶん積む (状態の分布の分母が減らない)
-    let samples: u64 = s.pending.iter().map(|w| w.samples).sum();
+    let samples: u64 = s.pending.iter().map(|w| w.samples as u64).sum();
     assert_eq!(samples, 2 * s.prev.len() as u64);
     assert!(samples > s.prev.len() as u64);
     // 4. 要求が来た秒は読み直す
@@ -113,11 +113,11 @@ fn the_conn_cpu_is_split_by_the_state_of_the_connection_the_thread_holds() {
     let p = Profile::default();
     let mut s = Sampler::new(dir.clone(), 1);
     s.sample_unless_same_with(&p, None, Some(&table));
-    let tick = 1_000_000 / clock_tick();
+    let tick = (1_000_000 / clock_tick()) as u32;
     let (threads, _, _, split) = s.take();
     assert_eq!(split, [10 * tick, 20 * tick, 30 * tick]);
     assert_eq!(
-        split.iter().sum::<u64>(),
+        split.iter().sum::<u32>(),
         threads[1].cpu_us,
         "conn 役の CPU を割っただけ"
     );
@@ -242,30 +242,155 @@ fn sampler_reuses_maps_and_skips_read_dir_when_thread_count_matches() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 低負荷帯では 5 秒窓の中間ティックを間引き、窓末尾と高負荷時は必ず読む (T45.4)。
+/// 要求増分 0 かつ Serving/Reading 接続が無い完全アイドル秒だけ間引き、
+/// 1 要求でも通った秒や要求処理中・窓末尾は必ず読む (T46.1)。
 #[test]
-fn low_load_decimation_skips_intermediate_ticks_but_samples_window_end() {
-    use crate::profile::{LOW_LOAD_REQ_THRESHOLD, should_decimate};
+fn low_load_decimation_only_skips_fully_idle_intermediate_ticks() {
+    use crate::profile::should_decimate;
     let step = Duration::from_secs(1);
     let mut streak = 0u32;
-    // 初回低負荷ティックは基準を作るため読む
-    assert!(!should_decimate(step, 0, false, &mut streak));
-    // 2〜4 秒目の低負荷中間ティックは間引く
-    assert!(should_decimate(step, 1, false, &mut streak));
-    assert!(should_decimate(step, 4, false, &mut streak));
-    assert!(should_decimate(step, 0, false, &mut streak));
-    // 5 秒窓の末尾は低負荷でも必ず読む (`schedstat` / `conn_split` を欠損させない)
-    assert!(!should_decimate(step, 0, true, &mut streak));
-    // 次の窓の 1 秒目も低負荷が続いていれば間引く
-    assert!(should_decimate(step, 2, false, &mut streak));
-    // 高負荷 (閾値以上) になったら即座に間引きを解除して毎秒読む
-    assert!(!should_decimate(
-        step,
-        LOW_LOAD_REQ_THRESHOLD,
-        false,
-        &mut streak
-    ));
+    // 初回完全アイドルティックは基準を作るため読む
+    assert!(!should_decimate(step, 0, false, false, &mut streak));
+    // 2 秒目以降の完全アイドル中間ティックは間引く
+    assert!(should_decimate(step, 0, false, false, &mut streak));
+    // 1 要求でも通ったら間引きを即解除して 1 秒標本を維持する
+    assert!(!should_decimate(step, 1, false, false, &mut streak));
     assert_eq!(streak, 0);
+    // Serving/Reading 接続が残っていれば req_delta == 0 でも間引かない
+    assert!(!should_decimate(step, 0, true, false, &mut streak));
+    assert_eq!(streak, 0);
+    // 再び完全アイドル 2 ティック目で間引き、5 秒窓末尾は必ず読む
+    assert!(!should_decimate(step, 0, false, false, &mut streak));
+    assert!(should_decimate(step, 0, false, false, &mut streak));
+    assert!(!should_decimate(step, 0, false, true, &mut streak));
+}
+
+/// T46.1: 1 req/s と中継トンネルが混在する 5 秒窓で、間引きせず 1 秒標本を保つことで
+/// `conn_split.request` / `conn_split.relay` が真値 ±10% 以内に収まること。
+#[test]
+fn conn_split_request_and_relay_stay_within_ten_percent_at_one_req_per_sec() {
+    use crate::recent::ConnTable;
+    let dir = std::env::temp_dir().join(format!("t46-1-split-acc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |tid: u32, run_ns: u64| {
+        let d = dir.join(tid.to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!(
+                "{tid} (conn) S 1 1 0 0 -1 0 0 0 0 0 1 0 0 0 20 0 8 0 100 0
+"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("schedstat"),
+            format!(
+                "{run_ns} 0 1
+"
+            ),
+        )
+        .unwrap();
+    };
+    let table = ConnTable::new();
+    let now = Instant::now();
+    // tid 2 は中継用、tid 3 は 1 秒目だけ要求処理 (Serving)、2〜5 秒目は中継 (Relaying)
+    let c_relay = table.register(1, "192.0.2.1", now).unwrap();
+    c_relay.begin_tunnel("relay.example:443");
+    c_relay.set_tid(2);
+    let c_mix = table.register(2, "192.0.2.1", now).unwrap();
+    c_mix.set_tid(3); // 初期状態は Serving
+
+    let p = Profile::default();
+    let mut s = Sampler::new(dir.clone(), 1);
+    write(2, 10_000_000);
+    write(3, 10_000_000);
+    s.sample_unless_same_with_at(&p, None, Some(&table), false);
+    let _ = s.take();
+
+    let mut streak = 0u32;
+    let mut run2 = 10_000_000u64;
+    let mut run3 = 10_000_000u64;
+    // 5 秒窓: 各秒 1 req/s (`req_delta = 1`)。
+    // 1 秒目: tid 3 が Serving で 2,000 us、tid 2 が Relaying で 1,000 us
+    // 2〜5 秒目: tid 3 も Relaying へ遷移し、各秒 tid 2 が 1,000 us、tid 3 が 2,000 us
+    // 真値: request = 2,000 us, relay = 5*1,000 + 4*2,000 = 13,000 us
+    for sec in 1..=5u64 {
+        if sec == 2 {
+            c_mix.begin_tunnel("mix.example:443");
+        }
+        run2 += 1_000_000;
+        run3 += 2_000_000;
+        write(2, run2);
+        write(3, run3);
+        let end_of_window = sec == 5;
+        let dec = crate::profile::should_decimate(
+            Duration::from_secs(1),
+            1,
+            table.has_active_request(),
+            end_of_window,
+            &mut streak,
+        );
+        assert!(!dec, "1 req/s では間引かない");
+        s.sample_unless_same_with_at(&p, None, Some(&table), end_of_window);
+    }
+    let (_, _, _, split) = s.take();
+    let [req_us, relay_us, _idle_us] = split;
+    assert!((req_us as i64 - 2_000).abs() <= 200, "req_us={req_us}");
+    assert!(
+        (relay_us as i64 - 13_000).abs() <= 1_300,
+        "relay_us={relay_us}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// T46.24: `state == 'S'` で直近複数秒 `schedstat` 増分 0 の休眠スレッドは中間ティックで
+/// `schedstat` 読みを省き、5 秒窓末尾 (`end_of_window`) で必ず読み直して誤差 0 で回収すること。
+#[test]
+fn sleeping_thread_skips_intermediate_schedstat_and_catches_up_at_window_end() {
+    let dir = std::env::temp_dir().join(format!("t46-24-sched-skip-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |ticks: u64, run_ns: u64, delay_ns: u64| {
+        let d = dir.join("2");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("stat"),
+            format!(
+                "2 (conn) S 1 1 0 0 -1 0 0 0 0 0 {ticks} 0 0 0 20 0 8 0 100 0
+"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            d.join("schedstat"),
+            format!(
+                "{run_ns} {delay_ns} 1
+"
+            ),
+        )
+        .unwrap();
+    };
+    let p = Profile::default();
+    let mut s = Sampler::new(dir.clone(), 1);
+    write(1, 5_000_000, 1_000_000);
+    // 1〜3 秒目: 増分 0 が続いて `zero_sched_streak` が閾値に達する
+    for _ in 0..3 {
+        s.sample_unless_same_with_at(&p, None, None, false);
+    }
+    let _ = s.take();
+    // 4 秒目 (中間ティック): schedstat が 500 us + delay 200 us 動いても、stat ticks 不変の休眠中はスキップされる
+    write(1, 5_500_000, 1_200_000);
+    s.sample_unless_same_with_at(&p, None, None, false);
+    assert_eq!(
+        s.pending[ROLE_CONN].cpu_us, 0,
+        "中間ティックは schedstat 読みを省く"
+    );
+    // 5 秒目 (窓末尾): `end_of_window == true` で必ず読み直し、累計差 500 us / 200 us を漏れなく回収する
+    s.sample_unless_same_with_at(&p, None, None, true);
+    let (threads, _, run_delay, _) = s.take();
+    assert_eq!(threads[ROLE_CONN].cpu_us, 500);
+    assert_eq!(run_delay.unwrap()[ROLE_CONN], 200);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `repeat_or_sample` は初回のみ `/proc` を読み、2 回目以降は `/proc` に触れずに前回の標本を積む (T45.4)。
@@ -290,13 +415,13 @@ fn repeat_or_sample_avoids_proc_reads_after_first_sample() {
     let p = Profile::default();
     let mut s = Sampler::new(dir.clone(), 1);
     // 初回は読む
-    s.repeat_or_sample(&p, 1, None);
+    s.repeat_or_sample(&p, 1, None, false);
     assert_eq!(s.skipped, 0);
     assert_eq!(s.prev.len(), 1);
     assert_eq!(p.cpu_source(), "schedstat");
     // 2 回目以降はディレクトリを消してもエラーにならず前回の状態を積む (= `/proc` を読んでいない)
     let _ = std::fs::remove_dir_all(&dir);
-    s.repeat_or_sample(&p, 2, None);
+    s.repeat_or_sample(&p, 2, None, false);
     assert_eq!(s.skipped, 1);
     assert_eq!(s.pending[0].samples, 2);
     assert_eq!(p.cpu_source(), "schedstat");

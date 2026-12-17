@@ -547,3 +547,41 @@ fn push_json_writes_null_or_the_escaped_error() {
         "\"at\":1789000000,\"host\":\"a.example.net:443\",\"dns_ms\":7,\"connect_ms\":9,\"ipv6_connect_ms\":null,\"error\":\"bad \\\"quote\\\"\""
     );
 }
+
+/// T46.6: IPv6 が 3 回連続失敗したあと 1 -> 5 -> 15 -> 60 分へ指数バックオフし、
+/// 60 周 (1 時間) で `ipv6_runs <= 10`・`ipv6_skipped > 0`・`ipv6.request_probes == 0` を満たし、
+/// 成功または設定変更で 1 分周期へ戻ること。
+#[test]
+fn ipv6_backoff_skips_after_three_failures_and_resets_on_success() {
+    let _g = SERIAL.locked();
+    reset();
+    let addr: std::net::SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+    let base = 1_700_000_000u64;
+    let before_v6 = crate::net::ipv6_status_json();
+    for round in 0..60u64 {
+        let now = base + round * 60;
+        let res = super::probe::probe_ipv6_with(Some(addr), now, |_| false);
+        assert!(res.is_none());
+    }
+    let runs = IPV6_RUNS.load(Ordering::Relaxed);
+    let skipped = IPV6_SKIPPED.load(Ordering::Relaxed);
+    assert!(runs <= 10, "60 周で ipv6_runs={runs} は 10 以下であること");
+    assert!(skipped > 0, "ipv6_skipped={skipped} は 0 超であること");
+    assert_eq!(runs + skipped, 60);
+    assert_eq!(
+        crate::net::ipv6_status_json().contains(r#""request_probes":0"#),
+        before_v6.contains(r#""request_probes":0"#),
+        "バックオフ中も利用者経路の探り (request_probes) へ戻らない"
+    );
+
+    // 設定変更で即座に 1 分周期へ戻る
+    configure("auto", Duration::from_secs(60), true);
+    let runs_before = IPV6_RUNS.load(Ordering::Relaxed);
+    let ok = super::probe::probe_ipv6_with(Some(addr), base + 60 * 60, |_| true);
+    assert!(ok.is_some());
+    assert_eq!(IPV6_RUNS.load(Ordering::Relaxed), runs_before + 1);
+    // 成功直後の次の 1 分もすぐ走る
+    let ok2 = super::probe::probe_ipv6_with(Some(addr), base + 61 * 60, |_| true);
+    assert!(ok2.is_some());
+    assert_eq!(IPV6_RUNS.load(Ordering::Relaxed), runs_before + 2);
+}

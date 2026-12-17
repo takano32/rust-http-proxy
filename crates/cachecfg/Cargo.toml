@@ -1,6 +1,6 @@
 [package]
 name = "proxy-cachecfg"
-version = "0.36.33"
+version = "0.46.80"
 edition = "2024"
 
 [lib]

@@ -65,6 +65,110 @@ fn client_wants_fresher(cache_control: &str, entry: &CachedResponse, now: u64) -
             .is_some_and(|n| entry.ttl_left(now) < n)
 }
 
+/// キャッシュ参照の前処理で求めた入力値 (T46.73)。
+struct LookupInput {
+    key: CacheKey,
+    now: u64,
+    cache_on: bool,
+    lookup_allowed: bool,
+    store_allowed: bool,
+    force_revalidate: bool,
+    only_if_cached: bool,
+    client_conditional: bool,
+}
+
+/// キャッシュ参照に使う鍵・時刻・要求ディレクティブの判定をまとめて作る (T46.73)。
+#[inline]
+fn prepare_lookup(x: &Exchange<'_>) -> LookupInput {
+    let cache = x.cache;
+    let req = x.ctx.req;
+    let cache_on = cache.enabled();
+    let (key, client_no_store, force_revalidate, only_if_cached, now) = if cache_on {
+        let variant = freshness::accept_encoding_variant(req.accept_encoding.as_deref());
+        (
+            cache_key_variant("GET", x.ctx.url, &variant),
+            freshness::has_directive(&req.cache_control, "no-store"),
+            freshness::has_directive(&req.cache_control, "no-cache")
+                || freshness::directive_value(&req.cache_control, "max-age") == Some(0),
+            freshness::has_directive(&req.cache_control, "only-if-cached"),
+            cache.now(),
+        )
+    } else {
+        (CacheKey(0), false, false, false, 0)
+    };
+    let lookup_allowed = cache_on
+        && (x.is_get || x.ctx.head_only)
+        && !req.authorization
+        && !client_no_store
+        && x.req_framing == body::Framing::None;
+    let store_allowed = lookup_allowed && x.is_get && req.range.is_none();
+    let client_conditional = req.if_none_match.is_some() || req.if_modified_since.is_some();
+    LookupInput {
+        key,
+        now,
+        cache_on,
+        lookup_allowed,
+        store_allowed,
+        force_revalidate,
+        only_if_cached,
+        client_conditional,
+    }
+}
+
+/// 保存済みの表現を調べ、新鮮なら HIT、猶予内なら REFRESHING で即返却し、
+/// そうでなければ再検証用の stale / client_cond_entry を `cs` にセットする (T46.37, T46.73)。
+#[inline]
+fn check_stored<'c>(
+    x: &mut Exchange<'c>,
+    client: &mut ClientWriter<'_>,
+    reader: &mut ClientReader<'_>,
+    cs: &mut CacheState<'c>,
+    input: &mut LookupInput,
+) -> Stage<()> {
+    let cache = x.cache;
+    let req = x.ctx.req;
+    let conn_id = x.ctx.conn_id;
+    let req_framing = x.req_framing;
+    let Some((entry, source)) = cache.get(input.key, conn_id) else {
+        return Ok(());
+    };
+    cache.remember_variant(x.ctx.url, input.key);
+    if !input.force_revalidate
+        && !req.cache_control.is_empty()
+        && client_wants_fresher(&req.cache_control, &entry, input.now)
+    {
+        input.force_revalidate = true;
+    }
+    if entry.is_fresh(input.now) && !input.force_revalidate {
+        body::drain(reader, req_framing)?;
+        let ttl_left = entry.ttl_left(input.now);
+        // 既に取得した `now` をそのまま渡し、重複の `cache.now()` 呼び出しを省く (T46.37)
+        return finished(serve_cached(
+            client, entry, source, "HIT", ttl_left, input.now, &x.ctx,
+        ));
+    }
+    if !input.client_conditional {
+        if !input.force_revalidate
+            && try_refreshing(x, input.key, input.now, &entry, cs.cfg.grace.as_secs())
+        {
+            body::drain(reader, req_framing)?;
+            return finished(serve_cached(
+                client,
+                entry,
+                source,
+                "REFRESHING",
+                0,
+                input.now,
+                &x.ctx,
+            ));
+        }
+        cs.stale = Some((entry, source));
+    } else if entry.meta.validators {
+        cs.client_cond_entry = Some(entry);
+    }
+    Ok(())
+}
+
 /// キャッシュを参照する。保存から返せたらそこで終わり ([`done`])、そうでなければオリジンへ行くための状態を
 /// `cs` ([`CacheState::new`] で作った出力欄) に書く (大きな構造体を戻り値で運ぶ写しを避ける。T34.8)。
 #[inline]
@@ -74,105 +178,23 @@ pub(super) fn consult<'c>(
     reader: &mut ClientReader<'_>,
     cs: &mut CacheState<'c>,
 ) -> Stage<()> {
-    let cache = x.cache;
-    let req = x.ctx.req;
-    let conn_id = x.ctx.conn_id;
-    let req_framing = x.req_framing;
-    let cfg = cs.cfg;
-    // キャッシュ無効時は鍵の生成も鮮度判定もしない (素通しの経路を最短にする)
-    let cache_on = cache.enabled();
-    let (key, client_no_store, mut force_revalidate, only_if_cached, now) = if cache_on {
-        let variant = freshness::accept_encoding_variant(req.accept_encoding.as_deref());
-        (
-            cache_key_variant("GET", x.ctx.url, &variant),
-            freshness::has_directive(&req.cache_control, "no-store"),
-            freshness::has_directive(&req.cache_control, "no-cache")
-                || freshness::directive_value(&req.cache_control, "max-age") == Some(0),
-            // `only-if-cached` (RFC 9111 §5.2.1.7。T28.10): 保存から返せなければ 504
-            freshness::has_directive(&req.cache_control, "only-if-cached"),
-            // 「いま」は注入された時計から (T35.1)
-            cache.now(),
-        )
-    } else {
-        (CacheKey(0), false, false, false, 0)
-    };
-    // 本文付きの GET は本文でも意味が変わりうるのでキャッシュしない
-    let lookup_allowed = cache_on
-        && (x.is_get || x.ctx.head_only)
-        && !req.authorization
-        && !client_no_store
-        && req_framing == body::Framing::None;
-    let store_allowed = lookup_allowed && x.is_get && req.range.is_none();
-    let client_conditional = req.if_none_match.is_some() || req.if_modified_since.is_some();
-
-    // 期限切れの保存済みの表現 (`cs.stale`) と、クライアント自身の条件付き要求のときの期限切れの
-    // 保存済みの表現 (`cs.client_cond_entry`。T29.6) は出力欄へ直に書く
-    if lookup_allowed {
-        if let Some((entry, source)) = cache.get(key, conn_id) {
-            cache.remember_variant(x.ctx.url, key);
-            // 要求の `max-age=N` (N > 0) と `min-fresh=N` (RFC 9111 §5.2.1.1・§5.2.1.3。T28.10):
-            // 保存から N 秒より古い・期限まで N 秒ない表現は、そのままでは返さず再検証する
-            // (`max-age=0` と同じ扱い)。今までは見ずに HIT にしていた。`Cache-Control` の無い要求は
-            // 空文字の判定 1 回だけ
-            if !force_revalidate
-                && !req.cache_control.is_empty()
-                && client_wants_fresher(&req.cache_control, &entry, now)
-            {
-                force_revalidate = true;
-            }
-            if entry.is_fresh(now) && !force_revalidate {
-                body::drain(reader, req_framing)?;
-                let ttl_left = entry.ttl_left(now);
-                return finished(serve_cached(
-                    client,
-                    entry,
-                    source,
-                    "HIT",
-                    ttl_left,
-                    cache.now(),
-                    &x.ctx,
-                ));
-            }
-            // クライアント自身の条件付き要求は、そのままオリジンに判断させる
-            if !client_conditional {
-                // 期限切れ直後 (grace 内) なら、すぐ返して裏で再検証する (stale-while-revalidate)
-                // 数えるのは `refresh::spawn` (始めたら `stale_served`、進行中なら
-                // `stale_during_revalidation`。T39.6)
-                if !force_revalidate && try_refreshing(x, key, now, &entry, cfg.grace.as_secs()) {
-                    body::drain(reader, req_framing)?;
-                    return finished(serve_cached(
-                        client,
-                        entry,
-                        source,
-                        "REFRESHING",
-                        0,
-                        cache.now(),
-                        &x.ctx,
-                    ));
-                }
-                cs.stale = Some((entry, source));
-            } else if entry.meta.validators {
-                // オリジンの 304 で保存済みの表現も延ばせるように持っておく (T29.6)。
-                // `stale` には入れない (条件はクライアントのものをそのまま送り、stale も配らない)
-                cs.client_cond_entry = Some(entry);
-            }
-        }
-    } else if cache_on {
+    let mut input = prepare_lookup(x);
+    if input.lookup_allowed {
+        check_stored(x, client, reader, cs, &mut input)?;
+    } else if input.cache_on {
         log_debug!(
-            Some(conn_id),
+            Some(x.ctx.conn_id),
             "cache BYPASS (method={} auth={} cc='{}')",
             x.ctx.method,
-            req.authorization,
-            req.cache_control
+            x.ctx.req.authorization,
+            x.ctx.req.cache_control
         );
     }
 
-    // `only-if-cached` で保存から返せなかった (無い・古い・保存できない要求): オリジンへは行かずに 504
-    // (RFC 9111 §5.2.1.7。T28.10)。今まではオリジンへ行っていた
-    if only_if_cached {
-        body::drain(reader, req_framing)?;
+    if input.only_if_cached {
+        body::drain(reader, x.req_framing)?;
         log_debug!(
-            Some(conn_id),
+            Some(x.ctx.conn_id),
             "only-if-cached and no usable stored response: 504"
         );
         write_error(client, 504, "Gateway Timeout")?;
@@ -180,26 +202,19 @@ pub(super) fn consult<'c>(
         return done(false);
     }
 
-    // 保存されないと分かっている鍵 (T11.9) は 1 回だけ見て、入場制御と合流の両方に使う (T28.13)。
-    // その鍵は前に見ているので、入場制御に通しても「2 回目」で通る (門番の表を引かずに済ませる)
-    let known_unstored = store_allowed && cs.stale.is_none() && !cache.may_coalesce(key, now);
-
-    // ---- 入場制御: 層が埋まっているとき、初めて見た URL は保存しない (2 回目から) ----
-    let store_allowed = store_allowed && (cs.stale.is_some() || known_unstored || cache.admit(key));
-
-    // ---- 同時ミスの合流: 同じキーを誰かが取得中なら、その保存完了を待ってキャッシュから返す ----
-    // **保存されないと分かっている URL では合流しない** (T11.9)。待っても保存されないので、
-    // 起きてから結局自分でオリジンへ行くことになり、待ち損 (`futex` 1.76 回/要求) だけが残る。
-    // 初めて見る URL では今までどおり合流する
+    let known_unstored =
+        input.store_allowed && cs.stale.is_none() && !x.cache.may_coalesce(input.key, input.now);
+    let store_allowed =
+        input.store_allowed && (cs.stale.is_some() || known_unstored || x.cache.admit(input.key));
     if store_allowed && cs.stale.is_none() && !known_unstored {
-        coalesce(x, client, reader, cs, key)?;
+        coalesce(x, client, reader, cs, input.key)?;
     }
-    cs.key = key;
-    cs.now = now;
-    cs.cache_on = cache_on;
-    cs.lookup_allowed = lookup_allowed;
+    cs.key = input.key;
+    cs.now = input.now;
+    cs.cache_on = input.cache_on;
+    cs.lookup_allowed = input.lookup_allowed;
     cs.store_allowed = store_allowed;
-    cs.force_revalidate = force_revalidate;
+    cs.force_revalidate = input.force_revalidate;
     Ok(())
 }
 
@@ -244,7 +259,7 @@ fn try_refreshing(
             &x.origin,
             key,
             x.ctx.url,
-            entry.head.clone(),
+            entry.head.to_vec(),
             x.ctx.req.accept_encoding.clone(),
         ) != refresh::Refresh::NotStarted
 }
@@ -303,7 +318,7 @@ mod tests {
     fn entry(stored_at: u64, expires_at: u64) -> CachedResponse {
         let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
         CachedResponse {
-            head: wire[..wire.len() - 2].to_vec(),
+            head: wire[..wire.len() - 2].to_vec().into(),
             size: wire.len() as u64,
             body: Body::Memory {
                 data: Arc::new(wire.to_vec()),

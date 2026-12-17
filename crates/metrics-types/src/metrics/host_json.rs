@@ -16,7 +16,15 @@ use super::HostStats;
 /// 全ホストを出すため。形が 2 つに分かれると `scripts/status-diff.py` が両方を
 /// 読めなくなるので、組み立てはこの 1 か所に置く。
 pub fn stats_json(s: &HostStats, detail: bool) -> String {
-    let mut out = format!(
+    let mut out = String::with_capacity(if detail { 384 } else { 256 });
+    push_stats_json(&mut out, s, detail);
+    out
+}
+
+/// [`stats_json`] を直接 `out` へ書き込む版 (T46.61)。
+pub fn push_stats_json(out: &mut String, s: &HostStats, detail: bool) {
+    let _ = write!(
+        out,
         "\"requests\":{},\"hits\":{},\"misses\":{},\"bypass\":{},\"errors\":{},\"blocked\":{},\"bytes\":{},\"bytes_in\":{},\"bytes_out\":{},\"timed\":{},\"avg_ms\":{:.1},\"p50_ms\":{:.1},\"p95_ms\":{:.1},\"max_ms\":{},\"last_seen\":{}",
         s.requests,
         s.hits,
@@ -75,7 +83,6 @@ pub fn stats_json(s: &HostStats, detail: bool) -> String {
         // **末尾に足した**ので既存の鍵の順は変わらない
         let _ = write!(out, ",\"syn_retrans\":{}", s.syn_retrans);
     }
-    out
 }
 
 #[cfg(test)]

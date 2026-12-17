@@ -38,6 +38,7 @@ pub fn spawn_every(
     tick.run(&metrics, &cache);
     thread::Builder::new()
         .name("history".into())
+        .stack_size(512 * 1024)
         .spawn(move || {
             loop {
                 thread::sleep(interval);
@@ -47,17 +48,48 @@ pub fn spawn_every(
         .expect("spawn history thread")
 }
 
-/// 変化がない 5 秒窓 (要求増分 0・転送増分 0・接続数 0・エラー 0) かを判定する (T45.5)。
+/// `/proc/self/fd` 全走査の間引き間隔 (秒。T46.5: 15〜30 秒)。
+const FD_SCAN_INTERVAL_SECS: u64 = 15;
+
+/// `/proc/self/fd` 全走査の結果キャッシュ (T46.5)。
+#[derive(Default)]
+struct FdCache {
+    last_scan_at: Option<u64>,
+    fds: u64,
+    max_fds: u64,
+}
+
+impl FdCache {
+    fn get_or_scan(
+        &mut self,
+        now: u64,
+        mut scan: impl FnMut() -> Option<(u64, u64)>,
+    ) -> (u64, u64) {
+        let due = self
+            .last_scan_at
+            .is_none_or(|prev| now.saturating_sub(prev) >= FD_SCAN_INTERVAL_SECS);
+        if due {
+            if let Some((fds, max_fds)) = scan() {
+                self.fds = fds;
+                self.max_fds = max_fds;
+            }
+            self.last_scan_at = Some(now);
+        }
+        (self.fds, self.max_fds)
+    }
+}
+
+/// 変化がない 5 秒窓 (要求増分 0・転送増分 0・エラー 0・接続/転送標本 0) かを判定する (T45.5 / T46.5)。
+///
+/// 通信の無いアイドル keep-alive トンネル (`active > 0`) が残っていても、
+/// 5 秒間の増分・エラー・新規確立/転送が全て 0 ならアイドル窓として扱う。
 fn is_idle_window(sample: &Sample, has_prev: bool) -> bool {
     has_prev
         && sample.requests_delta == 0
         && sample.bytes_delta == 0
-        && sample.active == 0
-        && sample.active_peak == 0
         && sample.errors == 0
         && sample.connect.count == 0
         && sample.forward.count == 0
-        && sample.dns_misses == 0
 }
 
 /// `history` スレッドの 1 周 (T34.37 で `spawn_every` の閉包から名前の付く段に割った)。
@@ -74,6 +106,8 @@ struct Tick {
     had_active: bool,
     /// 直前に `slo::observe_destinations` を更新した時間バケット (`t / 3600`。T45.5)
     last_slo_hour: u64,
+    /// `/proc/self/fd` 全走査の間引きキャッシュ (T46.5)
+    fd_cache: FdCache,
     store: Option<Arc<crate::persist::Store>>,
 }
 
@@ -84,6 +118,7 @@ impl Tick {
             totals: None,
             had_active: false,
             last_slo_hour: 0,
+            fd_cache: FdCache::default(),
             store,
         }
     }
@@ -139,7 +174,7 @@ impl Tick {
     /// 5 秒の標本を取り、通算を標本化した 2 列 (`requests` / `bytes`) の**区間の値**を埋める
     /// (T15.0)。既存の 2 列はそのまま残し、隣に足す
     fn sample(&mut self, metrics: &Metrics, cache: &Cache) -> Sample {
-        let mut sample = take_sample(metrics, cache);
+        let mut sample = take_sample_with_fd_cache(metrics, cache, &mut self.fd_cache);
         if let Some((requests, bytes)) = self.totals {
             sample.requests_delta = sample.requests.saturating_sub(requests);
             sample.bytes_delta = sample.bytes.saturating_sub(bytes);
@@ -232,12 +267,19 @@ fn persist(
 /// 下の層 (`proxy-metrics-window`) に居て、[`Metrics`] は 1 つ上のクレートに居る。
 /// 読むのは `Metrics` の原子 6 本と区間の合計、キャッシュの使用量、`/proc` の 3 つ。
 pub fn take_sample(metrics: &Metrics, cache: &Cache) -> Sample {
+    let mut fd_cache = FdCache::default();
+    take_sample_with_fd_cache(metrics, cache, &mut fd_cache)
+}
+
+fn take_sample_with_fd_cache(metrics: &Metrics, cache: &Cache, fd_cache: &mut FdCache) -> Sample {
+    let now = now_epoch();
     let (mem_used, _) = cache.mem_usage();
     let (disk_used, _) = cache.disk_usage();
     let active = metrics.active_connections.load(Ordering::Relaxed);
     let iv = metrics.take_interval();
-    // `/proc` を読むのは 5 秒の標本のときだけ (要求ごとには読まない)
-    let (threads, fds, max_fds) = process_counts();
+    // `/proc` を読むのは 5 秒の標本のときだけ。`/proc/self/fd` の全走査は 15 秒ごとに間引く (T46.5)
+    let threads = crate::sysinfo::process_threads().unwrap_or(0);
+    let (fds, max_fds) = fd_cache.get_or_scan(now, crate::sysinfo::process_fds);
     // 瞬間値を 1 回だけ読む (平均・最大・合計の 3 列に同じ値を入れる。T16.0)
     let dns_warm = crate::dns::warm_count() as u64;
     // カーネルと cgroup の窓 (`/proc/net`・cgroup・PSI) もこの標本のときだけ進める (T14.12)
@@ -305,14 +347,6 @@ pub fn take_sample(metrics: &Metrics, cache: &Cache) -> Sample {
     }
 }
 
-/// プロセス全体のスレッド数 / 開いている記述子の数 / その上限。
-/// **5 秒の標本のときだけ**呼ぶこと (`/proc` を 2 つ読み、ディレクトリを 1 つ数える)。
-fn process_counts() -> (u64, u64, u64) {
-    let threads = crate::sysinfo::process_threads().unwrap_or(0);
-    let (fds, max_fds) = crate::sysinfo::process_fds().unwrap_or((0, 0));
-    (threads, fds, max_fds)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,8 +396,25 @@ mod tests {
             "要求増分があれば非アイドル"
         );
         assert!(
-            !is_idle_window(&Sample { active: 1, ..idle }, true),
-            "アクティブ接続があれば非アイドル"
+            is_idle_window(
+                &Sample {
+                    active: 1,
+                    active_peak: 2,
+                    ..idle
+                },
+                true
+            ),
+            "T46.5: 増分・エラー・新規確立 0 のアイドル keep-alive 接続はアイドル扱い"
+        );
+        assert!(
+            !is_idle_window(&Sample { errors: 1, ..idle }, true),
+            "エラーがあれば非アイドル"
+        );
+        let mut with_connect = idle;
+        with_connect.connect.count = 1;
+        assert!(
+            !is_idle_window(&with_connect, true),
+            "新規確立があれば非アイドル"
         );
 
         let metrics = Arc::new(Metrics::new());
@@ -374,5 +425,33 @@ mod tests {
             tick.run(&metrics, &cache);
         }
         assert_eq!(metrics.history.len(), 3, "5 秒標本の連続性を保つ");
+    }
+
+    /// T46.5: `/proc/self/fd` 全走査は 15 秒ごとに間引かれ、間の 5 秒ティックはキャッシュを返す。
+    #[test]
+    fn fd_scan_is_decimated_to_fifteen_seconds() {
+        let mut cache = FdCache::default();
+        let mut scans = 0u64;
+        let r0 = cache.get_or_scan(1_000, || {
+            scans += 1;
+            Some((42, 4096))
+        });
+        let r1 = cache.get_or_scan(1_005, || {
+            scans += 1;
+            Some((99, 4096))
+        });
+        let r2 = cache.get_or_scan(1_010, || {
+            scans += 1;
+            Some((99, 4096))
+        });
+        let r3 = cache.get_or_scan(1_015, || {
+            scans += 1;
+            Some((50, 4096))
+        });
+        assert_eq!(scans, 2, "t=1000 と t=1015 の 2 回だけ走査される");
+        assert_eq!(r0, (42, 4096));
+        assert_eq!(r1, (42, 4096));
+        assert_eq!(r2, (42, 4096));
+        assert_eq!(r3, (50, 4096));
     }
 }

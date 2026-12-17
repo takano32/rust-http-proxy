@@ -135,12 +135,21 @@ pub struct Event {
 impl Event {
     /// `/events` の 1 要素。
     pub fn to_json(&self) -> String {
-        format!(
+        let mut out = String::with_capacity(128);
+        self.push_json(&mut out);
+        out
+    }
+
+    /// `/events` の 1 要素を直接 `out` へ書き込む (T46.61)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        let _ = write!(
+            out,
             "{{\"at\":{},\"kind\":\"{}\",\"text\":\"{}\"}}",
             self.at,
             self.kind.name(),
             crate::json::escape(&self.text)
-        )
+        );
     }
 }
 

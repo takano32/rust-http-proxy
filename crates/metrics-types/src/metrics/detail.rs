@@ -42,6 +42,8 @@ pub struct Detail {
     /// 常に `false`。IP リテラル宛ての CONNECT (T14.7 の `literal_targets`) は
     /// 必ず食い違うので、domain fronting と「宛先を IP で書くクライアント」の両方が入る
     pub sni_mismatch: bool,
+    /// IP リテラル宛て CONNECT で SNI を覗けたか (T46.22)。
+    pub sni_ip_literal: bool,
     /// この接続を確立するまでに **SYN を送り直した回数** (T14.46)。
     ///
     /// 確立した直後に `getsockopt(TCP_INFO)` を 1 回読んだ `tcpi_total_retrans` で

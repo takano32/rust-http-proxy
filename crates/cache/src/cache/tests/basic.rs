@@ -447,3 +447,54 @@ fn prune_variants_batch_retains_live_l1_and_l2_entries_over_4096() {
     assert_eq!(cache.invalidate(live_l1_url, 1), 1);
     assert_eq!(cache.invalidate(live_l2_url, 1), 1);
 }
+
+/// GET + HEAD の `gzip`/`br` バリアント混在状態に対する `invalidate` 後に両層とも残存 0 件になる (T46.51)。
+#[test]
+fn invalidate_removes_get_and_head_gzip_br_variants() {
+    let cache = fresh("shp-test-invalidate-get-head-ae", MIB, MIB);
+    let url = "http://example.com/vary-ae";
+    let keys = [
+        cache_key("GET", url),
+        cache_key("HEAD", url),
+        crate::cache::cache_key_variant("GET", url, "gzip"),
+        crate::cache::cache_key_variant("GET", url, "br"),
+        crate::cache::cache_key_variant("HEAD", url, "gzip"),
+        crate::cache::cache_key_variant("HEAD", url, "br"),
+    ];
+    for k in keys {
+        cache.put(k, url, wire(b"v"), Duration::from_secs(60), 1);
+    }
+    assert_eq!(cache.mem_usage().1, 6);
+    assert_eq!(cache.disk_usage().1, 6);
+    assert_eq!(cache.invalidate(url, 1), 6);
+    assert_eq!(cache.mem_usage().1, 0);
+    assert_eq!(cache.disk_usage().1, 0);
+    for k in keys {
+        assert!(cache.get(k, 1).is_none());
+    }
+}
+
+/// L1 ヒット時・L2→L1 昇格時に `CachedResponse.head` は本文の `Arc` を共有し複製しない (T46.52)。
+#[test]
+fn l1_hit_and_promotion_share_head_arc_without_copy() {
+    let cache = fresh("shp-test-zero-copy-head", MIB, 4 * MIB);
+    let url = "http://example.com/zc";
+    let key = cache_key("GET", url);
+    cache.put(key, url, wire(b"hello"), Duration::from_secs(60), 1);
+
+    let (resp, src) = cache.get(key, 1).expect("L1 hit");
+    assert_eq!(src, CacheSource::Memory);
+    let Body::Memory { data, .. } = &resp.body else {
+        panic!("expected memory body");
+    };
+    assert_eq!(resp.head.as_slice().as_ptr(), data.as_ptr());
+
+    // L1 から消して L2→L1 昇格経路も検証
+    cache.mem.remove(key);
+    let (resp2, src2) = cache.get(key, 1).expect("L2 promoted hit");
+    assert_eq!(src2, CacheSource::Disk);
+    let Body::Memory { data: data2, .. } = &resp2.body else {
+        panic!("expected promoted memory body");
+    };
+    assert_eq!(resp2.head.as_slice().as_ptr(), data2.as_ptr());
+}

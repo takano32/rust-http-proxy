@@ -27,7 +27,7 @@ mod write_response_tests;
 pub use not_modified::{merge_not_modified, with_set_cookies};
 #[cfg(test)]
 use request::sanitize_and_inject_headers;
-pub use request::write_request_headers;
+pub use request::{write_request_headers, write_request_headers_with_max_forwards};
 pub use response::{ResponseHead, line_named, sanitize_response_head, write_response_head};
 pub use view::{response_lines, response_names, response_pairs, response_value};
 

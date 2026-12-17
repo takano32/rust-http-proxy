@@ -113,7 +113,9 @@ pub(crate) const DNS_MIN_MISSES: u64 = 3;
 ///
 /// 単発の遅い権威応答 (1 回 1,319 ms + 速い 2 回 35 ms・23 ms) で平均と合計の閾を
 /// 越えてしまう誤検知を防ぎつつ、本当にリゾルバが遅い窓では確実に立てる。
-pub(crate) const DNS_MIN_SLOW_MISSES: u64 = 3;
+pub(crate) const DNS_MIN_SLOW_MISSES: u64 = 5;
+/// (2) かつ、成功した Web ミスのうち 100 ms 以上の遅いミスがこの割合 (%) 以上のときだけ (T46.13)。
+pub(crate) const DNS_MIN_SLOW_RATIO_PCT: u64 = 30;
 /// (2) かつ、5 分の窓のミスの**合計**がこの ms 以上のときだけ (T22.2)。
 ///
 /// T21.3 (serve-stale) で `expired` のミスが減り、窓に残るのは初めて引く名前 (`cold`) の
@@ -304,6 +306,26 @@ pub(crate) struct Counters {
     /// canary の名前解決の中央値 (ms。直近 [`BASE_SECS`] 秒。T17.1)。
     /// `None` = canary が `off` か、窓に 1 回も無い
     pub canary_dns_p50_ms: Option<u64>,
+    /// 直近の canary 名前解決時間 (ms。T46.13)。`None` = `off` か未計測
+    pub canary_dns_latest_ms: Option<u64>,
+    /// DNS キャッシュの `cold` / `expired` ミス累計 (T46.13)
+    pub dns_cold_misses: u64,
+    pub dns_expired_misses: u64,
+}
+
+/// `dns::status_json()` の `misses_by_kind` から `cold` / `expired` の累計を読む (T46.13)。
+pub(crate) fn parse_dns_misses_by_kind(json: &str) -> (u64, u64) {
+    fn extract(s: &str, key: &str) -> u64 {
+        let Some(pos) = s.find(key) else { return 0 };
+        let rest = &s[pos + key.len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse().unwrap_or(0)
+    }
+    let Some(pos) = json.find(r#""misses_by_kind":{"#) else {
+        return (0, 0);
+    };
+    let sub = &json[pos..];
+    (extract(sub, r#""cold":"#), extract(sub, r#""expired":"#))
 }
 
 impl Counters {
@@ -314,6 +336,9 @@ impl Counters {
         let k = crate::kernel::latest().unwrap_or_default();
         // 直近の 5 秒の窓の上位スレッド 1 本 (`--lite` と標本が無い窓では tid 0)
         let top = metrics.profile.recent_totals(0, 1).threads_top[0];
+        let (dns_cold_misses, dns_expired_misses) =
+            parse_dns_misses_by_kind(&crate::dns::status_json());
+        let canary_on = crate::canary::mode() != crate::canary::Mode::Off;
         Counters {
             t: s.t,
             // 標本が既に持っている (`/history` の列。T14.2)
@@ -330,11 +355,18 @@ impl Counters {
             cpu_top_role: top.role,
             uptime_secs: metrics.start_time.elapsed().as_secs(),
             // 窓は 5 秒 × 720 行を 1 回舐めるだけ。`off` に切り替えたあとは古い行を見ない
-            canary_dns_p50_ms: if crate::canary::mode() == crate::canary::Mode::Off {
-                None
-            } else {
+            canary_dns_p50_ms: if canary_on {
                 crate::canaryhist::dns_p50_ms(s.t.saturating_sub(BASE_SECS), s.t)
+            } else {
+                None
             },
+            canary_dns_latest_ms: if canary_on {
+                crate::canary::last().map(|p| p.dns_ms)
+            } else {
+                None
+            },
+            dns_cold_misses,
+            dns_expired_misses,
         }
     }
 }

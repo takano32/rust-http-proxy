@@ -92,6 +92,7 @@ fn apply_runtime_knobs(config: &Config) {
     net::set_stagger(config.he_stagger);
     // 続けて時間切れになった宛先を待たずに断る長さ (T36.8。再読込でも当て直す)
     net::set_connect_negative(config.connect_negative);
+    net::set_connect_negative_nonweb_strikes(config.connect_negative_nonweb_strikes);
     proxy_server::dns::set_ttl(config.dns_ttl);
     proxy_server::dns::set_negative_ttl(config.dns_negative);
     proxy_server::dns::set_warm_window(config.dns_warm);
@@ -203,7 +204,11 @@ fn start_records(config: &Config) -> (Arc<Metrics>, Arc<Cache>, Option<Arc<Store
     // 日次の要約 (`$HOME/.rust-http-proxy.daily.jsonl`。T14.20)。書くのは履歴スレッドで、
     // `PROXY_STATS_PERSIST=off` ではここを呼ばないので 1 行も書かない
     if config.stats_persist {
-        proxy_server::daily::configure(proxy_server::daily::default_path(), proxy_server::VERSION);
+        proxy_server::daily::configure_with_build(
+            proxy_server::daily::default_path(),
+            proxy_server::VERSION,
+            proxy_server::BUILD,
+        );
         // 日次の `/snapshot` (`$HOME/.rust-http-proxy/snapshots/`。T14.34)。書くのも
         // 履歴スレッドで、組み方は `serve` が預ける。`PROXY_SNAPSHOT_DAYS=0` で止まる
         proxy_server::snapshots::configure(
@@ -273,13 +278,18 @@ fn build_upstream(
     metrics: &Arc<Metrics>,
     sweeper: &Sweeper,
 ) -> Arc<Upstream> {
-    let mut origin_pool = Pool::with_total(config.pool_per_host, config.pool_total, ORIGIN_IDLE);
+    let mut origin_pool = Pool::with_total(
+        config.pool_per_host,
+        config.pool_total,
+        std::time::Duration::from_secs(75).max(ORIGIN_IDLE),
+    );
     // 捨てるオリジン接続のカーネルの RTT をホスト別統計に足す (T14.5)
     proxy_server::attach_origin_rtt(&mut origin_pool, Arc::clone(metrics));
     let pool = Arc::new(Upstream {
         pool: origin_pool,
         tls,
     });
+    register_origin_pool_stats(&pool);
     proxy_server::blocklist::configure(proxy_server::blocklist::Sources::from_config(config));
     let _ = sweeper.set(Arc::clone(&pool));
     let _blocklist = proxy_server::blocklist::spawn(Arc::clone(&pool), config.timeout);
@@ -391,7 +401,10 @@ fn serve_all(
     }
     // 待ち受けソケットごとに accept スレッドを持つ (最後の 1 つはこのスレッドで回す)
     let mut listeners = listeners.into_iter();
-    let last = listeners.next_back().expect("at least one listener");
+    let Some(last) = listeners.next_back() else {
+        log_error!(None, "no listening sockets available");
+        return;
+    };
     for listener in listeners {
         let shared = (
             Arc::clone(&live),
@@ -402,7 +415,7 @@ fn serve_all(
             Arc::clone(&pool),
             park.clone(),
         );
-        thread::spawn(move || {
+        if let Err(e) = thread::Builder::new().name("accept".into()).spawn(move || {
             let live = shared.0;
             serve(
                 listener,
@@ -414,7 +427,9 @@ fn serve_all(
                 shared.5,
                 shared.6,
             )
-        });
+        }) {
+            log_error!(None, "failed to spawn accept thread: {}", e);
+        }
     }
     drop(config);
     let l = Arc::clone(&live);
@@ -461,4 +476,36 @@ fn start_park(
     } else {
         None
     }
+}
+
+static ORIGIN_POOL_REF: std::sync::OnceLock<std::sync::Mutex<std::sync::Weak<Upstream>>> =
+    std::sync::OnceLock::new();
+
+fn register_origin_pool_stats(upstream: &Arc<Upstream>) {
+    let slot = ORIGIN_POOL_REF.get_or_init(|| std::sync::Mutex::new(std::sync::Weak::new()));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Arc::downgrade(upstream);
+    }
+    proxy_server::metrics::set_origin_pool_stats(|| {
+        let Some(slot) = ORIGIN_POOL_REF.get() else {
+            return proxy_server::metrics::OriginPoolStats::default();
+        };
+        let weak = match slot.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => return proxy_server::metrics::OriginPoolStats::default(),
+        };
+        let Some(up) = weak.upgrade() else {
+            return proxy_server::metrics::OriginPoolStats::default();
+        };
+        let st = up.pool.stats();
+        proxy_server::metrics::OriginPoolStats {
+            hits: st.hits,
+            misses: st.misses,
+            discard_expired: st.discard_expired,
+            discard_peer_closed: st.discard_peer_closed,
+            discard_stray_bytes: st.discard_stray_bytes,
+            discard_io_error: st.discard_io_error,
+            discard_evicted: st.discard_evicted,
+        }
+    });
 }

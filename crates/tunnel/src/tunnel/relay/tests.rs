@@ -225,3 +225,28 @@ fn dir_closing_and_half_closed_wait_budget_cap_idle_wait() {
         (50, true)
     );
 }
+
+/// T46.11: 低負荷かつ近傍 RTT (< 30 ms) では `park_grace` を 25 ms へ延長し、
+/// 高負荷時は元の `base` (3 ms) へ自動復帰すること。
+#[test]
+fn adaptive_initial_grace_extends_on_near_rtt_under_low_load_and_reverts_under_high_load() {
+    let base = Duration::from_millis(3);
+    // 低負荷 + RTT 20 ms (< 30 ms) -> 25 ms (2*20ms = 40ms)
+    assert_eq!(
+        adaptive_initial_grace(base, Some(20_000), true),
+        Duration::from_millis(40)
+    );
+    // 低負荷 + RTT 5 ms (< 30 ms) -> 最低 25 ms へ引き上げ
+    assert_eq!(
+        adaptive_initial_grace(base, Some(5_000), true),
+        Duration::from_millis(25)
+    );
+    // 高負荷 (>= 50%) -> 3 ms へ復帰
+    assert_eq!(adaptive_initial_grace(base, Some(20_000), false), base);
+    assert_eq!(adaptive_initial_grace(base, Some(5_000), false), base);
+    // 0 ms (即預け明示) はそのまま
+    assert_eq!(
+        adaptive_initial_grace(Duration::ZERO, Some(10_000), true),
+        Duration::ZERO
+    );
+}

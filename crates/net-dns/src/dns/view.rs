@@ -86,22 +86,21 @@ pub struct TableRow {
 }
 
 impl TableRow {
-    /// `/dns` の 1 要素。
-    pub fn to_json(&self) -> String {
-        let addrs: Vec<String> = self.addrs.iter().map(|a| format!("\"{}\"", a)).collect();
-        let failed = match &self.failed {
-            Some((secs, msg)) => format!(
-                "{{\"secs_ago\":{},\"error\":\"{}\"}}",
-                secs,
-                // 理由は `getaddrinfo` の文言なので短い。念のため 120 B で切る
-                crate::json::escape(&clip(msg, 120))
-            ),
-            None => "null".to_string(),
-        };
-        format!(
-            "{{\"host\":\"{}\",\"addrs\":[{}],\"addr_count\":{},\"age_secs\":{},\"ttl_left\":{},\"idle_secs\":{},\"win_v6\":{},\"failed\":{},\"refreshing\":{},\"warm\":{},\"next_refresh_secs\":{},\"misses\":{},\"refreshes\":{},\"changes\":{},\"warm_requests\":{},\"misses_by_kind\":{}}}",
-            crate::json::escape(&self.host),
-            addrs.join(","),
+    /// `/dns` の 1 要素を `out` へ直接書き足す (行ごとの一時ヒープ確保を排除。T46.35)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        out.push_str("{\"host\":\"");
+        crate::json::push_escaped(out, &self.host);
+        out.push_str("\",\"addrs\":[");
+        for (i, a) in self.addrs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{a}\"");
+        }
+        let _ = write!(
+            out,
+            "],\"addr_count\":{},\"age_secs\":{},\"ttl_left\":{},\"idle_secs\":{},\"win_v6\":{},\"failed\":",
             self.addr_count,
             self.age_secs,
             self.ttl_left,
@@ -111,32 +110,59 @@ impl TableRow {
                 Some(false) => "false",
                 None => "null",
             },
-            failed,
-            self.refreshing,
-            self.warm,
-            match self.next_refresh_secs {
-                Some(s) => s.to_string(),
-                None => "null".to_string(),
-            },
+        );
+        match &self.failed {
+            Some((secs, msg)) => {
+                let _ = write!(out, "{{\"secs_ago\":{secs},\"error\":\"");
+                // 理由は `getaddrinfo` の文言なので短い。念のため 120 B で切る
+                crate::json::push_escaped(out, clip(msg, 120));
+                out.push_str("\"}");
+            }
+            None => out.push_str("null"),
+        }
+        let _ = write!(
+            out,
+            ",\"refreshing\":{},\"warm\":{},\"next_refresh_secs\":",
+            self.refreshing, self.warm,
+        );
+        match self.next_refresh_secs {
+            Some(s) => {
+                let _ = write!(out, "{s}");
+            }
+            None => out.push_str("null"),
+        }
+        let _ = write!(
+            out,
+            ",\"misses\":{},\"refreshes\":{},\"changes\":{},\"warm_requests\":{},\"misses_by_kind\":{{\"cold\":{},\"expired\":{},\"warm_stale\":{},\"negative\":{}}}}}",
             self.misses,
             self.refreshes,
             self.changes,
             self.warm_requests,
-            misses_by_kind_json(&self.misses_by_kind),
-        )
+            self.misses_by_kind[0],
+            self.misses_by_kind[1],
+            self.misses_by_kind[2],
+            self.misses_by_kind[3],
+        );
+    }
+
+    /// `/dns` の 1 要素。
+    pub fn to_json(&self) -> String {
+        let mut out = String::with_capacity(256);
+        self.push_json(&mut out);
+        out
     }
 }
 
-/// 文字列を `max` バイト以内に切る (文字の途中で切らない)。
-fn clip(s: &str, max: usize) -> String {
+/// 文字列を `max` バイト以内に切る (文字の途中で切らない・ゼロ確保。T46.35)。
+fn clip(s: &str, max: usize) -> &str {
     if s.len() <= max {
-        return s.to_string();
+        return s;
     }
     let mut end = max;
     while end > 0 && !s.is_char_boundary(end) {
         end -= 1;
     }
-    s[..end].to_string()
+    &s[..end]
 }
 
 /// 名前解決の表の中身 (`/dns`。T13.4)。**鍵の内側では複製だけして、並べ替えも
@@ -259,4 +285,43 @@ pub fn counters() -> [u64; 5] {
         FAILURES.load(Ordering::Relaxed),
         REFRESHES.load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T46.35: `push_json` と `to_json` が既存フォーマットと完全一致し、`clip` が UTF-8 境界を守る。
+    #[test]
+    fn table_row_push_json_matches_expected_format_and_clips_utf8() {
+        let row = TableRow {
+            host: "example.com".to_string(),
+            addrs: vec!["1.2.3.4".parse().unwrap(), "2001:db8::1".parse().unwrap()],
+            addr_count: 2,
+            age_secs: 12,
+            ttl_left: 48,
+            idle_secs: 3,
+            win_v6: Some(true),
+            failed: Some((5, "err \"quoted\"".to_string())),
+            refreshing: false,
+            warm: true,
+            next_refresh_secs: Some(33),
+            misses: 4,
+            refreshes: 2,
+            changes: 1,
+            warm_requests: 9,
+            misses_by_kind: [1, 2, 0, 1],
+        };
+        let expected = "{\"host\":\"example.com\",\"addrs\":[\"1.2.3.4\",\"2001:db8::1\"],\"addr_count\":2,\"age_secs\":12,\"ttl_left\":48,\"idle_secs\":3,\"win_v6\":true,\"failed\":{\"secs_ago\":5,\"error\":\"err \\\"quoted\\\"\"},\"refreshing\":false,\"warm\":true,\"next_refresh_secs\":33,\"misses\":4,\"refreshes\":2,\"changes\":1,\"warm_requests\":9,\"misses_by_kind\":{\"cold\":1,\"expired\":2,\"warm_stale\":0,\"negative\":1}}";
+        assert_eq!(row.to_json(), expected);
+
+        let mut buf = String::from("[");
+        row.push_json(&mut buf);
+        buf.push(']');
+        assert_eq!(buf, format!("[{expected}]"));
+
+        // UTF-8 マルチバイト文字を途中で切らない
+        assert_eq!(clip("あいう", 4), "あ");
+        assert_eq!(clip("abc", 10), "abc");
+    }
 }

@@ -222,7 +222,7 @@ pub fn spawn<M: Source>(metrics: std::sync::Arc<M>, sample_ms: u64) -> JoinHandl
     SAMPLE_MS.store(sample_ms, Ordering::Relaxed);
     thread::Builder::new()
         .name("profile-sample".into())
-        .stack_size(256 * 1024)
+        .stack_size(512 * 1024)
         .spawn(move || {
             let mut prev = Tick::now(&*metrics);
             let mut sampler = (sample_ms > 0).then(Sampler::for_self);
@@ -241,11 +241,30 @@ pub fn spawn<M: Source>(metrics: std::sync::Arc<M>, sample_ms: u64) -> JoinHandl
                     let reqs = metrics.total_requests();
                     let req_delta = reqs.saturating_sub(prev_reqs);
                     prev_reqs = reqs;
-                    // 低負荷帯は中間ティックの `/proc` 読みを省き、5 秒窓末尾で必ず 1 回読む (T45.4)
-                    if should_decimate(step, req_delta, end_of_window, &mut low_load_streak) {
-                        s.repeat_or_sample(metrics.profile(), reqs, metrics.conn_table());
+                    // 要求増分 0 かつ Serving/Reading 接続が無い完全アイドル秒のみ間引き、
+                    // 5 秒窓末尾では必ず全スレッドの schedstat まで読む (T46.1 / T46.24)
+                    let has_active_request =
+                        metrics.conn_table().is_some_and(|t| t.has_active_request());
+                    if should_decimate(
+                        step,
+                        req_delta,
+                        has_active_request,
+                        end_of_window,
+                        &mut low_load_streak,
+                    ) {
+                        s.repeat_or_sample(
+                            metrics.profile(),
+                            reqs,
+                            metrics.conn_table(),
+                            end_of_window,
+                        );
                     } else {
-                        s.sample_unless_idle(metrics.profile(), reqs, metrics.conn_table());
+                        s.sample_unless_idle_at(
+                            metrics.profile(),
+                            reqs,
+                            metrics.conn_table(),
+                            end_of_window,
+                        );
                     }
                 }
                 if end_of_window {
@@ -260,50 +279,49 @@ pub fn spawn<M: Source>(metrics: std::sync::Arc<M>, sample_ms: u64) -> JoinHandl
 /// 1 標本ぶんを窓へ (`spawn` のループの中身。テストからも呼ぶ)。
 fn tick<M: Source>(metrics: &M, prev: &mut Tick, sampler: Option<&mut Sampler>) {
     let now = Tick::now(metrics);
-    let mut locks = [0u64; crate::sync::LOCK_NAMES.len()];
+    let mut locks = [0u32; crate::sync::LOCK_NAMES.len()];
     for ((o, a), b) in locks
         .iter_mut()
         .zip(now.locks.iter())
         .zip(prev.locks.iter())
     {
-        *o = a.saturating_sub(*b);
+        *o = sample::sat_u32(a.saturating_sub(*b));
     }
     let (threads, threads_top, run_delay_us, conn_split) =
         sampler.map(Sampler::take).unwrap_or_default();
     let s = Sample {
         t: now_epoch(),
-        requests: now.requests.saturating_sub(prev.requests),
-        cpu_us: now.cpu_us.saturating_sub(prev.cpu_us),
+        requests: sample::sat_u32(now.requests.saturating_sub(prev.requests)),
+        cpu_us: sample::sat_u32(now.cpu_us.saturating_sub(prev.cpu_us)),
         stages: metrics.take_stages(),
         threads,
         locks,
-        queue_waited: now.queue_waited.saturating_sub(prev.queue_waited),
-        queue_ms_sum: now.queue_ms_sum.saturating_sub(prev.queue_ms_sum),
-        queue_ms_max: crate::sync::take_queue_window_max(),
+        queue_waited: sample::sat_u32(now.queue_waited.saturating_sub(prev.queue_waited)),
+        queue_ms_sum: sample::sat_u32(now.queue_ms_sum.saturating_sub(prev.queue_ms_sum)),
+        queue_ms_max: sample::sat_u32(crate::sync::take_queue_window_max()),
         threads_top,
         run_delay_us,
-        cpu_user_us: now.cpu_user_us.saturating_sub(prev.cpu_user_us),
+        cpu_user_us: sample::sat_u32(now.cpu_user_us.saturating_sub(prev.cpu_user_us)),
         conn_split,
     };
     *prev = now;
     metrics.profile().push(s);
 }
 
-/// 低負荷帯の間引き判定に使う 1 ティックあたりの要求数閾値 (T45.4)。
-pub(crate) const LOW_LOAD_REQ_THRESHOLD: u64 = 5;
-
-/// 低負荷帯 (要求増分が [`LOW_LOAD_REQ_THRESHOLD`] 未満) の中間ティックで `/proc` 読みを
-/// 間引くべきかを判定する (T45.4)。
+/// 要求増分 0 かつ `Serving`/`Reading` 接続が無い完全アイドル秒の中間ティックでのみ
+/// `/proc` 読みを間引くべきかを判定する (T46.1)。
 ///
-/// 5 秒窓の末尾 (`end_of_window == true`) では必ず `false` (= 読む) を返すため、
-/// 累積カウンタである `schedstat` の CPU・`run_delay`・`conn_split`・`cpu_source` は欠損しない。
+/// 1 要求でも通った秒 (`req_delta > 0`) や要求処理中の接続がある秒 (`has_active_request`) は
+/// 1 秒標本を維持し、中継の CPU が要求側へ偏って計上されるのを防ぐ。
+/// 5 秒窓の末尾 (`end_of_window == true`) では必ず `false` (= 読む) を返す。
 pub(crate) fn should_decimate(
     step: Duration,
     req_delta: u64,
+    has_active_request: bool,
     end_of_window: bool,
     low_load_streak: &mut u32,
 ) -> bool {
-    if req_delta >= LOW_LOAD_REQ_THRESHOLD {
+    if req_delta > 0 || has_active_request {
         *low_load_streak = 0;
         return false;
     }

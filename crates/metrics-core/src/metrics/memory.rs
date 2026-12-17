@@ -230,16 +230,19 @@ pub(super) fn memory_json(
     /// 接続スレッドのスタック (`crates/workers` の `STACK_SIZE` と同じ値)。
     /// あちらは private なので写してある (変えるときは両方)。
     const CONN_STACK: u64 = 256 * 1024;
-    /// それ以外のスレッド (`std::thread` の既定)。
-    const THREAD_STACK: u64 = 2 * 1024 * 1024;
+    /// 固定裏スレッドのスタック (`history` / `profile-sample` / `canary` / `cache-probe` / `dns-warm` 等。T46.16)。
+    const BG_STACK: u64 = 512 * 1024;
+    /// 主スレッド (`std::thread` / OS 既定)。
+    const MAIN_STACK: u64 = 2 * 1024 * 1024;
 
     // 見積もり (満杯のとき) と実測 (いま埋まっているぶん)
     let full = RingBytes::full();
     let used = RingBytes::used(me);
 
     let conn = conn_threads.min(threads);
-    let other = threads.saturating_sub(conn_threads);
-    let stacks = (threads > 0).then(|| conn * CONN_STACK + other * THREAD_STACK);
+    let other = threads.saturating_sub(conn);
+    let (main_t, bg_t) = if other > 0 { (1, other - 1) } else { (0, 0) };
+    let stacks = (threads > 0).then(|| conn * CONN_STACK + main_t * MAIN_STACK + bg_t * BG_STACK);
     let rss = detail.map(|d| d.rss);
     // スタックの常駐 (T32.4)。smaps を 1 回読む (この口に来たときだけ)
     let stacks_resident = facts.stacks_resident();

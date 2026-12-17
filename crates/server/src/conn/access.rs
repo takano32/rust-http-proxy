@@ -6,6 +6,34 @@ use super::*;
 use super::first_line::Peer;
 use super::header_read::reject;
 
+/// 現在のワーカースレッドに残っている DNS 解決コスト・アドレス族・SYN 再送カウンタを破棄する (T46.46)。
+#[inline]
+pub(super) fn clear_thread_cost() {
+    let _ = dns::take_resolve_cost();
+    let _ = dns::take_family();
+    let _ = dns::take_syn_retrans();
+}
+
+/// `blocked://<host>` / `loop://<host>` のような統計キーをスタックバッファで組み立てる (T46.40)。
+fn prefixed_key<'a>(
+    buf: &'a mut [u8; 256],
+    prefix: &'a str,
+    host: &str,
+    overflow: &'a mut String,
+) -> &'a str {
+    let need = prefix.len() + host.len();
+    if need <= buf.len() {
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        buf[prefix.len()..need].copy_from_slice(host.as_bytes());
+        std::str::from_utf8(&buf[..need]).unwrap_or(prefix)
+    } else {
+        overflow.reserve(need);
+        overflow.push_str(prefix);
+        overflow.push_str(host);
+        overflow.as_str()
+    }
+}
+
 /// 宛先を断る理由と、ローカル宛ての判定で引いた答え (接続でもう一度引かないために持ち回す。T12.7)。
 ///
 /// 先に当たったものが勝つ: ACL → 遮断リスト → CONNECT のポート → ローカル宛て。
@@ -30,9 +58,7 @@ pub(super) fn access_decision<'h>(
         // **判定に使った答えはそのまま接続へ渡す** (名前解決は 1 要求 1 回。T12.7)。
         // 名前解決の費用はここで払うので、前の要求がこのスレッドに残した分は
         // 解決の前に捨てる (次の `take` でこの要求のぶんだけが取れるように。T12.4)
-        let _ = dns::take_resolve_cost();
-        let _ = dns::take_family();
-        let _ = dns::take_syn_retrans();
+        clear_thread_cost();
         // `private` なら私設アドレスは通す (ループバック・リンクローカル・未指定は断る。T28.41)
         let (local, r) = acl::resolve_target(target_host, config.allow_local.allows_private());
         resolved = r;
@@ -40,6 +66,10 @@ pub(super) fn access_decision<'h>(
     } else {
         None
     };
+    // 早期拒否経路 (ローカル宛て等) で残った thread-local DNS コストを次の要求へ漏らさない (T46.46)
+    if denied.is_some() {
+        clear_thread_cost();
+    }
     (denied, resolved)
 }
 
@@ -77,12 +107,12 @@ pub(super) fn refuse_blocked(
             more
         );
     }
+    clear_thread_cost();
     // 読んだ壁時計は接続元の個票にも渡す (要求 1 本で 1 回。T34.146)
-    let now = metrics.record_host(
-        &format!("blocked://{}", bare_host),
-        metrics::HostOutcome::Blocked,
-        0,
-    );
+    let mut key_buf = [0u8; 256];
+    let mut key_overflow = String::new();
+    let key = prefixed_key(&mut key_buf, "blocked://", bare_host, &mut key_overflow);
+    let now = metrics.record_host(key, metrics::HostOutcome::Blocked, 0);
     metrics.record_client_at(
         peer_ip,
         metrics::HostOutcome::Blocked,
@@ -131,39 +161,29 @@ pub(super) fn loop_detected(
             more
         );
     }
-    reject(client, 508, "Loop Detected")?;
-    // 原因つきで 1 件数える (T12.4)。ここは要求ターゲットをまだ解いていないので、
-    // 鍵は `Host` (無ければ要求ターゲット) から作る。この経路は 1 要求に 1 回しか
-    // 通らないので `format!` の確保は熱い経路に乗らない
+    clear_thread_cost();
+    // 508 応答の書き込み失敗時にも統計とエラー詳細が欠落しないよう、先に記録する (T46.45)
+    let host_label = host_header.unwrap_or(target);
     let detail = metrics::Detail {
         cause: Some(metrics::ErrCause::Loop),
         ..metrics::Detail::default()
     };
-    // 読んだ壁時計は接続元の個票にも渡す (要求 1 本で 1 回。T34.146)
-    let now = metrics.record_host_detail(
-        &format!("loop://{}", host_header.unwrap_or(target)),
-        metrics::HostOutcome::Error,
-        0,
-        None,
-        detail,
-    );
-    // 個票にも 1 件残す (`/errors`。T13.4)
-    metrics.record_error(false, host_header.unwrap_or(target), peer_ip, 508, &detail);
-    // この枝は `endpoints::handle` より**手前**で return するので、その後の
-    // `*proxied = true` を通らない。ここも `record_client` で `clients[]` の行を
-    // 作る側なので、母数 (T15.0) にはこの枝も入れる。自分宛ての要求は
-    // 自分の `Via` を持たないので、ここへ来るのはプロキシとして受けた要求だけ
+    let mut key_buf = [0u8; 256];
+    let mut key_overflow = String::new();
+    let key = prefixed_key(&mut key_buf, "loop://", host_label, &mut key_overflow);
+    let now = metrics.record_host_detail(key, metrics::HostOutcome::Error, 0, None, detail);
+    metrics.record_error(false, host_label, peer_ip, 508, &detail);
     *proxied = true;
     metrics.record_client_at(
         peer_ip,
         metrics::HostOutcome::Error,
         0,
-        // 508 で閉じたので運んだバイトは上りも下りも無い (T14.26)
         (0, 0),
         None,
-        Some(host_header.unwrap_or(target)),
+        Some(host_label),
         now,
     );
+    reject(client, 508, "Loop Detected")?;
     Ok(Step::Close(recent::CloseReason::Error(
         metrics::ErrCause::Loop,
     )))
@@ -227,5 +247,52 @@ mod tests {
         // `on` なら名前も引かずに通す
         let on = config(None, "", acl::AllowLocal::On);
         assert_eq!(decide(&on, "127.0.0.1:8080", false), None);
+    }
+
+    #[test]
+    fn prefixed_key_uses_stack_and_overflow_cleanly() {
+        let mut buf = [0u8; 256];
+        let mut overflow = String::new();
+        assert_eq!(
+            prefixed_key(&mut buf, "blocked://", "example.com", &mut overflow),
+            "blocked://example.com"
+        );
+        assert!(overflow.is_empty());
+
+        let long = "a".repeat(300);
+        let mut overflow2 = String::new();
+        let got = prefixed_key(&mut buf, "loop://", &long, &mut overflow2);
+        assert_eq!(got, format!("loop://{long}"));
+        assert!(!overflow2.is_empty());
+    }
+
+    #[test]
+    fn loop_detected_records_stats_before_writing_508() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_side = std::net::TcpStream::connect(addr).unwrap();
+        let (server_side, _) = listener.accept().unwrap();
+        drop(client_side);
+
+        let metrics = Metrics::new();
+        let peer = Peer {
+            client: &server_side,
+            metrics: &metrics,
+            ip: "127.0.0.1",
+            conn_id: 42,
+            served: 0,
+            overflow: false,
+            over_client: false,
+            header_timeout: std::time::Duration::from_secs(5),
+        };
+        let mut proxied = false;
+        let _ = loop_detected(
+            peer,
+            Some("loop.example:8080"),
+            "http://loop.example:8080/",
+            &mut proxied,
+        );
+        assert!(proxied);
+        assert_eq!(metrics.errors.len(), 1);
     }
 }

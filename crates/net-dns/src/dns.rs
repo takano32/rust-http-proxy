@@ -57,14 +57,14 @@ mod warm;
 mod pool;
 mod resolved;
 pub use cost::{
-    note_family, note_resolve_cost, note_syn_retrans, peek_resolve_cost, resolve_cost_total,
-    take_family, take_resolve_cost, take_syn_retrans,
+    ThreadCostGuard, clear_thread_cost, note_family, note_resolve_cost, note_syn_retrans,
+    peek_resolve_cost, resolve_cost_total, take_family, take_resolve_cost, take_syn_retrans,
 };
 #[cfg(test)]
 use entry::effective_negative_ttl;
 use entry::{
-    Entry, OVERLAP_BACKOFF_CAP, addrs_changed, addrs_overlap, effective_ttl, evict_oldest,
-    sweep_expired_negatives_in, sweep_idle_entries_in,
+    Entry, addrs_changed, effective_ttl, evict_oldest, sweep_expired_negatives_in,
+    sweep_idle_entries_in,
 };
 pub use lookup::{relookup_after_stale, resolve_host_marked};
 pub use pool::{

@@ -262,6 +262,49 @@ impl Metrics {
     }
 }
 
+/// `/clients` の 1 行を直接 `out` へ書き込む (`ClientStats::to_json` と 1 バイト同一。T46.61)。
+pub fn push_client_json(out: &mut String, client: &str, s: &ClientStats) {
+    out.push_str("{\"client\":\"");
+    out.push_str(&crate::json::escape(client));
+    out.push_str("\",");
+    push_stats_json(out, s.stats(), false);
+    let _ = write!(
+        out,
+        ",\"first_seen\":{},\"agent\":{},\"distinct_targets\":{},\"literal_targets\":{},\"agents\":[",
+        s.first_seen(),
+        crate::json::quote_opt(s.agent()),
+        s.distinct_targets(),
+        s.literal_targets(),
+    );
+    for (i, a) in s.agents().iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&crate::json::escape(a));
+        out.push('"');
+    }
+    let _ = write!(
+        out,
+        "],\"agents_dropped\":{},\"distinct_targets_capped\":{},\"ports\":[",
+        s.agents_dropped(),
+        s.targets_capped(),
+    );
+    for (i, (p, n)) in s.ports_sorted().into_iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"port\":{},\"requests\":{}}}", p, n);
+    }
+    let _ = write!(
+        out,
+        "],\"ports_other\":{},\"nonstandard_ports\":{},\"rejected\":{}}}",
+        s.ports_other(),
+        s.nonstandard_ports(),
+        s.rejected(),
+    );
+}
+
 #[inline]
 fn cmp_client_ref(
     a: &(&String, &ClientStats),
@@ -363,5 +406,26 @@ mod tests {
         assert_eq!(got.stats().requests, 1);
         assert_eq!(got.stats().bytes, 42);
         assert!(m.client_stats("192.0.2.99").is_none());
+    }
+
+    /// **T46.61**: `push_client_json` は `ClientStats::to_json` と 1 バイトも違わない。
+    #[test]
+    fn push_client_json_is_byte_identical_to_to_json() {
+        let m = Metrics::new();
+        m.record_client_at(
+            "192.0.2.55",
+            HostOutcome::Bypass,
+            1234,
+            (234, 1000),
+            Some(Duration::from_millis(7)),
+            Some("connect://93.184.216.34:8443"),
+            1_700_000_010,
+        );
+        m.record_client_agent("192.0.2.55", "curl/8.0 \"test\"");
+        m.record_client_rejected("192.0.2.55");
+        let s = m.client_stats("192.0.2.55").unwrap();
+        let mut buf = String::new();
+        push_client_json(&mut buf, "192.0.2.55", &s);
+        assert_eq!(buf, s.to_json("192.0.2.55"));
     }
 }

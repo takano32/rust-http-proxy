@@ -52,6 +52,11 @@ pub(super) struct Facts<'a> {
     pub(super) spin_secs: u64,
     /// `dns_slow` の閾 (ms。[`dns_miss_limit`](super::detector::dns_miss_limit))
     pub(super) dns_limit: f64,
+    /// canary の名前解決時間 (ms。T46.13)
+    pub(super) canary_dns_ms: Option<u64>,
+    /// 直近 5 分の `cold` / `expired` ミス増分 (T46.13)
+    pub(super) dns_cold: u64,
+    pub(super) dns_expired: u64,
 }
 
 /// 異常の説明に入れる宛先の長さ (バイト)。
@@ -102,6 +107,13 @@ fn connect_p95_text(head: &str, w5: &Summary, base: &Summary) -> String {
 /// 443・80 宛ての、名前解決に成功したミスの数字 (T32.16・T33.3)。外したぶん (443・80 以外の宛ての
 /// 成功したミスと、失敗のミス) があればその回数も書く
 fn dns_slow_text(head: &str, w5: &Summary, f: &Facts<'_>) -> String {
+    let mut extra = String::new();
+    if let Some(c) = f.canary_dns_ms {
+        let _ = write!(extra, ", canary {}ms", c);
+    }
+    if f.dns_cold > 0 || f.dns_expired > 0 {
+        let _ = write!(extra, ", cold {} expired {}", f.dns_cold, f.dns_expired);
+    }
     let mut left_out = String::new();
     let other = w5.other_port_dns_misses();
     if other > 0 {
@@ -114,12 +126,13 @@ fn dns_slow_text(head: &str, w5: &Summary, f: &Facts<'_>) -> String {
         left_out.push_str(" not counted");
     }
     format!(
-        "{}: dns miss {} ms avg over 5m (threshold {} ms; {} misses, {} ms total{})",
+        "{}: dns miss {} ms avg over 5m (threshold {} ms; {} misses, {} ms total{}{})",
         head,
         ms(w5.web_dns_miss_avg_ms()),
         f.dns_limit as u64,
         w5.web_dns_misses,
         w5.web_dns_ms_sum,
+        extra,
         left_out,
     )
 }

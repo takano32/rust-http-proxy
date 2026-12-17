@@ -12,21 +12,25 @@
 //! - `overrides`: 手動の上書き (状態ファイルに残る)
 
 mod fetch;
+mod loader;
 mod overrides;
 mod parse;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
+use crate::Upstream;
 use crate::clock::now_epoch;
 use crate::config::Config;
 use crate::sync::{LockExt, RwLockExt};
-use crate::{Upstream, log_info, log_warn};
+#[cfg(test)]
+use loader::write_atomic;
+use loader::{load_file, load_url, record};
 
 pub use fetch::fetch;
 pub use overrides::{Override, clear_override, overrides, set_override, set_store};
@@ -61,21 +65,25 @@ impl Sources {
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     sources: Sources,
     /// 出所が変わったので作り直してほしい
     dirty: bool,
-    entries: usize,
-    file_entries: usize,
-    url_entries: usize,
-    updated_at: u64,
+    pub(super) entries: usize,
+    pub(super) file_entries: usize,
+    pub(super) url_entries: usize,
+    pub(super) updated_at: u64,
     /// URL を最後に取得した (または保存済みを使った) 時刻
-    fetched_at: u64,
-    error: Option<String>,
+    pub(super) fetched_at: u64,
+    pub(super) error: Option<String>,
 }
 
 static SET: RwLock<Option<Arc<HashSet<String>>>> = RwLock::new(None);
+/// 登録件数 (T46.31: 無効時の完全ロックレス判定用)。
+static SET_LEN: AtomicUsize = AtomicUsize::new(0);
 static EXEMPT: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// 例外パターン件数 (T46.31: 例外 0 件時に `EXEMPT` ロックを省く)。
+static EXEMPT_LEN: AtomicUsize = AtomicUsize::new(0);
 static STATE: Mutex<State> = Mutex::new(State {
     sources: Sources {
         file: None,
@@ -94,7 +102,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 static WAKE: Condvar = Condvar::new();
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
 
-fn state() -> std::sync::MutexGuard<'static, State> {
+pub(super) fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.locked()
 }
 
@@ -104,7 +112,9 @@ pub fn configure(sources: Sources) {
     if st.sources == sources {
         return;
     }
+    let exempt_len = sources.exempt.len();
     *EXEMPT.write_locked() = sources.exempt.clone();
+    EXEMPT_LEN.store(exempt_len, Ordering::Release);
     let empty = sources.is_empty();
     st.sources = sources;
     st.dirty = true;
@@ -172,11 +182,10 @@ fn normalize_host(host: &str) -> Cow<'_, str> {
 
 /// ホストの判定 (数えない)。`host` はポートなし。
 pub fn check(host: &str) -> Verdict {
-    // T45.41: `SET.read_locked()` は 1 回だけ取り、上書き 0 件なら `OVERRIDES` のロックも省く
-    let guard = SET.read_locked();
-    let set = guard.as_ref().filter(|s| !s.is_empty());
+    // T46.31: 無効時 (`SET_LEN == 0 && overrides::is_empty()`) は `RwLock` を一切取らない
+    let set_empty = SET_LEN.load(Ordering::Acquire) == 0;
     let has_overrides = !overrides::is_empty();
-    if set.is_none() && !has_overrides {
+    if set_empty && !has_overrides {
         return Verdict::Clear;
     }
     let host = normalize_host(host);
@@ -190,9 +199,20 @@ pub fn check(host: &str) -> Verdict {
             None => {}
         }
     }
-    let Some(set) = set else {
+    if set_empty {
+        return Verdict::Clear;
+    }
+    let guard = SET.read_locked();
+    let Some(set) = guard.as_ref().filter(|s| !s.is_empty()) else {
         return Verdict::Clear;
     };
+    if EXEMPT_LEN.load(Ordering::Acquire) == 0 {
+        return if walk(&host, |h| set.contains(h)) {
+            Verdict::Listed
+        } else {
+            Verdict::Clear
+        };
+    }
     let exempt = EXEMPT.read_locked();
     verdict(set, &exempt, &host)
 }
@@ -222,7 +242,7 @@ pub fn is_blocked(host: &str) -> bool {
 
 /// 登録件数。
 pub fn len() -> usize {
-    SET.read_locked().as_ref().map_or(0, |s| s.len())
+    SET_LEN.load(Ordering::Acquire)
 }
 
 pub fn blocked_total() -> u64 {
@@ -278,6 +298,7 @@ fn rebuild(upstream: &Upstream, timeout: Duration, fetch_url: bool) {
 
     let entries = set.len();
     *SET.write_locked() = Some(Arc::new(set));
+    SET_LEN.store(entries, Ordering::Release);
     let tried = fetch_url && sources.url.is_some();
     record(
         &sources,
@@ -285,166 +306,6 @@ fn rebuild(upstream: &Upstream, timeout: Duration, fetch_url: bool) {
         error,
         fetched_now,
         tried,
-    );
-}
-
-/// `PROXY_BLOCKLIST_FILE` を読んで解析する。読めなければ `"<道>: <理由>"`。
-fn load_file(path: &Path) -> Result<HashSet<String>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(parse(&text)),
-        Err(e) => Err(format!("{}: {}", path.display(), e)),
-    }
-}
-
-/// [`load_url`] の結果。
-struct UrlLoad {
-    /// 解析した一覧 (取れず、保存済みも無ければ `None`)
-    parsed: Option<HashSet<String>>,
-    /// いま取りに行って取れた
-    fetched_now: bool,
-    /// 取りに行って失敗した理由 (`"<url>: <理由>"`)
-    error: Option<String>,
-}
-
-/// `PROXY_BLOCKLIST_URL` を (`fetch_url` なら) 取りに行き、取れたら保存する。取れなかったか
-/// 取りに行かなかったときは、保存済みの写しを使う。
-fn load_url(url: &str, upstream: &Upstream, timeout: Duration, fetch_url: bool) -> UrlLoad {
-    let cache = cache_path();
-    let mut text = None;
-    let mut fetched_now = false;
-    let mut error = None;
-    if fetch_url {
-        let started = Instant::now();
-        match fetch(url, upstream, timeout) {
-            Ok(body) => {
-                let body = String::from_utf8_lossy(&body).into_owned();
-                if let Some(p) = &cache
-                    && let Err(e) = write_atomic(p, &body)
-                {
-                    log_warn!(None, "blocklist: could not save {}: {}", p.display(), e);
-                }
-                log_info!(
-                    None,
-                    "blocklist: fetched {} ({} bytes in {:.1}s)",
-                    url,
-                    body.len(),
-                    started.elapsed().as_secs_f64()
-                );
-                fetched_now = true;
-                text = Some(body);
-            }
-            Err(e) => {
-                log_warn!(None, "blocklist: fetch {} failed: {}", url, e);
-                error = Some(format!("{}: {}", url, e));
-            }
-        }
-    }
-    if text.is_none()
-        && let Some(p) = &cache
-        && let Ok(saved) = std::fs::read_to_string(p)
-    {
-        text = Some(saved);
-    }
-    UrlLoad {
-        parsed: text.map(|t| parse(&t)),
-        fetched_now,
-        error,
-    }
-}
-
-/// 一時ファイルへ書いてから `rename` で差し替える原子的保存 (T45.42)。
-fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
-    let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(format!(".tmp.{}", std::process::id()));
-    let tmp_path = PathBuf::from(tmp);
-    if let Err(e) = std::fs::write(&tmp_path, content) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-    Ok(())
-}
-
-/// 次に URL を取りに行く基準の時刻 (`State::fetched_at`)。監視スレッドは
-/// `fetched_at + refresh` を過ぎたら取りに行く。
-///
-/// - いま取れた: 組み直した時刻 (`updated_at`)
-/// - 取りに行って失敗した: [`RETRY`] 後にもう一度 (`now - refresh + RETRY`)
-/// - 取りに行かなかった: 前のまま (`prev`)
-fn next_fetch_at(
-    fetched_now: bool,
-    tried: bool,
-    updated_at: u64,
-    now: u64,
-    refresh: Duration,
-    prev: u64,
-) -> u64 {
-    if fetched_now {
-        updated_at
-    } else if tried {
-        now.saturating_sub(refresh.as_secs()) + RETRY.as_secs()
-    } else {
-        prev
-    }
-}
-
-/// 組み直した結果を `/status` の状態に残し、ログと出来事の時系列 (T14.11) に 1 件ずつ出す。
-/// `counts` は (全体, ファイル, URL) の件数。
-fn record(
-    sources: &Sources,
-    counts: (usize, usize, usize),
-    error: Option<String>,
-    fetched_now: bool,
-    tried: bool,
-) {
-    let (entries, file_entries, url_entries) = counts;
-    let mut st = state();
-    st.entries = entries;
-    st.file_entries = file_entries;
-    st.url_entries = url_entries;
-    st.updated_at = now_epoch();
-    st.error = error;
-    // 失敗のときは RETRY 後にもう一度 (時刻は前と同じく、組み直した時刻とは別に読む)
-    let now = if fetched_now || !tried {
-        st.updated_at
-    } else {
-        now_epoch()
-    };
-    st.fetched_at = next_fetch_at(
-        fetched_now,
-        tried,
-        st.updated_at,
-        now,
-        sources.refresh,
-        st.fetched_at,
-    );
-    log_info!(
-        None,
-        "blocklist: {} domains (file {}, url {}){}",
-        entries,
-        file_entries,
-        url_entries,
-        st.error
-            .as_ref()
-            .map(|e| format!("; last error: {}", e))
-            .unwrap_or_default()
-    );
-    // 出来事の時系列に 1 件 (取得の成否と件数。組み直したときだけ通る。T14.11)
-    crate::events::push(
-        crate::events::EventKind::Blocklist,
-        &format!(
-            "{} domains (file {}, url {}){}",
-            entries,
-            file_entries,
-            url_entries,
-            st.error
-                .as_ref()
-                .map(|e| format!("; error: {}", e))
-                .unwrap_or_default()
-        ),
     );
 }
 
@@ -484,6 +345,7 @@ fn start() -> Option<thread::JoinHandle<()>> {
                 if sources.is_empty() {
                     if dirty {
                         *SET.write_locked() = None;
+                        SET_LEN.store(0, Ordering::Release);
                         let mut st = state();
                         st.entries = 0;
                         st.file_entries = 0;
@@ -553,6 +415,20 @@ pub fn status_json() -> String {
             .collect::<Vec<_>>()
             .join(","),
     )
+}
+
+#[cfg(test)]
+fn set_for_test(set: Option<HashSet<String>>) {
+    let n = set.as_ref().map_or(0, HashSet::len);
+    *SET.write_locked() = set.map(Arc::new);
+    SET_LEN.store(n, Ordering::Release);
+}
+
+#[cfg(test)]
+fn set_exempt_for_test(exempt: Vec<String>) {
+    let n = exempt.len();
+    *EXEMPT.write_locked() = exempt;
+    EXEMPT_LEN.store(n, Ordering::Release);
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 # (手元からプロキシまでの TCP は `time_connect` に入っているので引き算で落ちる)。
 # CONNECT は AAAA のあるホストと無いホストを 1 つずつ叩く: **Happy Eyeballs の 250 ms
 # (`crates/net-conn/src/net.rs` の `STAGGER`) を払うのは AAAA のあるホストだけ**なので、
-# この 2 行の差が Phase 12 で削ろうとしている待ちそのものになる。
+# この 2 行の差が AAAA 待ちの効きを測る目安になる。
 #
 # 使い方:
 #   scripts/probe-deployed.sh HOST:PORT
@@ -26,19 +26,24 @@
 # **デプロイ先は利用者の本番**なので、確認に使う要求は必要最小限にする
 # (このスクリプトの 1 回分 = 5 経路 × 3 回 = 15 本。実測 8〜12 秒)。
 # 本文は捨てる (`-o /dev/null`) が **GET は本当に送っている**ので、何度も回さないこと。
-# `GET /` は「プロキシの URL をブラウザで開いた」ときの動き (自分宛てのオリジン形式)。
-# 2026-09-10 時点では **502** が返る (自分の公開アドレスへ転送しに行って届かない。T12.3 で直す)。
+# `GET /` は「プロキシの URL をブラウザで開いた」ときの動き (自分宛てのオリジン形式。T12.3 以降は案内ページ 200)。
 #
 # **forward の行 (`http://example.com/`) はキャッシュ HIT のことがある**ので、そのままでは
-# オリジンまでの待ちを測っていない (2026-09-10 の実測は `X-Cache: HIT from rust-http-proxy (memory)`、
-# `Age: 6239` で、AAAA のあるホストなのに 250 ms を払っていない = 出て行っていない)。
-# オリジンまで行かせたいときは `-H 'Cache-Control: no-cache'` を足すか、`curl -D -` で `X-Cache` を見る。
+# オリジンまでの待ちを測っていない。オリジンまで行かせたいときは `-H 'Cache-Control: no-cache'`
+# を足すか、`curl -D -` で `X-Cache` を見る。
 #
 # ホスト別の統計は `/status` に出るので、効きを見るときは `scripts/status-diff.py` を組で使う
 # (このスクリプトは「手元から見た待ち時間」、status-diff.py は「プロキシから見た待ち時間」)。
 
-set -u
+set -uo pipefail
 PROXY=${1:-}
+if [ -z "$PROXY" ]; then
+  echo "usage: $0 HOST:PORT   (例: $0 tokyo.sorahost.net:60357)" >&2
+  exit 2
+fi
+# http:// 接頭辞と末尾の / を落として HOST:PORT へ正規化する (T46.78)
+PROXY=${PROXY#http://}
+PROXY=${PROXY%/}
 if [ -z "$PROXY" ]; then
   echo "usage: $0 HOST:PORT   (例: $0 tokyo.sorahost.net:60357)" >&2
   exit 2
@@ -65,18 +70,23 @@ printf '%-32s %3s %5s %8s %11s %13s %9s %9s\n' \
 # probe LABEL curl-args...
 probe() {
   local label=$1; shift
-  local i out code tc ta ts tt diff
+  local i out rc code tc ta ts tt diff
   for i in $(seq 1 "$REPEAT"); do
     if [ $(( $(date +%s) - START )) -ge "$BUDGET" ]; then
       printf '%-32s %3s %5s %8s %11s %13s %9s %9s\n' "$label" "$i" skip - - - - -
       continue
     fi
     out=$(curl -s -o /dev/null --max-time "$MAX_TIME" -w "$W" "$@" 2>/dev/null)
-    if [ -z "$out" ]; then
+    rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "$out" ]; then
       printf '%-32s %3s %5s %8s %11s %13s %9s %9s\n' "$label" "$i" fail - - - - -
       continue
     fi
     read -r code tc ta ts tt _ <<<"$out"
+    if [ -z "$code" ] || [ "$code" = "000" ]; then
+      printf '%-32s %3s %5s %8s %11s %13s %9s %9s\n' "$label" "$i" fail - - - - -
+      continue
+    fi
     # TLS を張らない経路は appconnect が 0 なので引き算しない
     diff=$(awk -v a="$ta" -v c="$tc" 'BEGIN { if (a + 0 == 0) print "-"; else printf "%.3f", a - c }')
     printf '%-32s %3s %5s %8s %11s %13s %9s %9s\n' "$label" "$i" "$code" "$tc" "$ta" "$ts" "$tt" "$diff"
@@ -85,7 +95,7 @@ probe() {
 
 # 1. プロキシ自身のエンドポイント (オリジン形式。プロキシは自分で応答する)
 probe "GET /status" "http://$PROXY/status"
-# 2. 自分宛てのオリジン形式 (ブラウザでプロキシの URL を開いた形。T12.3 で 200 にする)
+# 2. 自分宛てのオリジン形式 (ブラウザでプロキシの URL を開いた形。案内ページ 200)
 probe "GET / (self-addressed)" "http://$PROXY/"
 # 3. forward (http。オリジンプールと名前解決の経路)
 probe "http://example.com/" -x "http://$PROXY" "http://example.com/"

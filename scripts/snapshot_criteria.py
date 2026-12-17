@@ -110,9 +110,13 @@ from criteria.t43 import (  # noqa: E402,F401
     CONN_SPLIT_BAND_MAX, SPLIT_DAY_EVIDENCE, SPLIT_IDLE_EVIDENCE, SPLIT_SOURCE, _t43_conn_split, split_source_mismatch, split_index,
     split_prices, split_rows, split_spread, split_work,
 )
+from criteria.t46 import (  # noqa: E402,F401
+    MACHINE_DIVERGENCE_MAX, T45_HISTORY_CUTOVER, _t46_conn_split, _t46_idle_cost, _t46_machine_speed,
+    crosses_t45_history_cutover, split_index_with_bytes, t46_machine_scale,
+)
 from criteria.rules import (  # noqa: E402,F401
     CRITERIA, FROZEN, PHASE14, PHASE15, PHASE17, PHASE18, PHASE20, PHASE21, PHASE22, PHASE23, PHASE24,
-    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, T41_TH, T43_TH, RULES,
+    PHASE25, PHASE26, PHASE27, PHASE28, PHASE29, PHASE30, T35_TH, T36_TH, T37_TH, T38_TH, T39_TH, T40_TH, T41_TH, T43_TH, T46_TH, RULES,
     CRITERIA_ALIASES, criteria_name,
 )
 
@@ -425,6 +429,12 @@ INTRO = {
             "前か後の `/profile?res=60` の `cpu_source` が schedstat でないか `conn_split` が無ければ「判定できず」にして、T41 の読み方の"
             "数字を参考に出します。材料の窓が合っていないときの判定できず (T40.5) はそのままです。3 つの値段の前後と T41 の読み方は"
             "表示だけです。ほかの 26 行は T41 と同じです。"),
+    # T46.17・T46.18。T43 の 27 行のうち、5・25・27 行目を差し替えた
+    "T46": ("1〜27 行の並びと材料は T43 と同じです。直したのは 5 行目 (`conn` 役の CPU)・25 行目 (暇なときの費用)・"
+            "27 行目 (機械の速さの物差し) の 3 行です (T46.17・T46.18)。"
+            "T45.5 の `history` 役 CPU 削減を跨ぐ比較 (`0.45.0` 跨ぎ) や `history` 役だけが他裏役割から乖離した変動時は、"
+            "機械の速さの物差し補正を 1.00 倍へ固定して見かけの 1.4〜2 倍膨張を防ぎます。"
+            "また `conn` 役中継 CPU は中継秒ベースと転送量 (`us/MiB`) ベースの両面で値付けし、良い方の比を 1.1 倍未満 / 1.3 倍帯で判定します。"),
 }
 
 

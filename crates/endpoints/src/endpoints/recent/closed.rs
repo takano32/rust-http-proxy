@@ -140,7 +140,7 @@ pub(super) fn recent_within(
     out.push_str("\"recent\":");
     let (shown, cut) =
         array_within_budget_fn(&mut out, rows.iter().skip(offset).take(n), limit, |o, e| {
-            o.push_str(&e.to_json())
+            e.push_json(o);
         });
     // 新しい欄は**末尾**に足す (既存の鍵の順は変えない)
     let _ = write!(

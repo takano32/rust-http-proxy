@@ -7,35 +7,48 @@ use crate::window::Window;
 use super::Stages;
 use super::threads::{ROLES, TOP_THREADS, Threads, TopThread, merge_top};
 
+/// `u64` を `u32` に飽和させる (T46.20)。
+#[inline]
+pub(super) const fn sat_u32(v: u64) -> u32 {
+    if v > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        v as u32
+    }
+}
+
 /// 1 つの窓 (5 秒 または 60 秒) の中身。
+///
+/// 5 秒/60 秒窓の件数・差分系フィールドは `u32` 飽和加算へ圧縮し、パディングも詰めて
+/// `memory.rings.profile` の常駐メモリを削減する (T46.20)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Sample {
     /// 窓の先頭 (epoch 秒)
     pub t: u64,
-    /// その窓に処理した要求数 (`total_requests` の増分)
-    pub requests: u64,
-    /// その窓にプロセスが使った CPU (us。`/proc/self/stat` の utime + stime の増分)
-    pub cpu_us: u64,
     pub stages: Stages,
     /// 役割ごとの CPU と状態 (T14.3)
     pub threads: Threads,
-    /// その窓にロックが取り合いになった回数 ([`crate::sync::LOCK_NAMES`] の順。T14.3)
-    pub locks: [u64; crate::sync::LOCK_NAMES.len()],
-    /// その窓にワーカーの待ち行列で待った仕事の数・合計 ms・最大 ms
-    pub queue_waited: u64,
-    pub queue_ms_sum: u64,
-    pub queue_ms_max: u64,
     /// その窓に CPU を多く使ったスレッド (多い順。空の枠は `tid == 0`。T15.0)
     pub threads_top: [TopThread; TOP_THREADS],
     /// **走れるのに走れなかった時間**の増分 (us。[`ROLES`] の順)。
     /// `None` = `schedstat` が読めない環境 (`/profile` では `null`)
-    pub run_delay_us: Option<[u64; ROLES.len()]>,
-    /// その窓にプロセスが使った CPU のうち**ユーザー空間** (us。`/proc/self/stat` の utime の増分。T16.0)。
-    /// カーネル側は `cpu_us - cpu_user_us` (sys は持たない)。役割ごとは [`RoleWindow::user_us`](super::RoleWindow::user_us)
-    pub cpu_user_us: u64,
+    pub run_delay_us: Option<[u32; ROLES.len()]>,
+    /// その窓にロックが取り合いになった回数 ([`crate::sync::LOCK_NAMES`] の順。T14.3)
+    pub locks: [u32; crate::sync::LOCK_NAMES.len()],
     /// `conn` 役の CPU を、そのスレッドがいま持つ接続の状態で要求・中継・空きに振り分けた us
     /// ([`CONN_SPLIT`](super::CONN_SPLIT) の順。T39.11)。標本を取らない・接続の表が無いときは 0
     pub conn_split: super::ConnSplit,
+    /// その窓に処理した要求数 (`total_requests` の増分)
+    pub requests: u32,
+    /// その窓にプロセスが使った CPU (us。`/proc/self/stat` の utime + stime の増分)
+    pub cpu_us: u32,
+    /// その窓にプロセスが使った CPU のうち**ユーザー空間** (us。`/proc/self/stat` の utime の増分。T16.0)。
+    /// カーネル側は `cpu_us - cpu_user_us` (sys は持たない)。役割ごとは [`RoleWindow::user_us`](super::RoleWindow::user_us)
+    pub cpu_user_us: u32,
+    /// その窓にワーカーの待ち行列で待った仕事の数・合計 ms・最大 ms
+    pub queue_waited: u32,
+    pub queue_ms_sum: u32,
+    pub queue_ms_max: u32,
 }
 
 impl Sample {
@@ -45,28 +58,28 @@ impl Sample {
     }
 
     pub(super) fn merge_into(&mut self, o: &Sample) {
-        self.requests += o.requests;
-        self.cpu_us += o.cpu_us;
-        self.cpu_user_us += o.cpu_user_us;
+        self.requests = self.requests.saturating_add(o.requests);
+        self.cpu_us = self.cpu_us.saturating_add(o.cpu_us);
+        self.cpu_user_us = self.cpu_user_us.saturating_add(o.cpu_user_us);
         for (a, b) in self.conn_split.iter_mut().zip(o.conn_split.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
         self.stages.merge(&o.stages);
         for (a, b) in self.threads.iter_mut().zip(o.threads.iter()) {
             a.merge(b);
         }
         for (a, b) in self.locks.iter_mut().zip(o.locks.iter()) {
-            *a += *b;
+            *a = a.saturating_add(*b);
         }
-        self.queue_waited += o.queue_waited;
-        self.queue_ms_sum += o.queue_ms_sum;
+        self.queue_waited = self.queue_waited.saturating_add(o.queue_waited);
+        self.queue_ms_sum = self.queue_ms_sum.saturating_add(o.queue_ms_sum);
         self.queue_ms_max = self.queue_ms_max.max(o.queue_ms_max);
         self.threads_top = merge_top(&self.threads_top, &o.threads_top);
         // 片方でも読めていれば足す (読めない窓は無かったことにする)
         self.run_delay_us = match (self.run_delay_us, o.run_delay_us) {
             (Some(mut a), Some(b)) => {
                 for (x, y) in a.iter_mut().zip(b.iter()) {
-                    *x += *y;
+                    *x = x.saturating_add(*y);
                 }
                 Some(a)
             }

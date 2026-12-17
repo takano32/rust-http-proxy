@@ -27,14 +27,30 @@ impl Window {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_parts(proc_us: u64, self_us: u64, own_us: u64) -> Self {
+        Self {
+            proc_us,
+            self_us,
+            own_us,
+        }
+    }
+
     /// 窓を閉じて「プロキシ側の CPU (us)」を返す。**自己ベンチのスレッドを全部止めてから**
     /// 呼ぶこと (止める前に呼ぶと、まだ足していない取り分がプロキシ側に乗る)。
     pub(crate) fn end(self) -> u64 {
-        let proc_delta = process_cpu_us().unwrap_or(0).saturating_sub(self.proc_us);
-        let self_delta = SB_CPU_US
-            .load(Ordering::Relaxed)
-            .saturating_sub(self.self_us);
-        let own_delta = thread_cpu_us().unwrap_or(0).saturating_sub(self.own_us);
+        self.end_with(
+            process_cpu_us().unwrap_or(0),
+            SB_CPU_US.load(Ordering::Relaxed),
+            thread_cpu_us().unwrap_or(0),
+        )
+    }
+
+    /// 終了時点の計測値から飽和減算でプロキシ側 CPU (us) を算出する (T46.70)。
+    pub(crate) fn end_with(self, proc_now: u64, self_now: u64, own_now: u64) -> u64 {
+        let proc_delta = proc_now.saturating_sub(self.proc_us);
+        let self_delta = self_now.saturating_sub(self.self_us);
+        let own_delta = own_now.saturating_sub(self.own_us);
         proc_delta
             .saturating_sub(self_delta)
             .saturating_sub(own_delta)

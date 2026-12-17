@@ -575,6 +575,83 @@ mod tests {
         assert_eq!(apportioned(&dest(10, 40), HOUR, 0, 1000), None);
     }
 
+    /// T46.4: 同一親ドメイン配下のランダムサブドメイン 5 件で計 200 件のエラーが出た時間は
+    /// 親ドメイングループ (`*.example.net`) として `excluded` 扱いになり、
+    /// 親ドメインが分散した一般エラーは除外されないこと。
+    #[test]
+    fn parent_domain_subdomain_storm_is_excluded_while_general_errors_are_not() {
+        use crate::metrics::{Detail, ErrCause, HostOutcome, Metrics};
+        use std::time::Duration;
+        let th = super::super::DEFAULT;
+        let err_detail = Detail {
+            cause: Some(ErrCause::Refused),
+            ..Detail::default()
+        };
+        let now = crate::cache::now_epoch();
+
+        // 1. 同一親ドメインのランダムサブドメイン 5 件 × 40 エラー = 200 エラー + 一般エラー 10 件
+        let m = Metrics::new();
+        for sub in ["s1", "s2", "s3", "s4", "s5"] {
+            let host = format!("connect://{sub}.edge.example.net:443");
+            for _ in 0..40 {
+                m.record_host_detail(
+                    &host,
+                    HostOutcome::Error,
+                    0,
+                    Some(Duration::from_millis(10)),
+                    err_detail,
+                );
+            }
+        }
+        for i in 0..10 {
+            m.record_host_detail(
+                &format!("connect://other{i}.org:443"),
+                HostOutcome::Error,
+                0,
+                Some(Duration::from_millis(10)),
+                err_detail,
+            );
+        }
+        let (_, d) = m.web_error_hours(now);
+        assert_eq!(d.destination, "*.example.net");
+        assert_eq!(d.top_errors, 200);
+        assert_eq!(d.errors, 210);
+
+        // 1 時間に 10,000 試行・210 エラー (除外前 2.1% > 0.5% → 除外後 10/9,800 = 0.10% <= 0.5%)
+        let slot = Slot {
+            t: d.hour,
+            judged: 720,
+            fast: 720,
+            num: [210, 0],
+            den: [10_000, 10_000],
+            ..Slot::default()
+        };
+        let h = slot.tally(&th, Some(&d));
+        assert_eq!(h.excluded_hours, 1);
+        assert_eq!(h.excluded, [200, 200]);
+        assert!(!h.breached(), "親ドメイン除外後は SLO 達成");
+
+        // 2. 5 つの無関係な親ドメインに 40 件ずつ分散した 200 エラー (各 20% < 50%) → 除外しない
+        let m2 = Metrics::new();
+        for dom in ["a.com", "b.net", "c.org", "d.io", "e.dev"] {
+            let host = format!("connect://www.{dom}:443");
+            for _ in 0..40 {
+                m2.record_host_detail(
+                    &host,
+                    HostOutcome::Error,
+                    0,
+                    Some(Duration::from_millis(10)),
+                    err_detail,
+                );
+            }
+        }
+        let (_, dg) = m2.web_error_hours(now);
+        let hg = slot.tally(&th, Some(&dg));
+        assert_eq!(hg.excluded_hours, 0);
+        assert_eq!(hg.excluded, [0, 0]);
+        assert!(hg.breached(), "分散エラーは除外されず違反のまま");
+    }
+
     /// 窓の分子・分母を越えては引かない (`num0`・`den0` で頭打ち)。
     #[test]
     fn apportioned_is_capped_by_the_window_totals() {

@@ -55,6 +55,10 @@ struct PrevTask {
     run_ns: Option<u64>,
     /// 役割 ([`role_of`])。全スレッドを読まない秒に前回の状態を積むのに使う (T32.37)
     role: usize,
+    /// `state == 'S'` かつ `schedstat` の走った ns / 待ち ns が連続で増分 0 の回数 (T46.24)
+    zero_sched_streak: u8,
+    /// `state == 'S'` かつ CPU 増分 0 が続いた回数 (長期アイドルワーカー FD 解放用。T46.10)
+    idle_ticks: u16,
 }
 
 /// スレッドの標本を取る側 (`profile-sample` スレッドが 1 つだけ持つ。T14.3)。
@@ -117,7 +121,7 @@ pub(crate) struct Sampler {
 pub const CONN_SPLIT: [&str; 3] = ["request", "relay", "idle"];
 
 /// `conn` 役の CPU を [`CONN_SPLIT`] の順に振り分けた us (T39.11)。
-pub type ConnSplit = [u64; CONN_SPLIT.len()];
+pub type ConnSplit = [u32; CONN_SPLIT.len()];
 
 /// 接続の状態から振り分け先の添字を決める (接続を持たないスレッドは空き)。
 pub(crate) fn split_slot(state: Option<crate::recent::ConnState>) -> usize {
@@ -154,10 +158,14 @@ pub(crate) fn cpu_delta_us(
 /// 暇なときは 10 本前後、`--only idle-tunnels --conc 5000` でも 132 本。越えたぶんは
 /// 毎回開いて読む (記述子を接続のぶんから食い過ぎないように)。`schedstat` も同じ上限で別に持つので、
 /// 記述子は最大でこの 2 倍 (T41.2)。
-const TASK_FILES_KEPT: usize = 128;
+/// 長期アイドルな `conn` ワーカーの保持 FD を解放するまでの連続アイドル標本数 (T46.10)。
+const IDLE_FD_RELEASE_TICKS: u16 = 30;
+/// `schedstat` の増分 0 がこの回数以上続いた休眠スレッドは中間ティックの `pread` を省く (T46.24)。
+const SCHEDSTAT_SKIP_STREAK: u8 = 2;
 
 impl Sampler {
     pub(crate) fn new(root: std::path::PathBuf, main_tid: u32) -> Sampler {
+        let cap = crate::sysinfo::dynamic_task_files_cap(crate::sysinfo::max_fds());
         Sampler {
             root,
             main_tid,
@@ -165,7 +173,7 @@ impl Sampler {
             next_prev: std::collections::HashMap::new(),
             scan: crate::sysinfo::proc::TaskScan::default(),
             buf: Vec::new(),
-            files: crate::sysinfo::proc::TaskStatFiles::new(TASK_FILES_KEPT),
+            files: crate::sysinfo::proc::TaskStatFiles::new(cap),
             self_tid: None,
             tick_us: 1_000_000 / clock_tick(),
             pending: Threads::default(),
@@ -193,14 +201,15 @@ impl Sampler {
     /// (試験が差し替えた `root` はこのプロセスのものではない)。
     ///
     /// `conns` は `conn` 役の CPU を接続の状態で振り分けるための接続の表 (T39.11。`None` なら振り分けない)。
-    pub(crate) fn sample_unless_idle(
+    pub(crate) fn sample_unless_idle_at(
         &mut self,
         profile: &Profile,
         requests: u64,
         conns: Option<&crate::recent::ConnTable>,
+        end_of_window: bool,
     ) {
         let whole = self.read_whole(requests);
-        self.sample_unless_same_with(profile, whole, conns);
+        self.sample_unless_same_with_at(profile, whole, conns, end_of_window);
     }
 
     /// プロセス全体の (スレッド数, utime + stime の tick, 要求の累計) を読む (I/O はここだけ。T34.43)。
@@ -237,31 +246,54 @@ impl Sampler {
         profile: &Profile,
         requests: u64,
         conns: Option<&crate::recent::ConnTable>,
+        end_of_window: bool,
     ) {
         if !self.prev.is_empty() {
             self.repeat_last();
         } else {
-            self.sample_unless_idle(profile, requests, conns);
+            self.sample_unless_idle_at(profile, requests, conns, end_of_window);
         }
     }
 
     /// `whole` が前回と同じなら前回の状態を 1 標本ぶん積み、違えば全スレッドを読む (判断。T34.43)。
     #[cfg(test)]
     pub(crate) fn sample_unless_same(&mut self, profile: &Profile, whole: Option<(u64, u64, u64)>) {
-        self.sample_unless_same_with(profile, whole, None);
+        self.sample_unless_same_with_at(profile, whole, None, true);
     }
 
-    /// `whole` が前回と同じなら前回の状態を 1 標本ぶん積み、違えば全スレッドを読む (接続の表を添える形。T39.11)。前回と同じ秒は CPU の増えが
-    /// 0 なので、接続の表も引かない。
+    /// `whole` が前回と同じなら前回の状態を 1 標本ぶん積み、違えば全スレッドを読む (接続の表を添える形。T39.11)。
+    #[cfg(test)]
     pub(crate) fn sample_unless_same_with(
         &mut self,
         profile: &Profile,
         whole: Option<(u64, u64, u64)>,
         conns: Option<&crate::recent::ConnTable>,
     ) {
-        if whole.is_some() && whole == self.last_whole && !self.prev.is_empty() {
+        self.sample_unless_same_with_at(profile, whole, conns, true);
+    }
+
+    /// `end_of_window` を添えた標本取得 (T46.24: 窓末尾では休眠スレッドの `schedstat` も必ず読む)。
+    pub(crate) fn sample_unless_same_with_at(
+        &mut self,
+        profile: &Profile,
+        whole: Option<(u64, u64, u64)>,
+        conns: Option<&crate::recent::ConnTable>,
+        end_of_window: bool,
+    ) {
+        if !end_of_window && whole.is_some() && whole == self.last_whole && !self.prev.is_empty() {
             self.repeat_last();
             return;
+        }
+        if end_of_window && whole.is_some() && whole == self.last_whole && !self.prev.is_empty() {
+            // 休眠スキップしたスレッドが無ければ従来どおり全スレッド読みを省く
+            let any_skipped_sched = self
+                .prev
+                .values()
+                .any(|p| p.zero_sched_streak >= SCHEDSTAT_SKIP_STREAK);
+            if !any_skipped_sched {
+                self.repeat_last();
+                return;
+            }
         }
         self.last_whole = whole;
         match conns {
@@ -269,7 +301,7 @@ impl Sampler {
             None => self.tid_states.clear(),
         }
         let expected_threads = whole.map(|(threads, _, _)| threads);
-        self.sample_split(profile, conns.is_some(), expected_threads);
+        self.sample_split(profile, conns.is_some(), expected_threads, end_of_window);
     }
 
     /// 前回の状態をもう 1 標本ぶん積む (CPU と待ちの増えは 0。T32.37)。
@@ -277,13 +309,13 @@ impl Sampler {
         self.skipped += 1;
         for (tid, p) in &self.prev {
             let w = &mut self.pending[p.role];
-            w.samples += 1;
+            w.samples = w.samples.saturating_add(1);
             let (slot, _) = state_slot(p.syscall, p.state);
-            w.states[slot] += 1;
+            w.states[slot] = w.states[slot].saturating_add(1);
             let e = self.pending_top.entry(*tid).or_default();
             e.tid = *tid;
             e.role = p.role as u8;
-            e.running += u32::from(slot == STATE_RUNNING);
+            e.running = e.running.saturating_add(u32::from(slot == STATE_RUNNING));
         }
     }
 
@@ -310,31 +342,35 @@ impl Sampler {
     #[cfg(test)]
     pub(crate) fn sample(&mut self, profile: &Profile) {
         self.tid_states.clear();
-        self.sample_split(profile, false, None);
+        self.sample_split(profile, false, None, true);
     }
 
     /// 1 回ぶん取る。読めなければ [`SamplerState::Off`] を書いて何もしない。
     /// `split` なら `conn` 役の CPU を `tid_states` で振り分ける (T39.11)。
-    fn sample_split(&mut self, profile: &Profile, split: bool, expected_threads: Option<u64>) {
+    fn sample_split(
+        &mut self,
+        profile: &Profile,
+        split: bool,
+        expected_threads: Option<u64>,
+        end_of_window: bool,
+    ) {
         // **休眠のまま ticks が前回と同じスレッドは `syscall` を開かない** (T29.21)。
-        // 居るシステムコールは前回のまま (10 ms 未満だけ走って別の所で寝直したスレッドは 1 標本古く見える)。
-        // **走った ns で決めない** (T41.2): ns で決めると、少しずつ CPU を使うスレッド (500 ms ごとに 1 往復する
-        // トンネル 200 本) が毎標本 `syscall` を開き、`profile-sample` の CPU が 1.24 → 2.32 ms/秒 に増えた。
-        // CPU は `schedstat` の走った ns で数えるので、ここを tick で決めても CPU は漏れない。
-        // `stat` と `schedstat` は開いたままの記述子に `pread` 1 回ずつ (T32.21)。暇なときの open は 1 本 0 回
-        // **自分 (この標本を取っているスレッド) の `syscall` はいつも `read`** (自分の `syscall` を
-        // 読むときはその `read` の中に居る) なので開かない
+        // さらに `state == 'S'` で直近複数秒 `schedstat` 増分 0 の休眠スレッドは中間ティックの
+        // `schedstat` `pread` も省き、5 秒窓末尾 (`end_of_window`) で必ず読み直す (T46.24)。
         let mut scan = std::mem::take(&mut self.scan);
         let ok = {
             let (prev, self_tid) = (&self.prev, self.self_tid);
             let reuse = |tid: u32, state: char, ticks: u64| match prev.get(&tid) {
                 Some(p) if state == 'S' && p.state == 'S' && p.ticks == ticks => {
+                    let skip_sched = !end_of_window && p.zero_sched_streak >= SCHEDSTAT_SKIP_STREAK;
                     crate::sysinfo::Known {
                         syscall: Some(p.syscall),
+                        schedstat: skip_sched.then_some((p.run_ns, p.run_delay_ns)),
                     }
                 }
                 _ => crate::sysinfo::Known {
                     syscall: (Some(tid) == self_tid).then_some(Some(READ_NR)),
+                    schedstat: None,
                 },
             };
             crate::sysinfo::scan_tasks_into(
@@ -386,39 +422,50 @@ impl Sampler {
             prev.map(|p| (p.ticks, p.run_ns)),
             self.tick_us,
         );
+        let cpu_u32 = super::sample::sat_u32(cpu_us);
         if split && role == ROLE_CONN {
             // そのスレッドがいま持つ接続の状態で、要求・中継・空きに振り分ける (T39.11)
-            self.pending_split[split_slot(self.tid_states.get(&t.tid).copied())] += cpu_us;
+            let slot_idx = split_slot(self.tid_states.get(&t.tid).copied());
+            self.pending_split[slot_idx] = self.pending_split[slot_idx].saturating_add(cpu_u32);
         }
         let w = &mut self.pending[role];
-        w.cpu_us += cpu_us;
+        w.cpu_us = w.cpu_us.saturating_add(cpu_u32);
         // ユーザー空間も同じ流儀の増分 (T16.0)。`stat` にしか無いので **tick のまま** (T41.2)。
-        // 合計は走った ns で数えるので、1 つの窓では user が合計を越えることがある
-        // (tick を跨いだ窓に 10 ms がまとめて入る)。長い和では user <= 合計
-        w.user_us += t.utime.saturating_sub(prev_utime) * self.tick_us;
-        w.samples += 1;
+        let user_delta = super::sample::sat_u32(t.utime.saturating_sub(prev_utime) * self.tick_us);
+        w.user_us = w.user_us.saturating_add(user_delta);
+        w.samples = w.samples.saturating_add(1);
         let (slot, unknown) = state_slot(t.syscall, t.state);
-        w.states[slot] += 1;
+        w.states[slot] = w.states[slot].saturating_add(1);
         if let Some(nr) = unknown {
             profile.note_unknown_syscall(nr);
         }
-        // **走れるのに走れなかった時間**も増分で積む (はじめて見たスレッドは
-        // 「生まれてからのぶん」がそのまま入る。CPU と同じ流儀)。
-        // **ns のまま積む** — ここで us に落とすと 1 us 未満の待ちが標本ごと・
-        // スレッドごとにまるごと消え、140 スレッド × 5 標本の窓で最大 700 us
-        // (平均 350 us) ぶん**下向きに**外れる。割るのは [`Sampler::take`] で 1 度だけ
         self.pending_run_delay[role] += delay_ns.saturating_sub(prev_delay);
-        // スレッド単位 (上位 8 本を切り出す元。**窓のあいだだけ持つ**)。
-        // **名前と役割は標本ごとに書き直す**: Linux は `clone` のとき子に親の `comm` を
-        // 継がせ、子が `pthread_setname_np` を呼ぶまでそのままなので、はじめて見たときの
-        // 値を入れっぱなしにすると、生まれたばかりのスレッドが**親の名前**のまま
-        // 窓じゅう (60 秒の窓まで) 居座る。この欄は tid と名前で犯人を指すためのもの
         let e = self.pending_top.entry(t.tid).or_default();
         e.tid = t.tid;
         e.role = role as u8;
         e.comm = TopThread::comm_bytes(&t.comm);
-        e.cpu_us += cpu_us;
-        e.running += u32::from(slot == STATE_RUNNING);
+        e.cpu_us = e.cpu_us.saturating_add(cpu_u32);
+        e.running = e.running.saturating_add(u32::from(slot == STATE_RUNNING));
+        let sched_unchanged = prev.is_some_and(|p| {
+            t.state == 'S'
+                && p.state == 'S'
+                && t.ticks == p.ticks
+                && t.run_ns == p.run_ns
+                && t.run_delay_ns == p.run_delay_ns
+        });
+        let zero_sched_streak = if sched_unchanged {
+            prev.map_or(0, |p| p.zero_sched_streak.saturating_add(1))
+        } else {
+            0
+        };
+        let idle_ticks = if sched_unchanged {
+            prev.map_or(0, |p| p.idle_ticks.saturating_add(1))
+        } else {
+            0
+        };
+        if role == ROLE_CONN && idle_ticks >= IDLE_FD_RELEASE_TICKS {
+            self.files.release_tid(t.tid);
+        }
         PrevTask {
             ticks: t.ticks,
             utime: t.utime,
@@ -427,6 +474,8 @@ impl Sampler {
             run_delay_ns: t.run_delay_ns,
             run_ns: t.run_ns,
             role,
+            zero_sched_streak,
+            idle_ticks,
         }
     }
 
@@ -439,7 +488,7 @@ impl Sampler {
     ) -> (
         Threads,
         [TopThread; TOP_THREADS],
-        Option<[u64; ROLES.len()]>,
+        Option<[u32; ROLES.len()]>,
         ConnSplit,
     ) {
         // **何もしなかったスレッドは残さない** (暇なとき 140 本のうち 8 本を
@@ -456,9 +505,10 @@ impl Sampler {
             *o = *t;
         }
         // ns で積んであるので、**ここで 1 度だけ** us に落とす
-        let mut run_delay = std::mem::take(&mut self.pending_run_delay);
-        for v in run_delay.iter_mut() {
-            *v /= 1_000;
+        let raw_delay = std::mem::take(&mut self.pending_run_delay);
+        let mut run_delay = [0u32; ROLES.len()];
+        for (o, v) in run_delay.iter_mut().zip(raw_delay.iter()) {
+            *o = super::sample::sat_u32(*v / 1_000);
         }
         let run_delay = self.schedstat_readable.then_some(run_delay);
         (

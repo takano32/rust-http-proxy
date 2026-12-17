@@ -12,7 +12,7 @@
 //! [`crate::tunnel`] の中継 (Linux) の入口 1 か所。壊れていれば `None` で終わり、
 //! 中継はそのまま続く。
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// 覗く長さ (バイト)。ClientHello の大半はこれで足りる (足りなければ `None`)。
 pub const PEEK_LEN: usize = 1024;
@@ -48,18 +48,53 @@ pub fn is_ip_literal(target: &str) -> bool {
     host.parse::<std::net::IpAddr>().is_ok()
 }
 
+/// IP リテラル宛て CONNECT で SNI を覗けた累計件数 (`sni_ip_literals` 用、T46.22)。
+static SNI_IP_LITERALS: AtomicU64 = AtomicU64::new(0);
+
+/// IP リテラル宛て CONNECT で SNI を覗けたことを 1 件記録する (T46.22)。
+#[inline]
+pub fn note_ip_literal() {
+    SNI_IP_LITERALS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// IP リテラル宛て CONNECT で SNI を覗けた累計件数を返す (T46.22)。
+#[inline]
+pub fn ip_literal_count() -> u64 {
+    SNI_IP_LITERALS.load(Ordering::Relaxed)
+}
+
+/// CONNECT の宛先ホストと覗いた SNI の関係 (T46.22)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SniRelation {
+    /// ドメイン名同士が一致 (大小同一視、末尾 `.` 無視)
+    Match,
+    /// ドメイン名同士が食い違い (`sni_mismatches` 対象)
+    Mismatch,
+    /// 宛先が IP リテラルで SNI を補完できた (`sni_ip_literals` 対象、`sni_mismatches` には混ぜない)
+    IpLiteral,
+}
+
+/// CONNECT の宛先 (`host:port`) と SNI の関係を分類する (T46.22)。
+pub fn classify(target: &str, sni: &str) -> SniRelation {
+    let (host, _) = crate::net::split_host_port_ref(target);
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return SniRelation::IpLiteral;
+    }
+    let host = host.strip_suffix('.').unwrap_or(host);
+    let sni = sni.strip_suffix('.').unwrap_or(sni);
+    if host.eq_ignore_ascii_case(sni) {
+        SniRelation::Match
+    } else {
+        SniRelation::Mismatch
+    }
+}
+
 /// CONNECT の宛先 (`host:port`) と SNI が食い違うか (大小同一視、末尾の `.` は無視)。
 ///
 /// IP リテラル宛て (T14.7 の `literal_targets`) は CONNECT 側にホスト名が無いため
 /// SNI 補完のみとし、`sni_mismatches` には混ぜない (`false` を返す。T45.16)。
 pub fn differs(target: &str, sni: &str) -> bool {
-    let (host, _) = crate::net::split_host_port_ref(target);
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return false;
-    }
-    let host = host.strip_suffix('.').unwrap_or(host);
-    let sni = sni.strip_suffix('.').unwrap_or(sni);
-    !host.eq_ignore_ascii_case(sni)
+    classify(target, sni) == SniRelation::Mismatch
 }
 
 /// 先頭から順に読むだけの器 (足りなければ `None`)。
@@ -291,5 +326,29 @@ mod tests {
         assert!(!differs("93.184.216.34:443", "example.test"));
         assert!(!differs("[2001:db8::1]:443", "example.test"));
         assert!(differs("front.example:443", "real.example"));
+    }
+
+    /// **T46.22**: `classify` が Match / Mismatch / IpLiteral を分離し、カウンタも進むこと。
+    #[test]
+    fn classify_separates_ip_literals_from_mismatches() {
+        assert_eq!(
+            classify("example.test:443", "EXAMPLE.test."),
+            SniRelation::Match
+        );
+        assert_eq!(
+            classify("front.example:443", "real.example"),
+            SniRelation::Mismatch
+        );
+        assert_eq!(
+            classify("93.184.216.34:443", "example.test"),
+            SniRelation::IpLiteral
+        );
+        assert_eq!(
+            classify("[2001:db8::1]:443", "example.test"),
+            SniRelation::IpLiteral
+        );
+        let before = ip_literal_count();
+        note_ip_literal();
+        assert_eq!(ip_literal_count(), before + 1);
     }
 }

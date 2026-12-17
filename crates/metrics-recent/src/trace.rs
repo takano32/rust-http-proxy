@@ -78,8 +78,14 @@ impl TraceLine {
     /// 段階の `ms` の出し方は `/recent` と同じで、**`dns` と `connect` は 0 でも必ず出し**、
     /// 残りは 0 なら出さない (プロファイルを止めていると 0 のままなので 1 バイトも増えない)。
     pub fn to_json(&self) -> String {
-        use std::fmt::Write as _;
         let mut out = String::with_capacity(256);
+        self.push_json(&mut out);
+        out
+    }
+
+    /// `/trace` の 1 要素を直接 `out` へ書き込む (T46.61)。
+    pub fn push_json(&self, out: &mut String) {
+        use std::fmt::Write as _;
         let _ = write!(
             out,
             "{{\"at\":{},\"conn\":{},\"client\":\"{}\",\"method\":\"{}\",\"target\":\"{}\",\"version\":\"{}\",\"status\":{},\"took_ms\":{},\"bytes\":{},\"ms\":{{",
@@ -106,7 +112,6 @@ impl TraceLine {
             }
             None => out.push_str(",\"reason\":null}"),
         }
-        out
     }
 }
 

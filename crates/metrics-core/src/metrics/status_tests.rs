@@ -341,12 +341,12 @@ fn the_process_facts_land_byte_for_byte_in_the_status() {
         "{}",
         json
     );
-    // スタックの予約 = 接続スレッド 3 本 × 256 KiB + 残り 4 本 × 2 MiB
+    // スタックの予約 = 接続スレッド 3 本 × 256 KiB + 主スレッド 1 本 × 2 MiB + 裏スレッド 3 本 × 512 KiB (T46.16)
     let memory = format!(
         concat!(
             "\"boot\":{{\"id\":\"b00t\",\"pid\":42}},\"memory\":{{\"rss\":1000000,",
             "\"heap_used\":500000,\"heap_free\":200000,\"mmap\":65536,",
-            "\"stacks_estimate\":9175040,\"cache_memory\":0,\"rings\":{},\"arenas\":{},",
+            "\"stacks_estimate\":4456448,\"cache_memory\":0,\"rings\":{},\"arenas\":{},",
             "\"rings_used\":{}{}\"rss_anon\":600000,\"rss_file\":300000,\"rss_shmem\":100000,",
             "\"stacks_resident\":49152}},\"recent_quantiles\":"
         ),

@@ -98,20 +98,7 @@ pub(super) fn examine_head(
     // `Age` もこの 1 回で拾う (T29.4。下の `age_secs`)
     let scan = Framing::scan_response_head(status, head_only, head);
     let (framing, conn_close, scan_date) = (scan.framing, scan.close, scan.date);
-    // 素通しの応答に付け直す `Age` (T29.4)。`Age` は end-to-end (RFC 9110 §7.6・9111 §4.2.3) なのに、
-    // 枠組みの名前と一緒に [`headers::write_response_head`] が無条件に落としていた (HIT にだけ付いた)。
-    // 値は保存するときの `policy.age` と同じ `max(受けた Age, now − Date)`。**オリジンが `Age` を
-    // 付けてきた応答だけ**に付ける (`Date` だけの応答に足すと、時計のずれがそのまま `Age` に出る)。
-    // 読めない値は今までどおり落とす。`Date` を読むのは `Age` のある応答だけ
-    // 304 (クライアントの条件付き要求の中継) と 101 は対象外
-    let age_secs = scan
-        .age
-        .filter(|_| status >= 200 && status != 304)
-        .and_then(|v| v.trim_ascii().parse::<u64>().ok())
-        .map(|age| {
-            let date = headers::response_value(head, "date").and_then(crate::httpdate::parse);
-            age.max(date.map_or(0, |d| cache.now().saturating_sub(d)))
-        });
+    let age_secs = parse_age(scan.age, status, head, || cache.now());
     let framing = match framing {
         Ok(framing) => framing,
         Err(bad) => {
@@ -127,8 +114,6 @@ pub(super) fn examine_head(
             return bad_gateway(x, client);
         }
     };
-    // 頼んでいない 101 (RFC 9110 §15.2.2: クライアントが `Upgrade` で挙げていないプロトコルへ切り替えては
-    // ならない。T29.9)。今まではそのまま返していた。この接続はもう HTTP ではないので使い回さない
     if status == 101 && !x.ctx.req.upgrade {
         log_warn!(
             Some(conn_id),
@@ -139,11 +124,6 @@ pub(super) fn examine_head(
     }
     let origin_reusable =
         head.starts_with(b"HTTP/1.1") && framing != Framing::Close && !conn_close && !body_cut;
-    // 最後が chunked でない `Transfer-Encoding` の応答 (T28.1)。閉じるまでを本文にして返すが、
-    // 区切りがオリジンと食い違っているかもしれないので保存しない (接続は上で使い回さない)。
-    // 見分けるのは閉じるまでの応答のときだけ (CL / chunked の熱い経路では先頭をなめ直さない)
-    //
-    // 符号化はほどかずに渡すので、TE の行もクライアントへ伝える (T28.35。配信の段の `client_framing`)
     let unframed_te = (framing == Framing::Close)
         .then(|| Framing::response_transfer_encoding_line(head))
         .flatten();
@@ -153,58 +133,7 @@ pub(super) fn examine_head(
             "response Transfer-Encoding does not end in chunked: reading until close, not caching"
         );
     }
-
-    // クライアントの条件付き要求に対するオリジンの 304 (T29.6): 304 はそのまま中継するが、
-    // 304 の validator が保存済みの表現と一致すれば、保存済みの表現も延ばして先頭を書き直す
-    // (RFC 9111 §4.3.4)。今までは延ばさなかったので、続く素の GET が古い先頭のまま
-    // `REFRESHING` でオリジンへ行っていた。validator が違う 304 では触らない
-    if status == 304
-        && let Some(entry) = cs.client_cond_entry.take()
-    {
-        refresh_for_client_conditional(x, cs, &entry, head);
-    }
-
-    // 304: 保存済みの表現がまだ有効。延命して配信する
-    if status == 304
-        && let Some((entry, source)) = cs.stale.take()
-    {
-        return serve_revalidated(
-            x,
-            client,
-            cs,
-            // 使い回せる接続だけを渡す (プールへ戻す)。使い回せない接続は今までどおり段の外で閉じる
-            if origin_reusable {
-                fetched.server.take()
-            } else {
-                None
-            },
-            entry,
-            source,
-            head,
-        );
-    }
-    // オリジン障害: stale を配信 (禁止されていなければ)。この接続は再利用しない
-    if STALE_ON_STATUS.contains(&status)
-        && !cs.force_revalidate
-        && let Some((entry, source)) = cs.stale.take()
-        && can_serve_stale(&entry)
-    {
-        log_debug!(
-            Some(conn_id),
-            "origin returned {}: serving stale entry",
-            status
-        );
-        cache.note_stale_served();
-        return finished(serve_cached(
-            client,
-            entry,
-            source,
-            "STALE",
-            0,
-            cache.now(),
-            &x.ctx,
-        ));
-    }
+    try_serve_304_or_stale(x, client, cs, fetched, origin_reusable)?;
     if cs.lookup_allowed {
         metrics.inc_cache_miss();
     }
@@ -231,6 +160,80 @@ pub(super) fn examine_head(
         origin_reusable,
         unframed_te,
     })
+}
+
+/// 素通しの応答に付け直す `Age` を計算する (T29.4, T46.73)。
+#[inline]
+fn parse_age(
+    scan_age: Option<&str>,
+    status: u16,
+    head: &[u8],
+    now: impl FnOnce() -> u64,
+) -> Option<u64> {
+    scan_age
+        .filter(|_| status >= 200 && status != 304)
+        .and_then(|v| v.trim_ascii().parse::<u64>().ok())
+        .map(|age| {
+            let date = headers::response_value(head, "date").and_then(crate::httpdate::parse);
+            age.max(date.map_or(0, |d| now().saturating_sub(d)))
+        })
+}
+
+/// 304 再検証および 5xx stale フォールバックを処理する (T46.73)。
+#[inline]
+fn try_serve_304_or_stale(
+    x: &mut Exchange<'_>,
+    client: &mut ClientWriter<'_>,
+    cs: &mut CacheState<'_>,
+    fetched: &mut Fetched,
+    origin_reusable: bool,
+) -> Stage<()> {
+    let status = fetched.status;
+    let head: &[u8] = &fetched.head;
+    if status == 304
+        && let Some(entry) = cs.client_cond_entry.take()
+    {
+        refresh_for_client_conditional(x, cs, &entry, head);
+    }
+    if status == 304
+        && let Some((entry, source)) = cs.stale.take()
+    {
+        return serve_revalidated(
+            x,
+            client,
+            cs,
+            if origin_reusable {
+                fetched.server.take()
+            } else {
+                None
+            },
+            entry,
+            source,
+            head,
+        );
+    }
+    if STALE_ON_STATUS.contains(&status)
+        && !cs.force_revalidate
+        && let Some((entry, source)) = cs.stale.take()
+        && can_serve_stale(&entry)
+    {
+        log_debug!(
+            Some(x.ctx.conn_id),
+            "origin returned {}: serving stale entry",
+            status
+        );
+        x.cache.note_stale_served();
+        return finished(serve_cached(
+            client,
+            entry,
+            source,
+            "STALE",
+            0,
+            x.cache.now(),
+            &x.ctx,
+        ));
+    }
+    Ok(())
 }
 
 /// 502 を書いて終わる (壊れた `Content-Length`・頼んでいない 101・HTTP/1.0 へ送れない TE の 3 か所の

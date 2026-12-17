@@ -255,27 +255,48 @@ function rows(id,list){
 
 // 1 回ぶんの往復。`cache:'no-store'` はブラウザのキャッシュを使わないため
 // (使われると 0 ms になって何も測れない)
-function timedJson(url){
-  var t0=performance.now(),head=null;
-  return fetch(url,{cache:'no-store'}).then(function(res){
-    head=performance.now()-t0;
-    if(!res.ok)throw new Error('HTTP '+res.status);
-    return res.text().then(function(txt){
-      var s={ms:performance.now()-t0,head_ms:head,bytes:txt.length,ok:true,json:null};
-      try{s.json=JSON.parse(txt)}catch(e){s.ok=false;s.error='JSON が読めません'}
-      return s;
+var PROBE_TIMEOUT_MS=10000;
+function runWithTimeout(fn,ms){
+  var lim=ms>0?ms:PROBE_TIMEOUT_MS,ac=typeof AbortController==='function'?new AbortController():null,
+    tm=null,timedOut=false;
+  return new Promise(function(resolve,reject){
+    tm=setTimeout(function(){
+      timedOut=true;
+      if(ac)try{ac.abort()}catch(e){}
+      reject(new Error('timeout ('+lim+' ms)'));
+    },lim);
+    Promise.resolve().then(function(){return fn(ac?ac.signal:undefined)}).then(function(v){
+      clearTimeout(tm);if(!timedOut)resolve(v);
+    },function(e){
+      clearTimeout(tm);if(!timedOut)reject(e);
     });
-  },function(e){
+  });
+}
+function timedJson(url,ms){
+  var t0=performance.now(),head=null;
+  return runWithTimeout(function(sig){
+    var o={cache:'no-store'};if(sig)o.signal=sig;
+    return fetch(url,o).then(function(res){
+      head=performance.now()-t0;
+      if(!res.ok)throw new Error('HTTP '+res.status);
+      return res.text().then(function(txt){
+        var s={ms:performance.now()-t0,head_ms:head,bytes:txt.length,ok:true,json:null};
+        try{s.json=JSON.parse(txt)}catch(e){s.ok=false;s.error='JSON が読めません'}
+        return s;
+      });
+    });
+  },ms).catch(function(e){
     return {ms:performance.now()-t0,head_ms:head,ok:false,error:String((e&&e.message)||e)};
   });
 }
 // 外の URL を 1 回取る。**中身は読まない** (`no-cors` で不透明な応答になる)。
 // 測るのは「このブラウザが 1 本取るのにかかった時間」だけ
-function timedProbe(url){
+function timedProbe(url,ms){
   var t0=performance.now();
-  return fetch(url,{cache:'no-store',mode:'no-cors',credentials:'omit'}).then(function(){
-    return {ms:performance.now()-t0,ok:true};
-  },function(e){
+  return runWithTimeout(function(sig){
+    var o={cache:'no-store',mode:'no-cors',credentials:'omit'};if(sig)o.signal=sig;
+    return fetch(url,o).then(function(){return {ms:performance.now()-t0,ok:true}});
+  },ms).catch(function(e){
     return {ms:performance.now()-t0,ok:false,error:String((e&&e.message)||e)};
   });
 }

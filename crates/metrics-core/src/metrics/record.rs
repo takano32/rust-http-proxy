@@ -5,7 +5,7 @@
 //! 割っただけで、式も評価の順も変えていない。どれも `#[inline]` で、`record` の中へ畳まれる
 //! (codegen-units = 4 で別の CGU に落ちて呼び出しにならないように。T34.0 の教訓)。
 
-use super::host_table::{counted_key, evict_oldest_host, web_port};
+use super::host_table::{counted_key, evict_oldest_host, normalize_host_key, web_port};
 use super::*;
 
 /// 443・80 宛ての、名前解決に成功したミスを「遅いミス」(`web_dns_slow_misses`) として数える閾 (ms。T44.8)。
@@ -58,6 +58,8 @@ impl Metrics {
         }
         // 壁時計はここで 1 回だけ読む (ホスト別の `last_seen` と直近の標本 (T14.31) で
         // 使い回す。**読む回数は今までと同じ 1 回**)
+        let host_norm = normalize_host_key(host);
+        let host = host_norm.as_ref();
         let now = crate::cache::now_epoch();
         // 取り合いを数える (T14.3)。空いていれば `locked` と同じ費用
         let mut hosts = self
@@ -98,6 +100,9 @@ impl Metrics {
         // 旗が立つのはトンネルの終わりだけなので、ここは分岐 1 回 (原子は触らない)
         if detail.sni_mismatch {
             self.sni_mismatches.fetch_add(1, Ordering::Relaxed);
+        }
+        if detail.sni_ip_literal {
+            self.sni_ip_literals.fetch_add(1, Ordering::Relaxed);
         }
         // 確立までの SYN の再送の合計 (`/status`。T14.46)。再送は稀なので、
         // 普通の接続はこの分岐 1 回で終わる (原子は触らない)
@@ -328,9 +333,18 @@ impl HostTable {
             }
             return;
         }
+        // 満杯時に初回から nxdomain / timeout で失敗した新規・非 443/80 宛先は既存行を追い出さず
+        // 直接 `other` へ計上して表汚染を防ぐ (T46.9)。
+        let direct_other = self.map.len() >= MAX_HOSTS
+            && s.failed
+            && !web_port(host)
+            && (detail.cause == Some(ErrCause::Timeout)
+                || detail.dns_cause == Some(DnsCause::Nxdomain));
         // 満杯なら `last_seen` がいちばん古い行を 1 つ捨てて (通算は `other` に足す) 新しい鍵を入れる
         // (T32.10。利用者の決定 (a))。捨てられる行が無いときだけ今までどおり `other` に畳む
-        let key = if self.map.len() < MAX_HOSTS || evict_oldest_host(self) {
+        let key = if direct_other {
+            "other".to_string()
+        } else if self.map.len() < MAX_HOSTS || evict_oldest_host(self) {
             host.to_string()
         } else {
             "other".to_string()

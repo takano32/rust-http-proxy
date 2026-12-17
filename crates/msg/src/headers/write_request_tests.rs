@@ -32,6 +32,12 @@ fn matches_the_previous_implementation_byte_for_byte() {
         ]),
         // 既存の Via と X-Forwarded-For を引き継ぐ
         lines(&["Via: 1.0 upstream", "X-Forwarded-For: 198.51.100.1", "A: b"]),
+        // 複数 X-Forwarded-For + 空値混在 (T46.64)
+        lines(&[
+            "X-Forwarded-For: 198.51.100.1",
+            "X-Forwarded-For:   ",
+            "X-Forwarded-For: 192.0.2.5",
+        ]),
         // hop-by-hop 一式
         lines(&[
             "Keep-Alive: timeout=5",
@@ -121,4 +127,96 @@ fn falls_back_when_connection_names_more_than_the_fixed_slots() {
     assert!(names.is_empty(), "指名された名前が残っている: {:?}", names);
     assert!(text.contains("Accept: */*"));
     assert_eq!(String::from_utf8_lossy(&old_way(&headers, None)), text);
+}
+
+/// T46.64: 単一行・複数行・空値混在の `X-Forwarded-For` を RFC 9110 §5.3 に従い `, ` で結合する。
+#[test]
+fn x_forwarded_for_single_multiple_and_empty_values() {
+    // 単一行 + client_ip
+    let mut got = Vec::new();
+    write_request_headers(
+        &mut got,
+        &lines(&["X-Forwarded-For: 198.51.100.1"]),
+        Some("203.0.113.7"),
+    );
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("X-Forwarded-For: 198.51.100.1, 203.0.113.7\r\n"),
+        "{text:?}"
+    );
+    assert_eq!(text.matches("X-Forwarded-For:").count(), 1);
+
+    // 複数行 (3 本) + client_ip: すべての前段 IP を保持して末尾に client_ip を追加
+    let mut got = Vec::new();
+    write_request_headers(
+        &mut got,
+        &lines(&[
+            "X-Forwarded-For: 198.51.100.1",
+            "x-forwarded-for: 192.0.2.5, 192.0.2.6",
+            "X-FORWARDED-FOR: 2001:db8::1",
+        ]),
+        Some("203.0.113.7"),
+    );
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains(
+            "X-Forwarded-For: 198.51.100.1, 192.0.2.5, 192.0.2.6, 2001:db8::1, 203.0.113.7\r\n"
+        ),
+        "{text:?}"
+    );
+    assert_eq!(text.matches("X-Forwarded-For:").count(), 1);
+
+    // 複数行 + client_ip なし
+    let mut got = Vec::new();
+    write_request_headers(
+        &mut got,
+        &lines(&[
+            "X-Forwarded-For: 198.51.100.1",
+            "X-Forwarded-For: 192.0.2.5",
+        ]),
+        None,
+    );
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("X-Forwarded-For: 198.51.100.1, 192.0.2.5\r\n"),
+        "{text:?}"
+    );
+
+    // 空値混在 (先頭・中間・末尾の空値は無視し、余計なカンマを出さない)
+    let mut got = Vec::new();
+    write_request_headers(
+        &mut got,
+        &lines(&[
+            "X-Forwarded-For: ",
+            "X-Forwarded-For: 198.51.100.1",
+            "X-Forwarded-For: \t ",
+            "X-Forwarded-For: 192.0.2.5",
+            "X-Forwarded-For:",
+        ]),
+        Some("203.0.113.7"),
+    );
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("X-Forwarded-For: 198.51.100.1, 192.0.2.5, 203.0.113.7\r\n"),
+        "{text:?}"
+    );
+
+    // 空値のみ + client_ip あり -> client_ip のみ
+    let mut got = Vec::new();
+    write_request_headers(
+        &mut got,
+        &lines(&["X-Forwarded-For: ", "X-Forwarded-For:   "]),
+        Some("203.0.113.7"),
+    );
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("X-Forwarded-For: 203.0.113.7\r\n"),
+        "{text:?}"
+    );
+
+    // 空値のみ + client_ip なし -> X-Forwarded-For を出さない
+    let mut got = Vec::new();
+    write_request_headers(&mut got, &lines(&["X-Forwarded-For: "]), None);
+    let text = String::from_utf8_lossy(&got);
+    assert!(!text.contains("X-Forwarded-For:"), "{text:?}");
 }

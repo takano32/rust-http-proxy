@@ -1,7 +1,7 @@
 //! ブラウザで開くページの HTML (`/dashboard` `/inspect` `/probe.html`)。
 //!
-//! 中身は `src/*.html` を `build.rs` で空白・空行・行頭の `//` コメントだけ削って `$OUT_DIR` へ
-//! 書き出したもの (T44.9) を `include_str!` した const 3 つだけ。**ここに論理は置かない**
+//! 中身は `src/*.html` を `build.rs` で空白・空行・コメント・不要な改行を削って `$OUT_DIR` へ
+//! 書き出したもの (T44.9 / T46.65) を `include_str!` した const 3 つだけ。**ここに論理は置かない**
 //! (T15.12 段 1: 163 KB の文字列定数を `proxy-endpoints` の rustc から外に出すため。
 //! 逆依存はこのクレートを読む `proxy-endpoints` だけ)。
 //!
@@ -23,9 +23,16 @@ pub const INSPECT_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/inspect.h
 /// (接続元を記録していないことはページの中で伝える)。
 pub const PROBE_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/probe.html"));
 
+/// T46.65: 埋め込み後 `dashboard.html` の上限 (76 KiB = 77,824 B)。
+const DASHBOARD_EMBEDDED_MAX: usize = 76 * 1024;
+const _: () = assert!(DASHBOARD_HTML.len() <= DASHBOARD_EMBEDDED_MAX);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T46.65: 生ファイル (88 KiB) と埋め込み後 (76 KiB) のサイズ上限。
+    const DASHBOARD_RAW_MAX: usize = 88 * 1024;
 
     #[test]
     fn embedded_html_is_stripped_and_valid() {
@@ -63,8 +70,26 @@ mod tests {
         }
     }
 
-    /// T45.70: `dashboard.html` と `inspect.html` が非表示タブでのポーリング停止
-    /// (`document.hidden` / `visibilitychange`) と多重発火防止 (`inFlight`) を備えていること。
+    #[test]
+    fn dashboard_size_within_budget() {
+        let raw = include_str!("dashboard.html");
+        assert!(
+            raw.len() <= DASHBOARD_RAW_MAX,
+            "raw dashboard.html exceeded 88 KiB: {} > {}",
+            raw.len(),
+            DASHBOARD_RAW_MAX
+        );
+        assert!(
+            DASHBOARD_HTML.len() <= DASHBOARD_EMBEDDED_MAX,
+            "embedded dashboard.html exceeded 76 KiB: {} > {}",
+            DASHBOARD_HTML.len(),
+            DASHBOARD_EMBEDDED_MAX
+        );
+    }
+
+    /// T45.70 / T46.67: `dashboard.html` と `inspect.html` が非表示タブでのポーリング停止
+    /// (`document.hidden` / `visibilitychange`)、多重発火防止 (`inFlight`)、
+    /// および手動操作時の 1 回再実行予約 (`pending`) を備えていること。
     #[test]
     fn pollers_guard_hidden_tabs_and_in_flight_requests() {
         for (name, html) in [
@@ -77,6 +102,10 @@ mod tests {
             );
             assert!(html.contains("inFlight"), "{name} missing inFlight guard");
             assert!(
+                html.contains("pending"),
+                "{name} missing pending re-run guard"
+            );
+            assert!(
                 html.contains("document.hidden"),
                 "{name} missing document.hidden check"
             );
@@ -85,5 +114,27 @@ mod tests {
                 "{name} missing visibilitychange listener"
             );
         }
+    }
+
+    /// T46.66 / T46.68: `probe.html` の AbortController タイムアウトと
+    /// `dashboard.html` の `pollBad` `/hosts` 化・タブ復帰時平準化を備えていること。
+    #[test]
+    fn probe_timeout_and_dashboard_hosts_stagger() {
+        assert!(
+            PROBE_HTML.contains("AbortController"),
+            "probe.html missing AbortController timeout"
+        );
+        assert!(
+            PROBE_HTML.contains(".catch("),
+            "probe.html missing .catch() handler"
+        );
+        assert!(
+            DASHBOARD_HTML.contains("/hosts?sort="),
+            "dashboard.html pollBad missing /hosts?sort= endpoint"
+        );
+        assert!(
+            DASHBOARD_HTML.contains("clearResume"),
+            "dashboard.html missing staggered tab-resume timer management"
+        );
     }
 }

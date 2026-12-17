@@ -275,8 +275,22 @@ impl DiskTier {
     }
 
     pub fn path_for(&self, key: CacheKey, validators: bool) -> PathBuf {
-        let ext = if validators { "vcache" } else { "cache" };
-        self.shard_dir(key).join(format!("{}.{}", key, ext))
+        // xx/<32hex>.(v)cache をスタック配列に整形し 1 回の join で済ませる (T46.56)
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [0u8; 48];
+        let shard = key.shard();
+        buf[0] = HEX[(shard >> 4) as usize];
+        buf[1] = HEX[(shard & 0x0f) as usize];
+        buf[2] = std::path::MAIN_SEPARATOR as u8;
+        let v = key.0;
+        for i in 0..32 {
+            buf[3 + i] = HEX[((v >> (124 - i * 4)) & 0x0f) as usize];
+        }
+        let ext: &[u8] = if validators { b".vcache" } else { b".cache" };
+        let len = 35 + ext.len();
+        buf[35..len].copy_from_slice(ext);
+        let rel = std::str::from_utf8(&buf[..len]).expect("ASCII cache path");
+        self.dir.join(rel)
     }
 
     /// ディレクトリを準備し、既存ファイルからインデックスを復元する。

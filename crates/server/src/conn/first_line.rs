@@ -310,3 +310,61 @@ fn end_of_first_line(
         Err(e) => Err(e),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn base_config() -> Config {
+        let mut c = Config::new("8080", None, None, Duration::from_secs(30)).unwrap();
+        c.header_timeout = Duration::from_secs(10);
+        c.keepalive = Duration::from_secs(60);
+        c.park_grace = Duration::from_millis(3);
+        c
+    }
+
+    #[test]
+    fn first_line_wait_boundaries() {
+        let cfg = base_config();
+        // 1 要求目は猶予なし、min(timeout, header_timeout) = 10s
+        assert_eq!(
+            first_line_wait(&cfg, 0, true, false),
+            (None, Duration::from_secs(10))
+        );
+        // overflow の 1 要求目は OVERFLOW_READ_TIMEOUT (2s) で切る
+        assert_eq!(
+            first_line_wait(&cfg, 0, true, true),
+            (None, OVERFLOW_READ_TIMEOUT)
+        );
+        // 2 要求目以降で parkable なら猶予 = park_grace
+        assert_eq!(
+            first_line_wait(&cfg, 1, true, false),
+            (Some(Duration::from_millis(3)), Duration::from_millis(3))
+        );
+        // parkable でない 2 要求目は keepalive で待つ
+        assert_eq!(
+            first_line_wait(&cfg, 1, false, false),
+            (None, Duration::from_secs(60))
+        );
+        // keepalive = 0 なら猶予も使わず 0 (無期限)
+        let mut no_ka = base_config();
+        no_ka.keepalive = Duration::ZERO;
+        assert_eq!(
+            first_line_wait(&no_ka, 1, true, false),
+            (None, Duration::ZERO)
+        );
+        // timeout = 0 & header_timeout = 0 でも overflow は 2s で切る
+        let mut inf = base_config();
+        inf.timeout = Duration::ZERO;
+        inf.header_timeout = Duration::ZERO;
+        assert_eq!(
+            first_line_wait(&inf, 0, true, false),
+            (None, Duration::ZERO)
+        );
+        assert_eq!(
+            first_line_wait(&inf, 0, true, true),
+            (None, OVERFLOW_READ_TIMEOUT)
+        );
+    }
+}

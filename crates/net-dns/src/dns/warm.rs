@@ -5,10 +5,9 @@
 //! T44.6 で期限切れの負の行の定期掃除、`unchanged_streak` による引き直しバックオフ、`pool::resolve` 経由化を足した。
 
 use super::{
-    CHANGES, Entry, MAX_WARM, OVERLAP_BACKOFF_CAP, REFRESH_FAILURES, REFRESH_LATE,
-    REFRESH_LATE_AFTER, REFRESH_US_MAX, REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE,
-    addrs_changed, addrs_overlap, effective_ttl, negative_ttl, pool, serve_stale,
-    sweep_expired_negatives_in, sweep_idle_entries_in, ttl, warm_window,
+    CHANGES, Entry, MAX_WARM, REFRESH_FAILURES, REFRESH_LATE, REFRESH_LATE_AFTER, REFRESH_US_MAX,
+    REFRESH_US_SUM, REFRESHES, TABLE, WARM_EVICTED, WARM_QUEUE, effective_ttl, negative_ttl, pool,
+    serve_stale, sweep_expired_negatives_in, sweep_idle_entries_in, ttl, warm_window,
 };
 use crate::log_warn;
 use crate::sync::LockExt;
@@ -182,6 +181,7 @@ fn refresher() -> Option<&'static Sender<Msg>> {
             let (tx, rx) = mpsc::channel::<Msg>();
             match thread::Builder::new()
                 .name("dns-refresh".into())
+                .stack_size(512 * 1024)
                 .spawn(move || refresher_loop(rx))
             {
                 Ok(_) => Some(tx),
@@ -303,28 +303,8 @@ pub(super) fn refresh_one(key: &str, requested: bool) {
         entry.refreshing = false;
         entry.refreshes += 1;
         if let Ok(addrs) = result {
-            // 答えが変わっていれば差し替える。族の記憶 (T12.1) は引き継ぐ。
-            // **変わったことも数える** (T14.37): ここは元の答えを手元に持っている
-            // 唯一の場所で、比較の費用は既に取っている鍵の内側の数本の比較だけ
-            let had_addrs = !entry.addrs.is_empty();
-            changed = addrs_changed(&entry.addrs, &addrs);
-            entry.changes += u64::from(changed);
-            if changed {
-                if had_addrs && addrs_overlap(&entry.addrs, &addrs) {
-                    // 回転 CDN プール (旧答えの一部が残る): 完全切替ではないので上限 4 倍 (240 秒) まで緩める (T45.2)
-                    entry.unchanged_streak = entry
-                        .unchanged_streak
-                        .saturating_add(1)
-                        .min(OVERLAP_BACKOFF_CAP);
-                } else {
-                    entry.unchanged_streak = 0;
-                }
-            } else if had_addrs {
-                entry.unchanged_streak = entry.unchanged_streak.saturating_add(1);
-            }
-            entry.addrs = addrs;
-            entry.resolved_at = now;
-            entry.failed_at = None;
+            // 答えが変わっていれば差し替え、直近 IP 履歴リング込みで回転バックオフを更新する (T45.2・T46.8)
+            changed = entry.apply_refresh(addrs, now);
         }
         // 失敗したら古い答えをそのまま残す (`resolved_at` も動かさないので、期限が来たら
         // 今までどおり同期で引き直す)。**失敗も覚えない** — 裏の失敗で利用者の経路に

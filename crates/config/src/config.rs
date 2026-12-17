@@ -50,6 +50,9 @@ use timeouts::{DEFAULT_CONNECT_TIMEOUT, DEFAULT_HEADER_TIMEOUT};
 pub use timeouts::{connect_timeout_for, first_read_timeout};
 pub(crate) use timeouts::{header_timeout_for, parse_stagger_ms};
 
+/// 非 Web ポート (443/80 以外) の初回タイムアウトで負キャッシュへ登録するストライク既定値 (T46.3)。
+pub const DEFAULT_CONNECT_NEGATIVE_NONWEB_STRIKES: u32 = 1;
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// 待ち受けポート
@@ -98,6 +101,9 @@ pub struct Config {
     /// 同じ宛先が 2 回続けて時間切れになったら、この長さのあいだは繋ぎに行かない。過ぎたら 1 本だけ通して
     /// 試す。起動時と `.env` の再読込で `net::set_connect_negative` へ渡す (表は `proxy-net-conn` が持つ)
     pub connect_negative: Duration,
+    /// 非 Web ポート (443/80 以外) で負キャッシュ登録する連続タイムアウト回数
+    /// (`PROXY_CONNECT_NEGATIVE_NONWEB_STRIKES`、既定 1。T46.3)。
+    pub connect_negative_nonweb_strikes: u32,
     /// 要求行とヘッダーを読み終えるまでの締め切り (`PROXY_HEADER_TIMEOUT_SECS`、既定 10 秒、`0` で無し。T28.0)。
     ///
     /// **1 バイト目が来てから最後のヘッダーまでの総時間**を縛る (`SO_RCVTIMEO` は読めるたびに

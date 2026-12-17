@@ -1,8 +1,8 @@
 //! 手書き JSON のための小さな補助 (依存クレートなしなので文字列を組み立てている)。
 
-/// 文字列リテラルの中身としてのエスケープ (`\` と `"`、制御文字)。
-pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+/// 文字列リテラルの中身としてのエスケープを `out` へ直接書き足す (T46.35)。
+pub fn push_escaped(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -10,10 +10,18 @@ pub fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }
+}
+
+/// 文字列リテラルの中身としてのエスケープ (`\` と `"`、制御文字)。
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    push_escaped(&mut out, s);
     out
 }
 

@@ -9,8 +9,8 @@
 //!   (0 時間のスナップショットが要らない = ホストの管理者に再起動されても heap を判定できる)
 //!
 //! 置き場所は `$HOME/.rust-http-proxy.rrd` (Pterodactyl で永続するのはそこだけ)。
-//! `PROXY_STATS_PERSIST=off` で無効。大きさは **8 MiB 固定** (版 3。T14.14) で、
-//! 以後は伸びない。**版 2 のファイルは起動時に 1 回だけ版 3 の形に詰め直す**ので、
+//! `PROXY_STATS_PERSIST=off` で無効。大きさは **12 MiB 固定** (版 4 / `SHPRRD04`、1 標本 2,048 B。T46.28) で、
+//! 以後は伸びない。**版 2・版 3 のファイルは起動時に 1 回だけ版 4 の形に詰め直す**ので、
 //! 通算の統計は版を上げても消えない (`/status` の `state_file.converted_from`)。
 //!
 //! **個票 (`/recent` `/errors` `/bursts` `/log`) は隣の別のファイル**
@@ -79,7 +79,7 @@ pub struct Store {
     /// 書込エラーの回数 (連発しないよう最初だけ警告する)
     write_errors: AtomicU64,
     flushes: AtomicU64,
-    /// 開いたときに分かったこと (版と、版 2 から変換したか。T14.14)
+    /// 開いたときに分かったこと (版 4 `SHPRRD04` と、旧版から変換したか。T14.14 / T46.28)
     opened: Opened,
     /// 個票のファイル (`$HOME/.rust-http-proxy.recent`。T14.9)。開けなければ `None`
     recent: Option<RecentFile>,
@@ -417,7 +417,7 @@ pub fn baseline_json() -> String {
 
 /// 起動時に読み戻した内容。
 pub struct Loaded {
-    /// 作り直したか・版 2 から詰め直したか (T14.14)
+    /// 作り直したか・旧版 (版 2/3) から版 4 (`SHPRRD04`) へ詰め直したか (T14.14 / T46.28)
     pub opened: Opened,
     pub history: [Vec<Sample>; 3],
     pub hosts: Vec<(String, HostStats)>,
@@ -450,7 +450,7 @@ pub fn start(path: PathBuf, metrics: &Arc<Metrics>) -> Option<(Arc<Store>, JoinH
     metrics.history.restore(2, hour);
     let (nh, nc) = (loaded.hosts.len(), loaded.clients.len());
     metrics.restore(loaded.hosts, loaded.clients);
-    // 版 2 から詰め直したときは、その旨と所要 (起動時 1 回だけ) を残す (T14.14)
+    // 旧版 (版 2/3) から版 4 へ詰め直したときは、その旨と所要 (起動時 1 回だけ) を残す (T14.14 / T46.28)
     let how = match loaded.opened.converted_from {
         Some(v) => format!(
             "converted from version {} in {} ms",
@@ -488,6 +488,7 @@ pub fn start(path: PathBuf, metrics: &Arc<Metrics>) -> Option<(Arc<Store>, JoinH
     let m = Arc::clone(metrics);
     let handle = thread::Builder::new()
         .name("persist".into())
+        .stack_size(512 * 1024)
         .spawn(move || {
             let mut last_flushed: Option<(u64, u64)> = None;
             loop {

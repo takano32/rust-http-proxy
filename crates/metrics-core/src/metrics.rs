@@ -23,8 +23,11 @@ pub const ORIGIN_WARN_REASONS: usize = ERR_CAUSES + DNS_CAUSES;
 // (`proxy-metrics-window`) に置いてある (T14.55)。**今までの名前でここから引ける**
 // (`crate::metrics::ClientStats` / `Reader` …)。
 pub use crate::clients::{
-    ClientStats, MAX_READER_PATH, MAX_READERS, Reader, STATUS_READERS, fingerprint, target_parts,
+    ClientStats, MAX_READER_PATH, Reader, STATUS_READERS, fingerprint, target_parts,
 };
+
+/// 内部エンドポイントを引いた接続元の上限 (T46.21: 256 -> 64 へ縮小し常駐見積もりを削減)。
+pub const MAX_READERS: usize = 64;
 
 // `/status` の組み立ては `metrics/status.rs` に割った (T28.27)。**今までの名前でここから引ける**
 // (`crate::metrics::set_canary_status` / `CANARY_STATUS_UNSET`)。
@@ -36,12 +39,15 @@ mod memory;
 // `/status` が読むこのプロセスの値 (`/proc` など。T34.41)
 mod facts;
 
-pub use status::{CANARY_STATUS_UNSET, set_canary_status};
+pub use status::{
+    CANARY_STATUS_UNSET, OriginPoolStats, origin_pool_stats, set_canary_status,
+    set_origin_pool_stats,
+};
 
 // `/slo` の `error_rate` が外す「1 つの宛先に偏ったエラー」の数 (T30.4)
 mod web_dest;
 
-pub use web_dest::DestHour;
+pub use web_dest::{DestHour, parent_domain};
 
 // `impl Metrics` は仕事ごとに割ってある (T34.26)。ここに残すのは構造体・`new`・原子の増減と
 // `impl profile::Source` だけ。**行を動かしただけ**で、公開 API は変えていない。
@@ -56,6 +62,7 @@ mod client_table;
 // 内部エンドポイントを引いた接続元 (`/readers`)
 mod readers;
 
+pub use client_table::push_client_json;
 use host_table::HostTable;
 pub use host_table::Interval;
 
@@ -132,6 +139,8 @@ pub struct Metrics {
     /// CONNECT のホストと SNI が食い違った本数の合計 (`/status` の `sni_mismatches`。T14.38)。
     /// **メモリだけ** (`.rrd` には書かない)。ホスト別は [`HostStats::sni_mismatch`]
     pub sni_mismatches: AtomicU64,
+    /// IP リテラル宛て CONNECT で SNI を覗けた本数の合計 (`/status` の `sni_ip_literals`。T46.22)。
+    pub sni_ip_literals: AtomicU64,
     /// 確立までに SYN を送り直した回数の合計 (`/status` の `syn_retrans_total`。T14.46)。
     /// **メモリだけ** (`.rrd` には書かない)。ホスト別は [`HostStats::syn_retrans`]
     pub syn_retrans_total: AtomicU64,
@@ -187,6 +196,7 @@ impl Metrics {
             bursts: crate::recent::BurstRing::new(),
             recent_persisted: AtomicBool::new(false),
             sni_mismatches: AtomicU64::new(0),
+            sni_ip_literals: AtomicU64::new(0),
             syn_retrans_total: AtomicU64::new(0),
             heavy_rejected: AtomicU64::new(0),
             silent_closes: AtomicU64::new(0),

@@ -40,7 +40,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use proxy_base::clock;
-use proxy_base::json;
 use proxy_base::sync::LockExt;
 
 mod cpu;
@@ -175,30 +174,69 @@ pub fn last() -> Option<Report> {
     LAST.locked().clone()
 }
 
-/// `/status` の `self_bench` の値。回していなければ `null`。
+struct OptUs(Option<f64>);
+
+impl std::fmt::Display for OptUs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{:.1}", v),
+            None => f.write_str("null"),
+        }
+    }
+}
+
+struct JsonOptStr<'a>(Option<&'a str>);
+
+impl std::fmt::Display for JsonOptStr<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Some(s) = self.0 else {
+            return f.write_str("null");
+        };
+        f.write_str("\"")?;
+        for c in s.chars() {
+            match c {
+                '"' => f.write_str("\\\"")?,
+                '\\' => f.write_str("\\\\")?,
+                '\n' => f.write_str("\\n")?,
+                '\r' => f.write_str("\\r")?,
+                '\t' => f.write_str("\\t")?,
+                c if (c as u32) < 0x20 => write!(f, "\\u{:04x}", c as u32)?,
+                c => std::fmt::Write::write_char(f, c)?,
+            }
+        }
+        f.write_str("\"")
+    }
+}
+
+/// `/status` の `self_bench` の値。回していなければ `null` (T46.70: `write!` で一時 `String` 確保ゼロ)。
 pub fn status_json() -> String {
     let Some(r) = last() else {
         return "null".to_string();
     };
-    let us = |v: Option<f64>| match v {
-        Some(v) => format!("{:.1}", v),
-        None => "null".to_string(),
-    };
-    format!(
-        "{{\"at\":{},\"forward_us\":{},\"connect_us\":{},\"cores\":{},\
-         \"requests\":{},\"connects\":{},\"secs\":{},\"note\":{}}}",
-        r.at,
-        us(r.forward_us),
-        us(r.connect_us),
-        r.cores,
-        r.requests,
-        r.connects,
-        r.secs,
-        json::quote_opt(r.note.as_deref()),
-    )
+    r.to_json()
 }
 
 impl Report {
+    /// JSON 表現を単一バッファへ直接書き出す (T46.70)。
+    pub(crate) fn to_json(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(192);
+        let _ = write!(
+            &mut out,
+            "{{\"at\":{},\"forward_us\":{},\"connect_us\":{},\"cores\":{},\
+             \"requests\":{},\"connects\":{},\"secs\":{},\"note\":{}}}",
+            self.at,
+            OptUs(self.forward_us),
+            OptUs(self.connect_us),
+            self.cores,
+            self.requests,
+            self.connects,
+            self.secs,
+            JsonOptStr(self.note.as_deref()),
+        );
+        out
+    }
+
     /// 起動ログと `/events` に添える 1 行 (`self_bench forward 45 us, connect 140 us`)。
     pub fn summary(&self) -> String {
         let us = |v: Option<f64>| match v {

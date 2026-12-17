@@ -1,7 +1,8 @@
 //! キャッシュ済みレスポンスの表現: 先頭 (ステータス行 + ヘッダー) と、メモリまたはファイル上の本文。
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Cursor, Read};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::format::Meta;
@@ -15,6 +16,94 @@ struct ArcBytes(Arc<Vec<u8>>);
 impl AsRef<[u8]> for ArcBytes {
     fn as_ref(&self) -> &[u8] {
         &self.0
+    }
+}
+
+/// キャッシュ済みレスポンスの先頭 (ステータス行 + ヘッダー + 空行)。
+///
+/// L1 メモリヒット・L2→L1 昇格時は本文と同じ `Arc<Vec<u8>>` を共有して複製を省き (T46.52)、
+/// ディスクストリーミングや 304 書き換え時のみ `Owned` を持つ。
+#[derive(Debug, Clone)]
+pub enum Head {
+    Shared { data: Arc<Vec<u8>>, len: usize },
+    Owned(Vec<u8>),
+}
+
+impl Head {
+    #[inline]
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Head::Shared { data, len } => &data[..(*len).min(data.len())],
+            Head::Owned(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    pub fn into_vec(self) -> Vec<u8> {
+        match self {
+            Head::Shared { data, len } => data[..len.min(data.len())].to_vec(),
+            Head::Owned(v) => v,
+        }
+    }
+}
+
+impl Deref for Head {
+    type Target = [u8];
+
+    #[inline]
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for Head {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl From<Vec<u8>> for Head {
+    #[inline]
+    fn from(v: Vec<u8>) -> Self {
+        Head::Owned(v)
+    }
+}
+
+impl PartialEq for Head {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for Head {}
+
+impl PartialEq<[u8]> for Head {
+    #[inline]
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for Head {
+    #[inline]
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl<const N: usize> PartialEq<&[u8; N]> for Head {
+    #[inline]
+    fn eq(&self, other: &&[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<Vec<u8>> for Head {
+    #[inline]
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
     }
 }
 
@@ -49,7 +138,7 @@ pub enum Body {
 
 /// キャッシュ済みレスポンス。`head` はステータス行 + ヘッダー + 空行、`body` はその続き。
 pub struct CachedResponse {
-    pub head: Vec<u8>,
+    pub head: Head,
     pub body: Body,
     /// ワイヤバイト列全体の長さ (head + body)
     pub size: u64,
@@ -78,7 +167,7 @@ impl CachedResponse {
     /// 先頭を差し替える (本文の長さはそのまま、`size` を合わせる)。T28.2・T29.0。
     pub fn replace_head(&mut self, head: Vec<u8>) {
         self.size = self.body_len().saturating_add(head.len() as u64);
-        self.head = head;
+        self.head = Head::Owned(head);
     }
 
     /// メモリ層のエントリなら、本文の `start` から `len` バイトを (データ, 開始, 終了) で返す。
@@ -87,28 +176,55 @@ impl CachedResponse {
     pub fn memory_range(&self, start: u64, len: u64) -> Option<(Arc<Vec<u8>>, usize, usize)> {
         match &self.body {
             Body::Memory { data, offset } => {
-                let from = offset.checked_add(start as usize)?;
-                let to = from.checked_add(len as usize)?;
+                let start = usize::try_from(start).ok()?;
+                let len = usize::try_from(len).ok()?;
+                let from = offset.checked_add(start)?;
+                let to = from.checked_add(len)?;
                 (to <= data.len()).then(|| (Arc::clone(data), from, to))
             }
             Body::File(_) => None,
         }
     }
 
-    /// 本文の `start` から `len` バイトを読むリーダー (Range 応答用)。
-    pub fn into_body_range(self, start: u64, len: u64) -> Box<dyn Read + Send> {
+    /// 本文の `start` から `len` バイトを読むリーダー (Range 応答用。T46.53)。
+    ///
+    /// シーク失敗や短縮ファイルによる範囲超過時は黙殺せず `Err` を返す。
+    pub fn into_body_range(self, start: u64, len: u64) -> io::Result<Box<dyn Read + Send>> {
         match self.body {
             Body::Memory { data, offset } => {
+                let start = usize::try_from(start).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "range start overflows usize")
+                })?;
+                let pos = offset.checked_add(start).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "range offset overflow")
+                })?;
+                if pos > data.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "range start past end of cached memory body",
+                    ));
+                }
                 let mut cur = Cursor::new(ArcBytes(data));
-                cur.set_position(offset as u64 + start);
-                Box::new(cur.take(len))
+                cur.set_position(pos as u64);
+                Ok(Box::new(cur.take(len)))
             }
             Body::File(mut body) => {
                 if start > 0 {
                     // BufReader の位置を保ったまま O(1) で読み飛ばす (T44.3)
-                    let _ = skip_relative(&mut body.reader, start);
+                    skip_relative(&mut body.reader, start)?;
                 }
-                Box::new(body.take(len))
+                let pos = body.reader.stream_position()?;
+                let file_len = body.reader.get_ref().metadata()?.len();
+                let end = pos.checked_add(len).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "range end overflow")
+                })?;
+                if end > file_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "cached body file is truncated",
+                    ));
+                }
+                Ok(Box::new(body.take(len)))
             }
         }
     }
@@ -127,7 +243,7 @@ impl CachedResponse {
 
     /// ワイヤバイト列全体を読む (テスト・小さなエントリ用)。
     pub fn read_all(self) -> io::Result<Vec<u8>> {
-        let mut out = self.head.clone();
+        let mut out = self.head.as_slice().to_vec();
         self.into_body_reader().read_to_end(&mut out)?;
         Ok(out)
     }
@@ -187,10 +303,7 @@ mod tests {
     #[test]
     fn into_body_range_seeks_relative_inside_and_beyond_buffer() {
         let path = std::env::temp_dir().join("shp-test-body-range-seek.bin");
-        let head = b"HTTP/1.1 200 OK
-Content-Length: 4096
-
-";
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n";
         let body: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         {
             let mut f = File::create(&path).unwrap();
@@ -205,7 +318,7 @@ Content-Length: 4096
             let h = read_head(&mut reader).unwrap();
             CachedResponse {
                 size: (h.len() + body.len()) as u64,
-                head: h,
+                head: Head::Owned(h),
                 body: Body::File(FileBody::new(reader)),
                 meta: Meta::fresh_for(0, 60, 0, false),
             }
@@ -214,6 +327,7 @@ Content-Length: 4096
         let mut got = Vec::new();
         open_resp()
             .into_body_range(10, 64)
+            .unwrap()
             .read_to_end(&mut got)
             .unwrap();
         assert_eq!(got, &body[10..74]);
@@ -222,6 +336,7 @@ Content-Length: 4096
         let mut got_far = Vec::new();
         open_resp()
             .into_body_range(3000, 128)
+            .unwrap()
             .read_to_end(&mut got_far)
             .unwrap();
         assert_eq!(got_far, &body[3000..3128]);
@@ -235,5 +350,46 @@ Content-Length: 4096
         assert_eq!(got_all, body);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 短縮ファイルに対する Range シーク失敗を黙殺せず `Err` で検知する (T46.53)。
+    #[test]
+    fn into_body_range_errors_on_truncated_file() {
+        let path = std::env::temp_dir().join("shp-test-body-range-truncated.bin");
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n";
+        {
+            let mut f = File::create(&path).unwrap();
+            f.write_all(head).unwrap();
+            // 本文は 100 バイトしか書かれていない (短縮ファイル)
+            f.write_all(&[b'a'; 100]).unwrap();
+        }
+        let f = File::open(&path).unwrap();
+        let mut reader = BufReader::with_capacity(256, f);
+        let h = read_head(&mut reader).unwrap();
+        let resp = CachedResponse {
+            size: (h.len() + 4096) as u64,
+            head: Head::Owned(h),
+            body: Body::File(FileBody::new(reader)),
+            meta: Meta::fresh_for(0, 60, 0, false),
+        };
+        let err = match resp.into_body_range(3000, 128) {
+            Ok(_) => panic!("truncated file range must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn head_shared_shares_backing_arc_without_copy() {
+        let raw = Arc::new(b"HTTP/1.1 200 OK\r\n\r\nhello".to_vec());
+        let len = head_len(&raw);
+        let head = Head::Shared {
+            data: Arc::clone(&raw),
+            len,
+        };
+        assert_eq!(&*head, b"HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(head.as_slice().as_ptr(), raw.as_ptr());
+        assert_eq!(Arc::strong_count(&raw), 2);
     }
 }

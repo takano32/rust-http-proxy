@@ -1,12 +1,20 @@
 //! その日に動いた版の並び (T32.18)。
 
-use super::{MAX_VERSION, MAX_VERSIONS};
+use super::{MAX_BUILD, MAX_VERSION, MAX_VERSIONS};
 
 /// 版の文字列を 1 行に入れられる形に直す (印字できる ASCII だけ、[`MAX_VERSION`] 文字)。
 pub(super) fn clean_version(v: &str) -> String {
     v.chars()
         .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
         .take(MAX_VERSION)
+        .collect()
+}
+
+/// ビルド種別 (`release` / `dist` / `debug` 等) を 1 行に入れられる形に直す (T46.23)。
+pub(super) fn clean_build(b: &str) -> String {
+    b.chars()
+        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+        .take(MAX_BUILD)
         .collect()
 }
 

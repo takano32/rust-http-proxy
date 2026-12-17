@@ -280,3 +280,80 @@ fn wait_for_tunnels_to_returns_once_the_sockets_to_the_port_are_closed() {
     );
     drop(listener);
 }
+
+/// `Window::end_with` は `self_delta + own_delta > proc_delta` や時計逆行でも 0 で飽和する (T46.70)。
+#[test]
+fn window_end_saturates_when_self_plus_own_exceeds_proc_delta() {
+    // 正常ケース: proc=1000, self=300, own=50 -> 650
+    let w = Window::from_parts(100, 200, 300);
+    assert_eq!(w.end_with(1_100, 500, 350), 650);
+
+    // self_delta + own_delta > proc_delta (競合境界) -> 0 に飽和
+    let w = Window::from_parts(100, 200, 300);
+    assert_eq!(w.end_with(200, 280, 350), 0);
+
+    // self_delta 単体で proc_delta 超過 -> 0 に飽和
+    let w = Window::from_parts(100, 200, 300);
+    assert_eq!(w.end_with(150, 400, 300), 0);
+
+    // 開始より小さい値が返ってもアンダーフローしない -> 0
+    let w = Window::from_parts(500, 500, 500);
+    assert_eq!(w.end_with(100, 100, 100), 0);
+}
+
+/// `Charge` はパニックによる巻き戻し時の `Drop` でも `SB_CPU_US` へ加算される (T46.70)。
+#[cfg(target_os = "linux")]
+#[test]
+fn charge_drop_adds_cpu_even_on_panic_unwind() {
+    let before = SB_CPU_US.load(Ordering::Relaxed);
+    let h = thread::spawn(|| {
+        let _charge = Charge;
+        let t0 = Instant::now();
+        let mut n = 0u64;
+        while t0.elapsed() < Duration::from_millis(20) {
+            n = n.wrapping_add(t0.elapsed().as_nanos() as u64);
+        }
+        panic!("intentional unwind ({})", n);
+    });
+    assert!(h.join().is_err());
+    assert!(SB_CPU_US.load(Ordering::Relaxed) > before);
+}
+
+/// `Report::to_json` のエスケープと `null` 出力が `proxy_base::json::quote_opt` と一致する (T46.70)。
+#[test]
+fn report_to_json_matches_exact_format_and_escaping() {
+    let r = Report {
+        at: 1_700_000_001,
+        forward_us: Some(12.34),
+        connect_us: Some(56.78),
+        cores: 8,
+        requests: 100,
+        connects: 20,
+        secs: 3,
+        note: Some("a\"b\\c\nd".to_string()),
+    };
+    assert_eq!(
+        r.to_json(),
+        concat!(
+            "{\"at\":1700000001,\"forward_us\":12.3,\"connect_us\":56.8,\"cores\":8,",
+            "\"requests\":100,\"connects\":20,\"secs\":3,\"note\":\"a\\\"b\\\\c\\nd\"}"
+        )
+    );
+    let r_none = Report {
+        at: 1,
+        forward_us: None,
+        connect_us: None,
+        cores: 2,
+        requests: 0,
+        connects: 0,
+        secs: 3,
+        note: None,
+    };
+    assert_eq!(
+        r_none.to_json(),
+        concat!(
+            "{\"at\":1,\"forward_us\":null,\"connect_us\":null,\"cores\":2,",
+            "\"requests\":0,\"connects\":0,\"secs\":3,\"note\":null}"
+        )
+    );
+}

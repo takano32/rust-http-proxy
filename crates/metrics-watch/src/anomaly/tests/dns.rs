@@ -42,8 +42,8 @@ fn dns_misses_once_a_minute(misses: u64, each_ms: u64, canary: Option<u64>) -> V
     let (mut t, quiet) = calm(&h, &mut d, 0, BASE_SECS);
     assert!(quiet.is_empty(), "{:?}", quiet);
     let mut out = Vec::new();
-    // 4 分 (48 標本) のうち、1 分ごとの頭の標本にだけミスを 1 回
-    for i in 0..48u64 {
+    // 5 分 (60 標本) のうち、1 分ごとの頭の標本にだけミスを 1 回
+    for i in 0..60u64 {
         let mut p = connects(t, 2, 10);
         if i % 12 == 0 && i / 12 < misses {
             p.dns_misses = 1;
@@ -73,15 +73,15 @@ fn one_slow_dns_miss_alone_does_not_fire() {
 /// T17.1: 5 分に 3 回の 400 ms は立つ (canary が無ければ閾は 100 ms)。
 #[test]
 fn three_slow_dns_misses_fire() {
-    let out = dns_misses_once_a_minute(3, 400, None);
+    let out = dns_misses_once_a_minute(5, 400, None);
     assert_eq!(out.len(), 1, "{:?}", out);
     assert_eq!(out[0].kind, Kind::DnsSlow);
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 3 misses, 1200 ms total)"
+        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 5 misses, 2000 ms total)"
     );
-    // 2 回目までは立たない (3 回目の標本で立つ)
-    assert_eq!(dns_misses_once_a_minute(2, 400, None), Vec::new());
+    // 4 回目までは立たない (5 回目の標本で立つ。T46.13)
+    assert_eq!(dns_misses_once_a_minute(4, 400, None), Vec::new());
 }
 
 /// T22.2: ミスが少なく合計の小さい窓では立たない (平均が閾を越えていても)。
@@ -99,20 +99,14 @@ fn few_misses_with_a_small_sum_do_not_fire() {
 /// T22.2: 3 回でも合計が [`DNS_MIN_SUM_MS`] を越えれば立つ (1 回 334 ms 以上)。
 #[test]
 fn three_misses_with_a_large_sum_fire() {
-    let out = dns_misses_once_a_minute(3, 340, None);
+    let out = dns_misses_once_a_minute(5, 220, None);
     assert_eq!(out.len(), 1, "{:?}", out);
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 340 ms avg over 5m (threshold 100 ms; 3 misses, 1020 ms total)"
+        "dns_slow: dns miss 220 ms avg over 5m (threshold 100 ms; 5 misses, 1100 ms total)"
     );
-    // 4 回目で合計が届くときは 4 回目の標本で立つ
-    let out = dns_misses_once_a_minute(4, 260, None);
-    assert_eq!(out.len(), 1, "{:?}", out);
-    assert!(
-        out[0].text.contains("4 misses, 1040 ms total"),
-        "{}",
-        out[0].text
-    );
+    // 4 回で合計が届いても遅いミスが 5 回未満なら立たない (T46.13)
+    assert!(dns_misses_once_a_minute(4, 260, None).is_empty());
 }
 
 /// 平常時の 1 時間のあと、5 秒ごとに 1 回 `each_ms` のミスを `secs` 秒流し、続けて
@@ -210,10 +204,10 @@ fn slow_dns_failures_do_not_fire_but_slow_resolved_misses_do() {
     );
     let out = dns_misses_with_failures(10, 0, 300);
     assert_eq!(out.len(), 1, "{:?}", out);
-    // 4 回目 (合計 1,200 ms) で立つ
+    // 5 回目 (合計 1,500 ms) で立つ (T46.13)
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 4 misses, 1200 ms total)"
+        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 5 misses, 1500 ms total)"
     );
     // 失敗 3 回 (2 秒) と成功 2 回 (50 ms) が混ざっても、成功が 3 回に届かないので立たない
     // (今までは 5 回・合計 6,100 ms で立っていた)
@@ -227,7 +221,7 @@ fn dns_slow_says_how_many_failed_misses_it_left_out() {
     let mut d = Detector::new();
     let (mut t, _) = calm(&h, &mut d, 0, BASE_SECS);
     let mut out = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         let mut p = connects(t, 2, 10);
         // 成功 1 回 400 ms + 失敗 1 回 2,000 ms
         p.dns_misses = 2;
@@ -243,8 +237,8 @@ fn dns_slow_says_how_many_failed_misses_it_left_out() {
     assert_eq!(out.len(), 1, "{:?}", out);
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 3 misses, 1200 ms total, \
-         3 failed not counted)"
+        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 5 misses, 2000 ms total, \
+         5 failed not counted)"
     );
     assert!(out[0].text.len() <= crate::events::MAX_TEXT);
 }
@@ -287,17 +281,17 @@ fn only_misses_for_443_and_80_make_dns_slow_fire() {
     );
     let out = dns_misses_by_port(0, 0, 5, 300);
     assert_eq!(out.len(), 1, "{:?}", out);
-    // 4 回目 (合計 1,200 ms) で立つ
+    // 5 回目 (合計 1,500 ms) で立つ (T46.13)
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 4 misses, 1200 ms total)"
+        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 5 misses, 1500 ms total)"
     );
     // 両方が混ざっても 443・80 のぶんだけで読み、外した回数を添える (失敗も外していればその回数も)
     let out = dns_misses_by_port(10, 400, 5, 300);
     assert_eq!(out.len(), 1, "{:?}", out);
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 4 misses, 1200 ms total, \
+        "dns_slow: dns miss 300 ms avg over 5m (threshold 100 ms; 5 misses, 1500 ms total, \
          10 not to 443/80 not counted)"
     );
     // 443 宛ては 2 回 (合計 600 ms) だけ: `:993` の 10 回 × 400 ms を足せば今までは立っていた
@@ -311,7 +305,7 @@ fn dns_slow_says_how_many_misses_to_other_ports_and_failures_it_left_out() {
     let mut d = Detector::new();
     let (mut t, _) = calm(&h, &mut d, 0, BASE_SECS);
     let mut out = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         let mut p = connects(t, 2, 10);
         // 443 宛ての成功 1 回 400 ms + `:995` 宛ての成功 2 回 + 失敗 1 回 2,000 ms
         p.dns_misses = 4;
@@ -330,8 +324,8 @@ fn dns_slow_says_how_many_misses_to_other_ports_and_failures_it_left_out() {
     assert_eq!(out.len(), 1, "{:?}", out);
     assert_eq!(
         out[0].text,
-        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 3 misses, 1200 ms total, \
-         6 not to 443/80, 3 failed not counted)"
+        "dns_slow: dns miss 400 ms avg over 5m (threshold 100 ms; 5 misses, 2000 ms total, \
+         10 not to 443/80, 5 failed not counted)"
     );
     assert!(out[0].text.len() <= crate::events::MAX_TEXT);
 }
@@ -339,17 +333,17 @@ fn dns_slow_says_how_many_misses_to_other_ports_and_failures_it_left_out() {
 /// T17.1: canary の名前解決が 200 ms の網では閾は 3 倍の 600 ms。500 ms は立たない。
 #[test]
 fn a_slow_canary_raises_the_dns_threshold() {
-    let out = dns_misses_once_a_minute(3, 500, Some(200));
+    let out = dns_misses_once_a_minute(5, 500, Some(200));
     assert!(
         out.is_empty(),
         "canary 200 ms なら 500 ms は平常: {:?}",
         out
     );
     // 同じ網で 3 倍を越えれば立ち、説明の閾は基準線から引いた値になる
-    let out = dns_misses_once_a_minute(3, 700, Some(200));
+    let out = dns_misses_once_a_minute(5, 700, Some(200));
     assert_eq!(out.len(), 1, "{:?}", out);
     assert!(
-        out[0].text.contains("(threshold 600 ms; 3 misses"),
+        out[0].text.contains("(threshold 600 ms; 5 misses") && out[0].text.contains("canary 200ms"),
         "{}",
         out[0].text
     );
@@ -390,8 +384,69 @@ fn a_single_slow_dns_outlier_with_fast_misses_does_not_fire() {
         run(&[(700, true), (500, true), (25, false)]).is_empty(),
         "遅いミス 2 回では立たない"
     );
-    // 100 ms 以上の遅いミスが 3 回 (計 1,050 ms・平均 350 ms) -> 立つ
-    let fired = run(&[(400, true), (350, true), (300, true)]);
+    // 遅いミスが 4 回でも T46.13 の新閾 (5 回以上) に届かず立たない
+    assert!(
+        run(&[(400, true), (350, true), (300, true), (250, true)]).is_empty(),
+        "遅いミス 4 回では立たない"
+    );
+    // 100 ms 以上の遅いミスが 5 回 (計 1,500 ms・平均 300 ms・割合 100%) -> 立つ
+    let fired = run(&[
+        (400, true),
+        (350, true),
+        (300, true),
+        (250, true),
+        (200, true),
+    ]);
     assert_eq!(fired.len(), 1, "{:?}", fired);
     assert_eq!(fired[0].kind, Kind::DnsSlow);
+}
+
+/// T46.13: `dns_slow` は遅いミス 5 件以上 かつ 成功ミス全体の 30% 以上を要求し、
+/// 文面に `canary <ms>ms` と `cold`/`expired` 内訳を含めること。
+#[test]
+fn dns_slow_requires_five_slow_misses_and_thirty_percent_and_reports_canary_and_kinds() {
+    // 5 件遅い + 15 件速い = 計 20 件 (25% < 30%)、平均 150ms・合計 3000ms でも立たない
+    let run_ratio =
+        |slow: u64, fast: u64, canary_ms: Option<u64>, cold: u64, expired: u64| -> Vec<Fired> {
+            let h = History::default();
+            let mut d = Detector::new();
+            let (t, _) = calm(&h, &mut d, 0, BASE_SECS);
+            let mut out = Vec::new();
+            let mut p = connects(t, 2, 10);
+            let total = slow + fast;
+            let ms_sum = slow * 540 + fast * 20;
+            p.dns_misses = total;
+            p.dns_ms_sum = ms_sum;
+            p.web_dns_misses = total;
+            p.web_dns_ms_sum = ms_sum;
+            p.web_dns_slow_misses = slow;
+            let c = Counters {
+                t,
+                canary_dns_latest_ms: canary_ms,
+                dns_cold_misses: cold,
+                dns_expired_misses: expired,
+                ..Counters::default()
+            };
+            out.extend(feed_with(&h, &mut d, p, c));
+            out.retain(|f| f.kind == Kind::DnsSlow);
+            out
+        };
+    assert!(
+        run_ratio(5, 15, Some(18), 4, 1).is_empty(),
+        "5/20 = 25% は 30% 未満のため立たない"
+    );
+    // 5 件遅い + 10 件速い = 計 15 件 (33% >= 30%) -> 立ち、canary と cold/expired が載る
+    let fired = run_ratio(5, 10, Some(18), 11, 4);
+    assert_eq!(fired.len(), 1, "{:?}", fired);
+    assert!(
+        fired[0].text.contains("canary 18ms"),
+        "canary.dns_ms が含まれること: {}",
+        fired[0].text
+    );
+    assert!(
+        fired[0].text.contains("cold 11 expired 4"),
+        "cold/expired 内訳が含まれること: {}",
+        fired[0].text
+    );
+    assert!(fired[0].text.len() <= crate::events::MAX_TEXT);
 }

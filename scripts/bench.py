@@ -18,6 +18,36 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 BODY = b"x" * 1024
 SINK_MIB = 256
 
+
+def parse_proxy_addr(addr: str) -> tuple[str, int]:
+    """HOST:PORT または [IPv6]:PORT を (host, port) へ分解する (T46.79)。"""
+    raw = addr.strip()
+    if raw.startswith("http://"):
+        raw = raw[len("http://"):]
+    raw = raw.rstrip("/")
+    if not raw:
+        raise ValueError(f"empty proxy address: {addr!r}")
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0 or end + 1 >= len(raw) or raw[end + 1] != ":":
+            raise ValueError(f"invalid IPv6 proxy address: {addr!r}")
+        host = raw[1:end]
+        port_s = raw[end + 2:]
+    else:
+        if raw.count(":") != 1:
+            raise ValueError(f"invalid proxy address (wrap IPv6 in [...]): {addr!r}")
+        host, port_s = raw.rsplit(":", 1)
+    if not host:
+        raise ValueError(f"missing host in proxy address: {addr!r}")
+    try:
+        port = int(port_s)
+    except ValueError as exc:
+        raise ValueError(f"invalid port in proxy address: {addr!r}") from exc
+    if not (1 <= port <= 65535):
+        raise ValueError(f"port out of range: {port}")
+    return host, port
+
+
 class Origin(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     RESP = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n"
@@ -60,20 +90,28 @@ def bench_forward(proxy, origin_port, conc, seconds):
     stop = time.monotonic() + seconds
     def worker(i):
         c = http.client.HTTPConnection(host, port, timeout=10)
-        while time.monotonic() < stop:
-            t = time.perf_counter()
-            c.request("GET", url, headers={"Host": f"127.0.0.1:{origin_port}"})
-            r = c.getresponse(); r.read()
-            if r.status != 200:
-                print("unexpected status", r.status, file=sys.stderr); return
-            lat[i].append(time.perf_counter() - t)
+        try:
+            while time.monotonic() < stop:
+                t = time.perf_counter()
+                c.request("GET", url, headers={"Host": f"127.0.0.1:{origin_port}"})
+                r = c.getresponse(); r.read()
+                if r.status != 200:
+                    print("unexpected status", r.status, file=sys.stderr); return
+                lat[i].append(time.perf_counter() - t)
+        except (OSError, http.client.HTTPException) as exc:
+            print("forward error:", exc, file=sys.stderr)
+        finally:
+            c.close()
     ts = [threading.Thread(target=worker, args=(i,)) for i in range(conc)]
     t0 = time.perf_counter()
     for t in ts: t.start()
     for t in ts: t.join()
-    el = time.perf_counter() - t0
+    el = max(time.perf_counter() - t0, 1e-9)
     all_lat = sorted(x for l in lat for x in l)
     n = len(all_lat)
+    if n == 0:
+        print(f"forward  conc={conc:<4}         0 req/s   p50=- p99=- (0 ok)")
+        return
     q = lambda p: all_lat[min(n - 1, int(n * p))] * 1000
     print(f"forward  conc={conc:<4} {n/el:9.0f} req/s   p50={q(0.5):.2f}ms p99={q(0.99):.2f}ms")
 
@@ -98,7 +136,7 @@ def bench_tunnel(proxy, blast_port):
         d = s.recv(1 << 20)
         if not d: break
         total += len(d)
-    el = time.perf_counter() - t0
+    el = max(time.perf_counter() - t0, 1e-9)
     s.close()
     print(f"tunnel   1 stream   {total / el / (1 << 20):9.0f} MiB/s   ({total >> 20} MiB in {el:.2f}s)")
 
@@ -115,7 +153,7 @@ def bench_connect(proxy, origin_port, conc, seconds):
     t0 = time.perf_counter()
     for t in ts: t.start()
     for t in ts: t.join()
-    el = time.perf_counter() - t0
+    el = max(time.perf_counter() - t0, 1e-9)
     print(f"connect  conc={conc:<4} {sum(counts)/el:9.0f} tunnels/s")
 
 def main():
@@ -124,8 +162,7 @@ def main():
     ap.add_argument("--conc", type=int, default=64)
     ap.add_argument("--seconds", type=float, default=5)
     a = ap.parse_args()
-    host, port = a.proxy.rsplit(":", 1)
-    proxy = (host, int(port))
+    proxy = parse_proxy_addr(a.proxy)
     origin_port, blast_port = start_servers()
     bench_forward(proxy, origin_port, 8, a.seconds)
     bench_forward(proxy, origin_port, a.conc, a.seconds)

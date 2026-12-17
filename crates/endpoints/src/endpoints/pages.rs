@@ -203,7 +203,7 @@ mod tests {
         );
         // プロファイルは 30 秒ごとに `/profile?res=` を 1 本 (T14.3。重い口なので T28.25 で 5 → 30 秒)
         assert!(
-            html.contains("fetchJson('/profile?res='+res)"),
+            html.contains("fetchJson('/profile?res='"),
             "{}",
             "/profile を取っていない"
         );

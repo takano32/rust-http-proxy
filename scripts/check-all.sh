@@ -21,7 +21,9 @@
 #   cargo の並列は `CARGO_BUILD_JOBS` で (例: `CARGO_BUILD_JOBS=2 scripts/check-all.sh`)。
 # 出口: 0 = 全部通った / 1 = 1 つでも落ちた / 2 = 使い方の誤り。
 set -u
-cd "$(dirname "$0")/.." || exit 1
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
+REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd) || exit 1
+cd "$REPO_ROOT" || exit 1
 
 ALL="fmt clippy docs dashboard unittest versions shellcheck"
 ONLY=
@@ -93,7 +95,7 @@ step() {
 # shellcheck disable=SC2317,SC2329  # step から名前で呼ぶ (shellcheck には呼び出しが見えない)
 check_docs() {
   local out rc
-  out=$(scripts/check-docs.sh 2>&1)
+  out=$("$SCRIPT_DIR/check-docs.sh" 2>&1)
   rc=$?
   printf '%s\n' "$out"
   [ "$rc" = 0 ] || return "$rc"

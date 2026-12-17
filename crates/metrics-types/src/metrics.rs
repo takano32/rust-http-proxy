@@ -38,7 +38,7 @@ pub use clients::{
     MAX_CLIENTS, NewClient,
 };
 pub use detail::{Detail, StageMs};
-pub use host_json::stats_json;
+pub use host_json::{push_stats_json, stats_json};
 pub use host_stats::{HostStats, LATENCY_BOUNDS_MS, MAX_HOSTS, WebHour};
 pub use schema::{SCHEMA, SCHEMA_HEAD, with_schema};
 pub use status::{Concurrency, HostSort, StatusExtras};

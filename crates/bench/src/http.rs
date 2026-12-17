@@ -16,10 +16,11 @@ use crate::report::{Report, run_load};
 /// 0.2 秒しか走らず、プロキシの user CPU が 1 tick 未満で「0.00 us/MiB」に見えていた (T10.8)。
 const TUNNEL_READ_BYTES: usize = 256 * 1024;
 
-/// 応答を 1 つ読み切る。戻り値は読んだバイト数と keep-alive 可否。
-pub(crate) fn read_response(
-    reader: &mut BufReader<TcpStream>,
+/// 応答を 1 つ読み切る。戻り値は読んだバイト数と keep-alive 可否 (T46.69: `body` を再利用し要求ごと確保ゼロ)。
+pub(crate) fn read_response<R: BufRead>(
+    reader: &mut R,
     line: &mut String,
+    body: &mut [u8],
 ) -> io::Result<(u64, bool)> {
     let mut total = 0u64;
     let mut length: Option<u64> = None;
@@ -43,8 +44,13 @@ pub(crate) fn read_response(
             }
         }
     }
-    let mut body = vec![0u8; 64 * 1024];
     let mut left = length.unwrap_or(0);
+    if left > 0 && body.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty body scratch buffer",
+        ));
+    }
     while left > 0 {
         let want = left.min(body.len() as u64) as usize;
         reader.read_exact(&mut body[..want])?;
@@ -65,6 +71,7 @@ pub(crate) fn http_load(
     run_load(conc, seconds, move |stop, lat, bytes| {
         let mut conn: Option<(TcpStream, BufReader<TcpStream>)> = None;
         let mut line = String::new();
+        let mut body = vec![0u8; 64 * 1024];
         while !stop.load(Ordering::Relaxed) {
             if conn.is_none() {
                 let Ok(s) = TcpStream::connect(target) else {
@@ -79,7 +86,7 @@ pub(crate) fn http_load(
             let t0 = Instant::now();
             let outcome = sock
                 .write_all(&request)
-                .and_then(|()| read_response(reader, &mut line));
+                .and_then(|()| read_response(reader, &mut line, &mut body));
             match outcome {
                 Ok((n, keep)) => {
                     lat.push(t0.elapsed().as_micros().min(u32::MAX as u128) as u32);
@@ -193,10 +200,55 @@ pub(crate) fn open_idle_conn(
     sock.set_nodelay(true)?;
     let mut reader = BufReader::new(sock.try_clone()?);
     sock.write_all(request)?;
-    let (_, keep) = read_response(&mut reader, line)?;
+    let mut body = [0u8; 4096];
+    let (_, keep) = read_response(&mut reader, line, &mut body)?;
     if !keep {
         return Err(io::Error::other("proxy closed the keep-alive connection"));
     }
     drop(reader);
     Ok(sock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn read_response_reads_content_length_with_reused_buffer() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n0123456789";
+        let mut cur = Cursor::new(&raw[..]);
+        let mut line = String::new();
+        let mut body = [0u8; 4]; // 本文より小さいバッファで複数回に分けて読む
+        let (n, keep) = read_response(&mut cur, &mut line, &mut body).unwrap();
+        assert_eq!(n, raw.len() as u64);
+        assert!(keep);
+    }
+
+    #[test]
+    fn read_response_detects_connection_close_case_insensitively() {
+        let raw = b"HTTP/1.1 200 OK\r\nConnection: CLOSE\r\nContent-Length: 2\r\n\r\nok";
+        let mut cur = Cursor::new(&raw[..]);
+        let mut line = String::new();
+        let mut body = [0u8; 16];
+        let (n, keep) = read_response(&mut cur, &mut line, &mut body).unwrap();
+        assert_eq!(n, raw.len() as u64);
+        assert!(!keep);
+    }
+
+    #[test]
+    fn read_response_errors_on_eof_in_header_or_truncated_body() {
+        let mut line = String::new();
+        let mut body = [0u8; 16];
+
+        // ヘッダー途中で EOF
+        let mut cur = Cursor::new(&b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"[..]);
+        let err = read_response(&mut cur, &mut line, &mut body).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+        // 本文が Content-Length より短い
+        let mut cur = Cursor::new(&b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"[..]);
+        let err = read_response(&mut cur, &mut line, &mut body).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
 }

@@ -30,19 +30,72 @@ const FD_HEADROOM_DEN: u64 = 10;
 /// 名前解決の最後のミスがこれ以上かかっていたらリゾルバが死んでいるとみなす (ms)。
 const RESOLVER_SLOW_MS: u64 = 2_000;
 
+/// 検査の詳細をヒープ確保なしで `body` へ直接書くための表現 (T46.63)。
+#[derive(Clone, Copy, Debug)]
+enum Detail {
+    Empty,
+    Port(u16),
+    Fds(u64, u64),
+    Conns(u64, u64),
+    U64(&'static str, u64),
+    Cpu(u64, u64, f64),
+    #[cfg(test)]
+    Raw(&'static str),
+}
+
+impl Detail {
+    fn is_empty(self) -> bool {
+        matches!(self, Detail::Empty)
+    }
+
+    fn push_into(self, body: &mut String) {
+        match self {
+            Detail::Empty => {}
+            Detail::Port(port) => {
+                let _ = write!(body, "\"port\":{}", port);
+            }
+            Detail::Fds(open, max) => {
+                let _ = write!(body, "\"open\":{},\"max\":{}", open, max);
+            }
+            Detail::Conns(active, max) => {
+                let _ = write!(body, "\"active\":{},\"max\":{}", active, max);
+            }
+            Detail::U64(k, v) => {
+                let _ = write!(body, "\"{}\":{}", k, v);
+            }
+            Detail::Cpu(throttled, periods, pct) => {
+                let _ = write!(
+                    body,
+                    "\"throttled_5m\":{},\"periods_5m\":{},\"percent\":{:.0}",
+                    throttled, periods, pct
+                );
+            }
+            #[cfg(test)]
+            Detail::Raw(s) => body.push_str(s),
+        }
+    }
+
+    #[cfg(test)]
+    fn render(self) -> String {
+        let mut s = String::new();
+        self.push_into(&mut s);
+        s
+    }
+}
+
 /// 1 つの検査。`None` = この環境では調べられない (`null` を出して `ok` に入れない)。
 struct Check {
     name: &'static str,
     ok: Option<bool>,
     /// `"key":value` の並び (`ok` の隣に出す数字)
-    detail: String,
+    detail: Detail,
     /// この検査が偽のとき **503 にするか** (T15.0)。
     /// `false` の検査は本文の `ok` だけを偽にして、状態は 200 のまま
     fatal: bool,
 }
 
 impl Check {
-    fn new(name: &'static str, ok: bool, detail: String) -> Check {
+    fn new(name: &'static str, ok: bool, detail: Detail) -> Check {
         Check {
             name,
             ok: Some(ok),
@@ -52,7 +105,7 @@ impl Check {
     }
 
     /// 偽でも 503 にしない検査 (T15.0)。
-    fn soft(name: &'static str, ok: bool, detail: String) -> Check {
+    fn soft(name: &'static str, ok: bool, detail: Detail) -> Check {
         Check {
             fatal: false,
             ..Check::new(name, ok, detail)
@@ -63,7 +116,7 @@ impl Check {
         Check {
             name,
             ok: None,
-            detail: String::new(),
+            detail: Detail::Empty,
             fatal: true,
         }
     }
@@ -99,7 +152,7 @@ fn write_checks(body: &mut String, checks: &[Check]) {
                 }
                 if !c.detail.is_empty() {
                     body.push(',');
-                    body.push_str(&c.detail);
+                    c.detail.push_into(body);
                 }
                 body.push('}');
             }
@@ -149,42 +202,34 @@ fn read(ep: &Endpoint<'_>) -> Readings {
 fn checks_for(r: &Readings) -> [Check; 7] {
     [
         // この応答が届いている = 待ち受けは生きていて accept できている
-        Check::new("listening", true, format!("\"port\":{}", r.port)),
+        Check::new("listening", true, Detail::Port(r.port)),
         match r.max_fds {
             0 => Check::skipped("fds"),
             max => Check::new(
                 "fds",
                 r.fds * FD_HEADROOM_DEN < max * FD_HEADROOM_NUM,
-                format!("\"open\":{},\"max\":{}", r.fds, max),
+                Detail::Fds(r.fds, max),
             ),
         },
         match r.max_conns {
             // 0 = 無制限 (上限が無いので当たりようがない)
-            0 => Check::new(
-                "connections",
-                true,
-                format!("\"active\":{},\"max\":0", r.others),
-            ),
-            max => Check::new(
-                "connections",
-                r.others < max,
-                format!("\"active\":{},\"max\":{}", r.others, max),
-            ),
+            0 => Check::new("connections", true, Detail::Conns(r.others, 0)),
+            max => Check::new("connections", r.others < max, Detail::Conns(r.others, max)),
         },
         match r.kernel.state_file_errors_5m {
             None => Check::skipped("state_file"),
-            Some(n) => Check::new("state_file", n == 0, format!("\"write_errors_5m\":{}", n)),
+            Some(n) => Check::new("state_file", n == 0, Detail::U64("write_errors_5m", n)),
         },
         match r.kernel.listen_overflows_5m {
             None => Check::skipped("listen_overflows"),
-            Some(n) => Check::new("listen_overflows", n == 0, format!("\"delta_5m\":{}", n)),
+            Some(n) => Check::new("listen_overflows", n == 0, Detail::U64("delta_5m", n)),
         },
         match r.kernel.dns_miss_ms {
             None => Check::skipped("resolver"),
             Some(ms) => Check::new(
                 "resolver",
                 ms < RESOLVER_SLOW_MS,
-                format!("\"last_miss_ms\":{}", ms),
+                Detail::U64("last_miss_ms", ms),
             ),
         },
         // CPU の絞り (T15.0)。**`fatal` ではない**ので 503 にはしない。
@@ -201,12 +246,7 @@ fn checks_for(r: &Readings) -> [Check; 7] {
                 Check::soft(
                     "cpu",
                     ratio < crate::anomaly::CPU_THROTTLED,
-                    format!(
-                        "\"throttled_5m\":{},\"periods_5m\":{},\"percent\":{:.0}",
-                        throttled,
-                        periods,
-                        ratio * 100.0
-                    ),
+                    Detail::Cpu(throttled, periods, ratio * 100.0),
                 )
             }
             // cgroup v1 / Linux 以外 / 履歴スレッドが動いていない / まだ 1 期間も過ぎていない /
@@ -238,8 +278,8 @@ pub(super) fn healthz(ep: &Endpoint<'_>) -> (u16, &'static str, String) {
 mod tests {
     use super::*;
 
-    fn detail() -> String {
-        "\"n\":1".to_string()
+    fn detail() -> Detail {
+        Detail::Raw("\"n\":1")
     }
 
     /// **`fatal` な検査**が偽のときだけ 503 (T15.0)。
@@ -280,8 +320,8 @@ mod tests {
         write_checks(
             &mut out,
             &[
-                Check::new("listening", true, "\"port\":8080".to_string()),
-                Check::soft("cpu", false, "\"percent\":98".to_string()),
+                Check::new("listening", true, Detail::Port(8080)),
+                Check::soft("cpu", false, Detail::Raw("\"percent\":98")),
                 Check::skipped("fds"),
             ],
         );
@@ -352,7 +392,7 @@ mod tests {
             max_fds: 100,
             ..healthy()
         });
-        assert_eq!(check(&c, "fds").detail, "\"open\":89,\"max\":100");
+        assert_eq!(check(&c, "fds").detail.render(), "\"open\":89,\"max\":100");
     }
 
     /// 接続の上限 0 は無制限 (いつも真)、上限があれば `others < max` (T34.83)。
@@ -367,7 +407,7 @@ mod tests {
             let c = checks_for(&r);
             (
                 check(&c, "connections").ok,
-                check(&c, "connections").detail.clone(),
+                check(&c, "connections").detail.render(),
             )
         };
         assert_eq!(

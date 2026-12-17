@@ -68,6 +68,7 @@ pub(super) struct Flow {
     /// 覗いた SNI が CONNECT のホストと食い違ったか (T14.38)。`Idle` が落ちるときに
     /// `Info::sni_mismatch` へ写す (統計に足すのは `report`)
     pub(super) sni_mismatch: bool,
+    pub(super) sni_ip_literal: bool,
     /// 書き側の最小の速さの見張り (`[クライアントへ, オリジンへ]`。添字は `socks` と同じ。T29.34)。
     ///
     /// 積むのは `stall_us` と同じ「書けなくて `poll` で待った時間」と、その向きへ渡したバイト。
@@ -90,7 +91,14 @@ pub(super) fn peek_sni_once(flow: &mut Flow, info: &Info, socks: &[TcpStream; 2]
         if let Some(s) = &info.slot {
             s.set_sni(name);
         }
-        flow.sni_mismatch = crate::sni::differs(&info.addr_str, name);
+        match crate::sni::classify(&info.addr_str, name) {
+            crate::sni::SniRelation::Mismatch => flow.sni_mismatch = true,
+            crate::sni::SniRelation::IpLiteral => {
+                flow.sni_ip_literal = true;
+                crate::sni::note_ip_literal();
+            }
+            crate::sni::SniRelation::Match => {}
+        }
     }
 }
 

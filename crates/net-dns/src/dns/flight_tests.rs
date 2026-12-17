@@ -332,3 +332,87 @@ fn store_late_updates_changes_unchanged_streak_and_clears_refreshing() {
     assert_eq!(CHANGES.load(Ordering::Relaxed), c0 + 2);
     clear();
 }
+
+/// T46.39: 待機者 0 件の `FlightGuard::finish_with` は結果複製クロージャを呼ばず、
+/// 待機者 1 件以上なら 1 回だけ呼んで結果を届ける。
+#[test]
+fn flight_guard_only_clones_when_waiters_exist() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = AtomicUsize::new(0);
+    let g = match lookup::join_flight("t46-39-solo.example".to_string()) {
+        lookup::Join::Leader(g) => g,
+        lookup::Join::Waiter(_) => panic!("expected leader"),
+    };
+    g.finish_with(|| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok((vec!["127.0.0.1".parse().unwrap()], None))
+    });
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        0,
+        "待機者 0 件なら複製しない"
+    );
+
+    let g = match lookup::join_flight("t46-39-shared.example".to_string()) {
+        lookup::Join::Leader(g) => g,
+        lookup::Join::Waiter(_) => panic!("expected leader"),
+    };
+    let waiter = match lookup::join_flight("t46-39-shared.example".to_string()) {
+        lookup::Join::Waiter(f) => f,
+        lookup::Join::Leader(_) => panic!("expected waiter"),
+    };
+    let t = thread::spawn(move || lookup::wait_flight(&waiter));
+    g.finish_with(|| {
+        calls.fetch_add(1, Ordering::Relaxed);
+        Ok((vec!["127.0.0.1".parse().unwrap()], Some(false)))
+    });
+    let (addrs, pref, stale) = t.join().unwrap().unwrap();
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "待機者ありなら 1 回複製する"
+    );
+    assert_eq!(addrs, vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    assert_eq!(pref, Some(false));
+    assert!(!stale);
+}
+
+/// T46.39: 遅延解決のあと、`store_answer` には解決完了後の `Instant::now()` が記録される。
+#[test]
+fn resolve_host_marked_records_post_resolution_timestamp() {
+    let _g = RESOLVE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear();
+    let prev_ttl = ttl();
+    set_ttl(Duration::from_secs(60));
+    set_resolver_for_test(Some(|_, _| {
+        thread::sleep(Duration::from_millis(120));
+        Ok(vec!["127.0.0.1".parse().unwrap()])
+    }));
+
+    let started = Instant::now();
+    let (addrs, _, stale) = resolve_host_marked("t46-39-slow.example", 80).unwrap();
+    let finished = Instant::now();
+    assert_eq!(addrs, vec!["127.0.0.1".parse::<IpAddr>().unwrap()]);
+    assert!(!stale);
+
+    let resolved_at = TABLE
+        .locked()
+        .as_ref()
+        .and_then(|t| t.get("t46-39-slow.example"))
+        .map(|e| e.resolved_at)
+        .expect("entry stored");
+    // 解決前 (`started`) より 100ms 以上新しく、解決直後 (`finished`) に近いこと
+    assert!(
+        resolved_at.saturating_duration_since(started) >= Duration::from_millis(100),
+        "resolved_at must be post-resolution"
+    );
+    assert!(
+        finished.saturating_duration_since(resolved_at) < Duration::from_millis(50),
+        "resolved_at must be near completion"
+    );
+
+    set_resolver_for_test(None);
+    set_ttl(prev_ttl);
+    clear();
+}

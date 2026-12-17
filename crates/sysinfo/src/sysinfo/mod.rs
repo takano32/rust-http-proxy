@@ -39,6 +39,6 @@ pub use mem::{
 };
 pub use net::{SockStat, TcpExt, TcpSnmp, TcpStats, tcp_stats};
 pub use proc::{
-    KeptFiles, Known, TaskSample, TaskScan, TaskStatFiles, process_fds, process_threads,
-    scan_tasks, scan_tasks_into, scan_tasks_reusing,
+    KeptFiles, Known, TaskSample, TaskScan, TaskStatFiles, dynamic_task_files_cap, max_fds,
+    process_fds, process_threads, scan_tasks, scan_tasks_into, scan_tasks_reusing,
 };

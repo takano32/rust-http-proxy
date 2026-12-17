@@ -187,6 +187,7 @@ fn record_stats(
     // CONNECT のホストと SNI の食い違い (T14.38)。旗は中継の入口で 1 回だけ立ててあり、
     // ここはホスト別統計が既に取る鍵の内側へ運ぶだけ (原子もシステムコールも増えない)
     detail.sni_mismatch = o.sni_mismatch;
+    detail.sni_ip_literal = o.sni_ip_literal;
     // オリジン側のカーネルの RTT を区間の「確立 − RTT」の窓へ運ぶ (T28.45)。上で個票に
     // 渡したのと同じ値で、読み直さない
     detail.origin_rtt_us = rtt_us[ORIGIN_SIDE];

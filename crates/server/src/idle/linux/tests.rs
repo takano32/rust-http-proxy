@@ -197,3 +197,55 @@ mod watch_tests {
         watch.del_fds(&[server.as_raw_fd()]);
     }
 }
+
+#[test]
+fn effective_tunnel_idle_tightens_under_burst_load() {
+    use std::time::Duration;
+    let base = Duration::from_secs(300);
+    // 50% 未満は元の 300 秒を維持
+    assert_eq!(
+        effective_tunnel_idle(base, 49, 100, 50),
+        Duration::from_secs(300)
+    );
+    // 50% 以上〜75% 未満は 120 秒へ短縮
+    assert_eq!(
+        effective_tunnel_idle(base, 50, 100, 50),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        effective_tunnel_idle(base, 74, 100, 50),
+        Duration::from_secs(120)
+    );
+    // 75% 以上は 60 秒へ短縮
+    assert_eq!(
+        effective_tunnel_idle(base, 75, 100, 50),
+        Duration::from_secs(60)
+    );
+    assert_eq!(
+        effective_tunnel_idle(base, 100, 100, 50),
+        Duration::from_secs(60)
+    );
+    // 元から短い設定や上限無制限 (0) はそのまま
+    assert_eq!(
+        effective_tunnel_idle(Duration::from_secs(30), 90, 100, 50),
+        Duration::from_secs(30)
+    );
+    assert_eq!(effective_tunnel_idle(base, 90, 0, 50), base);
+}
+
+#[test]
+fn adaptive_park_grace_extends_only_when_low_load_and_low_rtt() {
+    use std::time::Duration;
+    let base = Duration::from_millis(3);
+    assert_eq!(
+        adaptive_park_grace(base, true, Some(15_000)),
+        Duration::from_millis(25)
+    );
+    assert_eq!(adaptive_park_grace(base, true, Some(30_000)), base);
+    assert_eq!(adaptive_park_grace(base, false, Some(5_000)), base);
+    assert_eq!(adaptive_park_grace(base, true, None), base);
+    assert_eq!(
+        adaptive_park_grace(Duration::ZERO, true, Some(1_000)),
+        Duration::ZERO
+    );
+}
