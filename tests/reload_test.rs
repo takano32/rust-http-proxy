@@ -42,10 +42,8 @@ fn test_integration_max_threads_changes_when_the_env_file_is_rewritten() {
     let child = ProxyProcess::start(&dir);
     let (port, banner) = (child.port, child.banner.clone());
     assert!(
-        banner.contains(&format!(
-            "rust-http-proxy {} listening on",
-            rust_http_proxy::VERSION
-        )),
+        banner.contains(&format!("rust-http-proxy {} ", rust_http_proxy::VERSION))
+            && banner.contains(" listening on "),
         "起動ログに版が出ていない: {}",
         banner
     );

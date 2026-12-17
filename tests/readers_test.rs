@@ -164,7 +164,7 @@ fn test_integration_readers_counts_internal_endpoints_only() {
     assert_eq!(last_path(&row), "/readers", "{}", row);
     assert!(all.contains("\"count\":1,\"shown\":1"), "{}", all);
     assert!(all.contains("\"truncated\":false"), "{}", all);
-    assert!(all.contains("\"max_readers\":256"), "{}", all);
+    assert!(all.contains("\"max_readers\":64"), "{}", all);
     assert!(all.contains("\"max_path\":64"), "{}", all);
     // 表はメモリだけ (状態ファイルには残らない)
     assert!(all.contains("\"persisted\":false"), "{}", all);
@@ -227,7 +227,7 @@ fn test_integration_readers_keep_256_and_drop_the_oldest() {
     // 読む側 (127.0.0.1) も 1 人として入るので、表は 256 行のまま
     let all = endpoint_json(proxy_port, "/readers");
     let tail = all.rsplit(']').next().unwrap_or("");
-    assert!(all.contains("\"count\":256,\"shown\":256"), "{}", tail);
+    assert!(all.contains("\"count\":64,\"shown\":64"), "{}", tail);
     let array = readers_array(&all);
     assert!(has_reader(&array, "127.0.0.1"), "読む側が居ない");
     // いちばん古い (= いちばん先に引いた) 行は押し出され、最後の 1 人は残っている

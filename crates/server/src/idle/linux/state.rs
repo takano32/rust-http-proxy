@@ -148,7 +148,9 @@ pub(super) struct Inner {
 #[derive(Default)]
 pub(super) struct Order {
     all: BTreeSet<(Instant, u64)>,
-    tunnels: BTreeSet<(Instant, u64)>,
+    /// 預けた順 (`key` 昇順) のトンネル一覧。T46.15 で負荷に応じた期限短縮が入っても、
+    /// `evict_oldest_tunnel` が常に最古に預けたトンネルを選べるようにする。
+    tunnels: BTreeSet<(u64, Instant)>,
 }
 
 impl Order {
@@ -156,7 +158,7 @@ impl Order {
     pub(super) fn insert(&mut self, deadline: Instant, key: u64, tunnel: bool) {
         self.all.insert((deadline, key));
         if tunnel {
-            self.tunnels.insert((deadline, key));
+            self.tunnels.insert((key, deadline));
         }
     }
 
@@ -164,7 +166,7 @@ impl Order {
     pub(super) fn remove(&mut self, deadline: Instant, key: u64, tunnel: bool) {
         self.all.remove(&(deadline, key));
         if tunnel {
-            self.tunnels.remove(&(deadline, key));
+            self.tunnels.remove(&(key, deadline));
         }
     }
 
@@ -173,9 +175,9 @@ impl Order {
         self.all.first().copied()
     }
 
-    /// 期限の一番早いトンネル (本数に依らず O(log n))。
+    /// もっとも古く預けたトンネル (本数に依らず O(log n))。
     pub(super) fn oldest_tunnel(&self) -> Option<(Instant, u64)> {
-        self.tunnels.first().copied()
+        self.tunnels.first().map(|&(key, deadline)| (deadline, key))
     }
 
     /// 預かっているトンネルの数。

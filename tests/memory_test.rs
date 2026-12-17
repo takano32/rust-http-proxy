@@ -175,14 +175,17 @@ fn test_integration_memory_breakdown_agrees_with_the_rest_of_status() {
     check_heap(&mem, rss);
     check_resident(&mem);
 
-    // (3) スタックの予約は「接続スレッド 256 KiB + それ以外 2 MiB」
+    // (3) スタックの予約は「接続スレッド 256 KiB + 主スレッド 2 MiB + 裏スレッド 512 KiB」 (T46.16)
     let threads = status_number(&status, "threads");
     let live = status_number(&status, "live_threads");
     if threads > 0 {
         let conn = live.min(threads);
+        let rest = threads.saturating_sub(conn);
+        let main = u64::from(rest > 0);
+        let bg = rest.saturating_sub(main);
         assert_eq!(
             json::uint_opt(&mem, "stacks_estimate"),
-            Some(conn * 256 * 1024 + (threads - conn) * 2 * 1024 * 1024),
+            Some(conn * 256 * 1024 + main * 2 * 1024 * 1024 + bg * 512 * 1024),
             "threads={} live={}: {}",
             threads,
             live,
