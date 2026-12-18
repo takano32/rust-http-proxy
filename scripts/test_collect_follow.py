@@ -187,6 +187,29 @@ class PickTest(unittest.TestCase):
             self.assertIn("BEFORE=" + os.path.join(tmp, "2026-12-15T000000Z-shutdown-snapshot.json"), out)
             self.assertIn("ZERO=" + os.path.join(tmp, "2026-12-15T010000Z-start-snapshot.json"), out)
 
+    def test_selects_post_reboot_start_matching_current_boot_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pick_file = os.path.join(tmp, "pick.env")
+            status_file = os.path.join(tmp, "current-status.json")
+            _write_json(os.path.join(tmp, "2026-12-17T150000Z-shutdown-snapshot.json"), _snapshot("0.45.81+aaa", boot_id="b1", pid=10))
+            _write_json(os.path.join(tmp, "2026-12-17T154437Z-start-snapshot.json"), _snapshot("0.46.82+bbb", boot_id="b1", pid=20))
+            _write_json(os.path.join(tmp, "2026-12-17T221835Z-start-snapshot.json"), _snapshot("0.46.82+bbb", boot_id="b2", pid=30))
+            _write_json(status_file, {"uptime_secs": 43600, "boot": {"id": "b2", "pid": 30}})
+
+            env = {
+                "CURRENT_VERSION": "0.46.82+bbb",
+                "CLOSEOUT_PICK": pick_file,
+                "PROFILE_BEFORE": "",
+                "CURRENT_STATUS": status_file,
+                "ZERO_CURRENT_BOOT": "1",
+            }
+            _, out = _run_cmd(cf.pick, ["pick", tmp], env=env)
+            self.assertIn("ホスト再起動前の起動 (現在の boot.id と異なる)", out)
+            with open(pick_file, encoding="utf-8") as f:
+                pick_text = f.read()
+            self.assertIn("BEFORE=" + os.path.join(tmp, "2026-12-17T150000Z-shutdown-snapshot.json"), pick_text)
+            self.assertIn("ZERO=" + os.path.join(tmp, "2026-12-17T221835Z-start-snapshot.json"), pick_text)
+
 
 class RestartKindAndLaterPeriodTest(unittest.TestCase):
     """`restart_kind()` と `later_period()` の無言再起動切り分けを確かめる。"""

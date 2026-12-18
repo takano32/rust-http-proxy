@@ -426,3 +426,51 @@ fn repeat_or_sample_avoids_proc_reads_after_first_sample() {
     assert_eq!(s.pending[0].samples, 2);
     assert_eq!(p.cpu_source(), "schedstat");
 }
+
+/// T47.0: FD 保持数に余裕があるときは長期アイドル `conn` の FD を解放し直さず、
+/// また 5 秒窓で `schedstat` 読みを省いていない暇な窓末尾は全スレッド走査を省くこと。
+#[test]
+fn t47_0_avoids_fd_thrashing_below_cap_and_idle_end_of_window_rescan() {
+    let dir = std::env::temp_dir().join(format!("t47-0-opt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let d = dir.join("2");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("stat"),
+        "2 (conn) S 1 1 0 0 -1 0 0 0 0 0 1 0 0 0 20 0 8 0 100 0
+",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("schedstat"),
+        "5000000 0 1
+",
+    )
+    .unwrap();
+
+    let p = Profile::default();
+    let mut s = Sampler::new(dir.clone(), 1);
+    // 1. 35 回連続でアイドル標本を取っても open_fds < cap なので FD を手放さない
+    for _ in 0..35 {
+        s.sample_unless_same_with_at(&p, None, None, true);
+    }
+    assert!(
+        s.files.open_fds() >= 2,
+        "余裕があるのに FD を解放した: open_fds={}",
+        s.files.open_fds()
+    );
+    let _ = s.take();
+
+    // 2. 窓全体が暇 (whole 同一・中間ティックで schedstat 読み省略なし) なら窓末尾も repeat_last で省く
+    s.sample_unless_same_with_at(&p, Some((1, 10, 0)), None, false);
+    let _ = s.take();
+    let skipped_before = s.skipped;
+    s.sample_unless_same_with_at(&p, Some((1, 10, 0)), None, false);
+    s.sample_unless_same_with_at(&p, Some((1, 10, 0)), None, true);
+    assert_eq!(
+        s.skipped,
+        skipped_before + 2,
+        "schedstat 省略が無かった暇な窓末尾で全スレッド走査してしまった"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

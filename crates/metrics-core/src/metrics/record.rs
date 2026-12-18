@@ -320,7 +320,9 @@ impl HostTable {
                 // 前に一度でもつながった相手への失敗 (T41.1 / T45.74)。
                 // 行に成功履歴があるか、過去に追い出された既知宛先なら計上する。
                 // **エラーの経路の中**なので、成功の経路は 1 命令も増えない
-                if stats.misses + stats.bypass != 0 || self.known_evicted.contains(host) {
+                if super::host_table::is_known_healthy_peer(stats)
+                    || self.known_evicted.contains(host)
+                {
                     for iv in [&mut self.total, &mut self.interval] {
                         iv.note_known_error(s, detail);
                     }

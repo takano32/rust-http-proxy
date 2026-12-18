@@ -94,6 +94,9 @@ pub(crate) const CONNECT_WARMUP_SECS: u64 = 2 * WINDOW_SECS;
 /// バケツの上端 1 ms) に張りついている。そこで割った倍率 (`160.0x the 1h baseline 1.0 ms`) は
 /// 窓の p95 を言い換えただけで意味が無い。
 pub(crate) const CONNECT_FLOOR_MS: f64 = 1.0;
+/// 基準値が底 ([`CONNECT_FLOOR_MS`] 以下) のときに `connect_p95` 発火へ求める p90 下限 (ms。T47.3)。
+/// 5 分窓で 90% 以上が高速のまま少数の外部 1 秒 SYN 再送だけが p95 を押し上げる誤警報を抑える。
+pub(crate) const CONNECT_FLOOR_P90_MIN_MS: f64 = 25.0;
 /// (1) 基準値が底のときは、直近 5 分の p95 が基準値をこの ms 以上上回ったときだけ立つ (T39.3)。
 ///
 /// 底の基準値では、5 分に 20〜40 本の窓の p95 は遅い 1〜2 本で決まる。21 日ぶんの

@@ -301,10 +301,15 @@ impl Detector {
         // 5 分) は倍率がちょうど 1 になり、立たない
         // 起動直後は基準の材料 (この起動の標本) が足りないので判定しない。基準値が底 (分位点の
         // 細かさの下限) なら倍率に意味が無いので、絶対の差で見る (T39.3)
+        // 基準値が底 (`CONNECT_FLOOR_MS` 以下) のときは、少数の外部 1 秒 SYN 再送だけが p95 を
+        // 跳ね上げる誤警報を抑えるため、上位 10% 以上に波及 (p90 >= `CONNECT_FLOOR_P90_MIN_MS`) を求める (T47.3)。
+        let p90_spread = !connect_base_is_floor(p95_ref)
+            || w5.conn_excess.quantile_ms(0.90) >= CONNECT_FLOOR_P90_MIN_MS;
         hits[I_CONNECT_P95] = r.uptime_secs >= CONNECT_WARMUP_SECS
             && p95 >= CONNECT_MIN_MS
             && base.conn_excess.count > 0
             && connect_is_slow(p95, p95_ref)
+            && p90_spread
             && u64::from(w5.conn_excess.count) >= CONNECT_MIN_SAMPLES;
         // (2) 名前解決に**成功した**ミスだけで読む (T32.16)。0.30.4 の 62 件は nxdomain の
         // 2 秒級の失敗 (`imap.froggy.com.au` の 2,151 ms など) で鳴っていた。失敗の遅さは

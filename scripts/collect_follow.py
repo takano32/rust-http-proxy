@@ -118,8 +118,35 @@ def pick(argv):
             before = diff[-1] if diff else None
             if before:
                 how += "。系列 %s の違う停止が無いので、版の違う最後の停止" % series(cur)
-        zero = next((m for m in ms if m["kind"] == "start" and base(m["ver"]) == base(cur)
-                     and (before is None or m["at"] > before["at"])), None)
+        same_ver_starts = [
+            m for m in ms if m["kind"] == "start" and base(m["ver"]) == base(cur)
+            and (before is None or m["at"] > before["at"])
+        ]
+        zero = same_ver_starts[0] if same_ver_starts else None
+        # T47.5: 現在の稼働 /status の boot.id と最初の start の boot.id が異なり、
+        # 現在の boot.id に一致する同一版の再起動後 start がある場合はそちらを ZERO に選ぶ。
+        cur_boot = None
+        cur_status_path = os.environ.get("CURRENT_STATUS", "")
+        if cur_status_path and os.path.exists(cur_status_path):
+            try:
+                with open(cur_status_path, encoding="utf-8") as fh:
+                    sd = json.load(fh)
+                cur_boot = (sd.get("boot") or {}).get("id") or (sd.get("kernel") or {}).get("boot_id")
+            except (OSError, ValueError):
+                cur_boot = None
+        rebooted = False
+        if (
+            os.environ.get("ZERO_CURRENT_BOOT") == "1"
+            and zero is not None
+            and cur_boot
+            and zero.get("boot")
+            and zero["boot"] != cur_boot
+        ):
+            post_reboot = next((m for m in same_ver_starts if m.get("boot") == cur_boot), None)
+            if post_reboot is not None:
+                zero = post_reboot
+                rebooted = True
+                how += "。ホスト再起動あり (--zero-current-boot: 現在の boot.id `%s` に一致する起動を 0 時間に選んだ)" % cur_boot
         for m in ms:
             if m is before or m is zero:
                 continue
@@ -136,6 +163,8 @@ def pick(argv):
                 why[id(m)] = "いまの版でない起動"
             elif before is not None and m["at"] < before["at"]:
                 why[id(m)] = "前に選んだ停止より古い"
+            elif rebooted and zero is not None and m["at"] < zero["at"]:
+                why[id(m)] = "ホスト再起動前の起動 (現在の boot.id と異なる)"
             else:
                 why[id(m)] = "いまの版の 2 回目以降の起動"
 

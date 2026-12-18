@@ -161,6 +161,50 @@ fn connect_p95_waits_for_the_warmup_after_a_start() {
     assert_eq!(fired[0].kind, Kind::ConnectP95);
 }
 
+/// T47.3: 基準値が底 (<= 1 ms) で 5 分窓の 93% 以上が <= 1 ms のまま少数の 1 秒 SYN 再送だけが
+/// 混入しても `connect_p95` は誤発火せず、上位 10% 以上に波及した遅延では発火すること。
+#[test]
+fn t47_3_connect_p95_ignores_isolated_syn_retransmits_when_p90_is_fast() {
+    let h = History::default();
+    let mut d = Detector::new();
+    // 1 時間ぶん 1 ms (底の基準値)
+    let mut t = 0;
+    for _ in 0..(BASE_SECS / 5) {
+        let _ = feed(&h, &mut d, connects(t, 2, 1));
+        t += 5;
+    }
+    // 5 分窓: 56 本が 1 ms、4 本だけ 1,000 ms (p95 は 1,000+ ms だが p90 <= 1 ms)
+    let mut fired = Vec::new();
+    for i in 0..30 {
+        let mut p = connects(t, if i < 26 { 2 } else { 1 }, 1);
+        if i >= 26 {
+            p.connect.observe(1_000);
+            p.excess.observe(1_000);
+            p.conn_excess.observe(1_000);
+        }
+        fired.extend(feed(&h, &mut d, p));
+        t += 5;
+    }
+    assert!(
+        !fired.iter().any(|e| e.kind == Kind::ConnectP95),
+        "少数の SYN 再送だけで connect_p95 が誤発火した: {fired:?}"
+    );
+    // 上位 10% 以上 (各標本 2 本中 1 本) が 1,000 ms なら p90 >= 25 ms で確実に発火する
+    let mut fired2 = Vec::new();
+    for _ in 0..10 {
+        let mut p = connects(t, 1, 1);
+        p.connect.observe(1_000);
+        p.excess.observe(1_000);
+        p.conn_excess.observe(1_000);
+        fired2.extend(feed(&h, &mut d, p));
+        t += 5;
+    }
+    assert!(
+        fired2.iter().any(|e| e.kind == Kind::ConnectP95),
+        "上位 10% 以上に波及した遅延で connect_p95 が発火しなかった"
+    );
+}
+
 /// 10 ms の確立 2 本と、250 ms の確立 1 本の標本。
 fn with_one_slow(t: u64) -> Sample {
     let mut p = connects(t, 2, 10);

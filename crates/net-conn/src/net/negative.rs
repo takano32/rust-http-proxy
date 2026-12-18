@@ -43,8 +43,8 @@ pub const DEFAULT_CONNECT_NEGATIVE: Duration = Duration::from_secs(30);
 /// 覚える宛先の上限 (T45.15 で 256 → 1,024 へ引き上げ、定常時の `evicted` を抑える)。
 /// 溢れたら、最後に時間切れになったのが一番古い宛先を 1 つ忘れる (時間切れの経路でだけ総当たりする)。
 pub(super) const MAX_ENTRIES: usize = 1024;
-/// 連続タイムアウト時の指数バックオフ上限 (300 秒。T45.15)。
-pub(super) const MAX_BACKOFF_HOLD: Duration = Duration::from_secs(300);
+/// 連続タイムアウト時の指数バックオフ上限 (600 秒。T47.4: 300s → 600s)。
+pub(super) const MAX_BACKOFF_HOLD: Duration = Duration::from_secs(600);
 
 /// 宛先キー (`host:port`) のホスト部を ASCII 小文字に揃える (T45.33)。
 /// 既に小文字だけ (本番の大半) なら確保せず `Cow::Borrowed` のまま返す。
@@ -68,14 +68,16 @@ pub(super) fn is_web_port(key: &str) -> bool {
     matches!(crate::hostport::split_host_port_ref(key).1, Some(80 | 443))
 }
 
+/// T47.4: 遮断開始 (`strikes == threshold`) は `base` (30s)、初回プローブ失敗 (`threshold + 1`) から
+/// 即座に 2 倍 (`60s → 120s → 240s → 480s → 600s`) へ伸ばして低回復率宛先の無駄な再プローブを抑える。
 #[inline]
 pub(super) fn hold_for_strikes(base: Duration, strikes: u8, threshold: u8) -> Duration {
     if base.is_zero() {
         return Duration::ZERO;
     }
-    let shift = u32::from(strikes.saturating_sub(threshold.saturating_add(1))).min(4);
+    let shift = u32::from(strikes.saturating_sub(threshold)).min(5);
     let mult = 1u32 << shift;
-    let cap = base.saturating_mul(10).min(MAX_BACKOFF_HOLD).max(base);
+    let cap = base.saturating_mul(20).min(MAX_BACKOFF_HOLD).max(base);
     base.saturating_mul(mult).min(cap)
 }
 

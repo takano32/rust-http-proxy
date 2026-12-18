@@ -85,12 +85,13 @@ fn a_probe_that_times_out_again_refuses_for_another_hold() {
     let probe = n.admit(KEY, || t1);
     let t2 = t1 + Duration::from_secs(3);
     n.settle(KEY, probe, true, || t2);
+    // T47.4: 初回プローブ失敗から即座に 2 倍 (60s) へバックオフする
     assert_eq!(
-        n.admit(KEY, || t2 + Duration::from_secs(29)),
+        n.admit(KEY, || t2 + Duration::from_secs(59)),
         Gate::Skip(Duration::from_secs(1))
     );
     assert!(matches!(
-        n.admit(KEY, || t2 + Duration::from_secs(30)),
+        n.admit(KEY, || t2 + Duration::from_secs(60)),
         Gate::Pass { tracked: true }
     ));
 }
@@ -176,16 +177,16 @@ fn consecutive_probe_timeouts_back_off_exponentially_and_reset_on_recovery() {
         Gate::Skip(Duration::from_secs(1))
     );
 
-    // プローブ連続失敗ごとの期待ブロック長: 30s -> 60s -> 120s -> 240s -> 300s -> 300s (上限)
-    for (i, expected_secs) in [30u64, 60, 120, 240, 300, 300].into_iter().enumerate() {
+    // プローブ連続失敗ごとの期待ブロック長 (T47.4): 60s -> 120s -> 240s -> 480s -> 600s -> 600s (上限)
+    for (i, expected_secs) in [60u64, 120, 240, 480, 600, 600].into_iter().enumerate() {
         // 期限直後にプローブ 1 本通過
         let prev_wait = match i {
             0 => 30,
-            1 => 30,
-            2 => 60,
-            3 => 120,
-            4 => 240,
-            _ => 300,
+            1 => 60,
+            2 => 120,
+            3 => 240,
+            4 => 480,
+            _ => 600,
         };
         t += Duration::from_secs(prev_wait);
         let probe = n.admit(KEY, || t);
@@ -200,7 +201,7 @@ fn consecutive_probe_timeouts_back_off_exponentially_and_reset_on_recovery() {
     }
 
     // 成功 (非タイムアウト) で即リセットされ、次のオープンは再び 30s から
-    t += Duration::from_secs(300);
+    t += Duration::from_secs(600);
     let probe = n.admit(KEY, || t);
     assert_eq!(probe, Gate::Pass { tracked: true });
     n.settle(KEY, probe, false, || t);
@@ -281,12 +282,12 @@ fn sweep_removes_expired_entries_and_restores_lockless_fast_path() {
     assert_eq!(n.sweep(t0 + Duration::from_secs(120)), 1);
     assert_eq!(n.counters()[0], 2);
 
-    // t0 + 330s (blocked の until = t0+30s + 300s): blocked が消え、probing (until = t0+60s) は残る
-    assert_eq!(n.sweep(t0 + Duration::from_secs(330)), 1);
+    // t0 + 630s (blocked の until = t0+30s + MAX_BACKOFF_HOLD 600s): blocked が消え、probing (until = t0+60s) は残る
+    assert_eq!(n.sweep(t0 + Duration::from_secs(630)), 1);
     assert_eq!(n.counters()[0], 1);
 
-    // t0 + 360s (probing の until = t0+60s + 300s): 残り 1 件も消えて entries == 0 -> ロックレス高速経路に戻る
-    assert_eq!(n.sweep(t0 + Duration::from_secs(360)), 1);
+    // t0 + 660s (probing の until = t0+60s + MAX_BACKOFF_HOLD 600s): 残り 1 件も消えて entries == 0 -> ロックレス高速経路に戻る
+    assert_eq!(n.sweep(t0 + Duration::from_secs(660)), 1);
     assert_eq!(n.counters()[0], 0);
     assert_eq!(
         n.admit("any.example:443", || panic!(
@@ -295,7 +296,7 @@ fn sweep_removes_expired_entries_and_restores_lockless_fast_path() {
         Gate::Pass { tracked: false }
     );
     // 空のときの sweep は 0 を返す
-    assert_eq!(n.sweep(t0 + Duration::from_secs(390)), 0);
+    assert_eq!(n.sweep(t0 + Duration::from_secs(690)), 0);
 }
 
 /// T46.0: 30 秒ブロック満了の 15 秒後に `sweep()` が走っても `strikes` 履歴が保持され、
@@ -311,25 +312,25 @@ fn sweep_after_block_expiry_preserves_strikes_for_exponential_backoff() {
     // 期限満了 + 15s 後に sweep が走っても履歴を消さない
     assert_eq!(n.sweep(t0 + Duration::from_secs(45)), 0);
 
-    // strikes = 3 (1 回目のプローブ失敗: 30s ブロック: until = t1 + 30s)
+    // strikes = 3 (1 回目のプローブ失敗: T47.4 で 60s ブロック: until = t1 + 60s)
     let t1 = t0 + Duration::from_secs(46);
     let p1 = n.admit(KEY, || t1);
     assert_eq!(p1, Gate::Pass { tracked: true });
     n.settle(KEY, p1, true, || t1);
 
     // 再び満了 + 15s 後に sweep が走っても strikes = 3 を保持
-    assert_eq!(n.sweep(t1 + Duration::from_secs(45)), 0);
+    assert_eq!(n.sweep(t1 + Duration::from_secs(75)), 0);
 
-    // strikes = 3 -> 4 (2 回目のプローブ失敗: >= 60s へ延長)
-    let t2 = t1 + Duration::from_secs(46);
+    // strikes = 3 -> 4 (2 回目のプローブ失敗: 120s へ延長)
+    let t2 = t1 + Duration::from_secs(76);
     let p2 = n.admit(KEY, || t2);
     assert_eq!(p2, Gate::Pass { tracked: true });
     n.settle(KEY, p2, true, || t2);
 
     assert_eq!(
-        n.admit(KEY, || t2 + Duration::from_secs(59)),
+        n.admit(KEY, || t2 + Duration::from_secs(119)),
         Gate::Skip(Duration::from_secs(1)),
-        "strikes 3->4 で 60 秒以上へ延長されること"
+        "strikes 3->4 で 120 秒へ延長されること"
     );
 }
 

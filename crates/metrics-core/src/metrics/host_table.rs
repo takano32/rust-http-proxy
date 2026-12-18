@@ -186,7 +186,7 @@ pub(super) fn evict_oldest_host(t: &mut HostTable) -> bool {
             return false;
         };
         if let Some(gone) = t.map.remove(&key) {
-            if gone.misses + gone.bypass != 0 {
+            if is_known_healthy_peer(&gone) {
                 t.known_evicted.remember(key);
             }
             t.map.entry("other".to_string()).or_default().absorb(&gone);
@@ -200,6 +200,16 @@ pub(super) fn evict_oldest_host(t: &mut HostTable) -> bool {
 ///
 /// 解かずに末尾を比べるだけ (`:8080` は `:80` で終わらず、`:1443` は `:443` で終わらない)。ポートの無い鍵
 /// (`loop://` の `Host` にポートが無いとき) は 443・80 以外として数える。
+/// 既知の健全ピアとみなすか (T47.1)。
+///
+/// 過去に成功 (`misses + bypass > 0`) していても、累計エラーが 10 件以上かつ
+/// 成功件数を上回る外部断続失敗ホスト (`*.skifi-ns.ru` 等) は健全ピアから外す。
+#[inline]
+pub(super) fn is_known_healthy_peer(stats: &HostStats) -> bool {
+    let ok = stats.misses.saturating_add(stats.bypass);
+    ok > 0 && !(stats.errors >= 10 && stats.errors > ok)
+}
+
 #[inline]
 pub(super) fn web_port(key: &str) -> bool {
     key.ends_with(":443") || key.ends_with(":80")

@@ -190,6 +190,11 @@ while :; do
       CLOSEOUT=1
       shift
       ;;
+    --zero-current-boot)
+      ZERO_CURRENT_BOOT=1
+      export ZERO_CURRENT_BOOT
+      shift
+      ;;
     --full)
       FULL=1
       shift

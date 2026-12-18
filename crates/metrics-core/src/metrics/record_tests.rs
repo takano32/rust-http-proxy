@@ -505,3 +505,46 @@ fn sni_ip_literals_counter_is_recorded_and_exposed_in_status() {
     );
     assert!(status.contains(r#""pool":{"hits":0,"misses":0,"hit_ratio":0.0000,"#));
 }
+
+/// **T47.1**: 外部の断続失敗ホスト (累計エラー >= 10 かつエラー > 成功) は
+/// `known_web_errors` から外れ、通常健全ホストのエラー増加は引き続き全件計上されること。
+#[test]
+fn t47_1_intermittent_high_failure_host_is_excluded_from_known_web_errors() {
+    let m = Metrics::new();
+    let took = Some(Duration::from_millis(3_000));
+    let timeout = Detail {
+        cause: Some(ErrCause::Timeout),
+        ..Detail::default()
+    };
+    // 外部断続失敗ホスト: 12 回成功した後に 100 回タイムアウトする
+    for _ in 0..12 {
+        m.record_host("connect://flaky.skifi-ns.ru:443", HostOutcome::Bypass, 100);
+    }
+    for _ in 0..100 {
+        m.record_host_detail(
+            "connect://flaky.skifi-ns.ru:443",
+            HostOutcome::Error,
+            0,
+            took,
+            timeout,
+        );
+    }
+    // 最初の 12 件 (errors <= ok) のみ計上され、13 件目以降 (errors >= 10 && errors > ok) は
+    // 既知健全ピアから降格されて known_web_errors に積まれない
+    assert_eq!(m.totals().known_web_errors, 12);
+
+    // 通常健全ホスト: 200 回成功した後に 5 回タイムアウトする → 5 件すべて known_web_errors に入る
+    for _ in 0..200 {
+        m.record_host("connect://healthy.example:443", HostOutcome::Bypass, 100);
+    }
+    for _ in 0..5 {
+        m.record_host_detail(
+            "connect://healthy.example:443",
+            HostOutcome::Error,
+            0,
+            took,
+            timeout,
+        );
+    }
+    assert_eq!(m.totals().known_web_errors, 17);
+}

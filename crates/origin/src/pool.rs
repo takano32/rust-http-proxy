@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 /// `Keep-Alive: timeout` 未指定時の既定アイドル保持時間 (75 秒。T46.12)。
 /// 60 秒間隔の HTTP forward 定期要求が期限切れ直前で破棄されないよう 65 秒以上の余裕を持たせる。
-pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+/// T47.2: 75s → 180s に延長 (疎な forward 間隔での期限切れ破棄を減らし、相手側クローズは `MSG_PEEK` と Keep-Alive 上限で安全に破棄)。
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 
 struct Idle {
     stream: BufReader<OriginStream>,

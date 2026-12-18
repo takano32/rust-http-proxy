@@ -112,6 +112,8 @@ pub(crate) struct Sampler {
     tid_states: std::collections::HashMap<u32, crate::recent::ConnState>,
     /// 接続の表の鍵の内側で写す `(tid, state)` の置き場 (使い回し。T41.2)
     tid_pairs: Vec<(u32, crate::recent::ConnState)>,
+    /// この 5 秒窓の中で `schedstat` 読みを省いたスレッドがあったか (窓末尾の再読み判定用。T47.0)
+    skipped_sched_in_window: bool,
     /// `/proc/self/stat` の開いたままの記述子 (`open`/`close` 削減。T45.4)
     #[cfg(target_os = "linux")]
     self_stat: Option<std::fs::File>,
@@ -185,6 +187,7 @@ impl Sampler {
             pending_split: [0; CONN_SPLIT.len()],
             tid_states: std::collections::HashMap::new(),
             tid_pairs: Vec::new(),
+            skipped_sched_in_window: false,
             #[cfg(target_os = "linux")]
             self_stat: None,
         }
@@ -285,12 +288,8 @@ impl Sampler {
             return;
         }
         if end_of_window && whole.is_some() && whole == self.last_whole && !self.prev.is_empty() {
-            // 休眠スキップしたスレッドが無ければ従来どおり全スレッド読みを省く
-            let any_skipped_sched = self
-                .prev
-                .values()
-                .any(|p| p.zero_sched_streak >= SCHEDSTAT_SKIP_STREAK);
-            if !any_skipped_sched {
+            // この 5 秒窓で実際に schedstat 読みを省いたスレッドが無ければ全スレッド読みを省く (T47.0)
+            if !self.skipped_sched_in_window {
                 self.repeat_last();
                 return;
             }
@@ -358,11 +357,15 @@ impl Sampler {
         // さらに `state == 'S'` で直近複数秒 `schedstat` 増分 0 の休眠スレッドは中間ティックの
         // `schedstat` `pread` も省き、5 秒窓末尾 (`end_of_window`) で必ず読み直す (T46.24)。
         let mut scan = std::mem::take(&mut self.scan);
+        let mut did_skip_sched = false;
         let ok = {
             let (prev, self_tid) = (&self.prev, self.self_tid);
             let reuse = |tid: u32, state: char, ticks: u64| match prev.get(&tid) {
                 Some(p) if state == 'S' && p.state == 'S' && p.ticks == ticks => {
                     let skip_sched = !end_of_window && p.zero_sched_streak >= SCHEDSTAT_SKIP_STREAK;
+                    if skip_sched {
+                        did_skip_sched = true;
+                    }
                     crate::sysinfo::Known {
                         syscall: Some(p.syscall),
                         schedstat: skip_sched.then_some((p.run_ns, p.run_delay_ns)),
@@ -386,6 +389,11 @@ impl Sampler {
             self.scan = scan;
             profile.set_sampler(SamplerState::Off);
             return;
+        }
+        if end_of_window {
+            self.skipped_sched_in_window = false;
+        } else {
+            self.skipped_sched_in_window |= did_skip_sched;
         }
         // `next_prev` を空にして使い回し、最後に `prev` と入れ替える (毎秒の HashMap 再確保を避ける。T44.7)
         self.next_prev.clear();
@@ -463,7 +471,11 @@ impl Sampler {
         } else {
             0
         };
-        if role == ROLE_CONN && idle_ticks >= IDLE_FD_RELEASE_TICKS {
+        // FD 保持数が上限に達しているときだけ長期アイドル conn の FD を解放する (T47.0: 余裕があるときの毎秒 openat/close を防ぐ)
+        if role == ROLE_CONN
+            && idle_ticks >= IDLE_FD_RELEASE_TICKS
+            && self.files.open_fds() >= self.files.cap()
+        {
             self.files.release_tid(t.tid);
         }
         PrevTask {
@@ -511,6 +523,7 @@ impl Sampler {
             *o = super::sample::sat_u32(*v / 1_000);
         }
         let run_delay = self.schedstat_readable.then_some(run_delay);
+        self.skipped_sched_in_window = false;
         (
             std::mem::take(&mut self.pending),
             top,
