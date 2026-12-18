@@ -188,13 +188,14 @@ fn test_integration_after_the_hold_one_probe_passes_and_recovery_is_noticed() {
             .starts_with("HTTP/1.1 504")
     );
 
-    // 黒穴が受け入れ始めた (生き返った)。期限が過ぎたら試しの 1 本が繋がり、その後は普通に通る
+    // 黒穴が受け入れ始めた (生き返った)。T47.4 で初回プローブ失敗から 2 倍 (4 秒) バックオフするため、
+    // 4 秒の期限が過ぎたら試しの 1 本が繋がり、その後は普通に通る
     std::thread::spawn(move || {
         for s in hole.incoming() {
             std::mem::forget(s);
         }
     });
-    std::thread::sleep(Duration::from_millis(2_100));
+    std::thread::sleep(Duration::from_millis(4_100));
     let (line, _) = connect_once(proxy_port, &target);
     assert!(
         line.starts_with("HTTP/1.1 200"),
