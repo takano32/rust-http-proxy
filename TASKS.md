@@ -7,20 +7,6 @@
 
 ### タスク 48 (2026-12-19 に起こした: `0.47.5` 13.0 時間締め実測で見つけた `conn_split.idle` / `idle-watch` 要求量連動 CPU・`T43` `conn` CPU 値付け・`profile-sample` 高トラフィック時 CPU・`--closeout` 短命 `BEFORE`・`origin` プール期限切れと全クレート・Web UI・スクリプト・長大ファイル分割・試験拡充)
 
-- [ ] **T48.0 `conn_split.idle` (`332.7 us/要求`・`conn` 全体の 31.0%) と `idle-watch` (`38 → 82 us/秒`) の高頻度要求時 CPU 削減**
-  - 目的: `0.47.5` の 13.0 時間実測 (`2,752 本/時` = `0.46.82` の 2.11 倍) で、`conn_split.idle` が `11.86 秒` (`conn` CPU `38.22 秒` の 31.0%、`conn_split.request` `1.40 秒` の 8.5 倍)、`idle-watch` が `38 → 82 us/秒` (2.17 倍)、役割未割当が `32 → 73 us/秒` (2.27 倍) を占めた。時間別相関は `conn_split.idle` と要求数が `r = 0.990` で、接続終了時のスレッドプール復帰・`epoll` パーク／アンパーク・`idle-watch` 起床コストが要求数に比例して増えている。
-  - 変更箇所: `crates/server/src/idle/linux.rs`、`crates/workers/src/workers.rs`、`crates/server/src/conn.rs`
-  - やること: `conn` ワーカーの待機・起床パスと `idle-watch` の登録／解除・タイムアウト監視の不要なシステムコール／ロック競合を計測・削減し、要求あたり `conn_split.idle` (`332.7 us/要求`) と `idle-watch` CPU を低減する。
-  - 受け入れ基準: 手元ベンチまたは再現試験で `conn` 待機／起床コストまたは `idle-watch` CPU の削減が確認でき、既存試験と `scripts/check-all.sh` が全通過すること。
-  - 値打ち: 高 (高トラフィック帯での `conn` CPU と総 CPU の最大の削減余地)。
-
-- [ ] **T48.2 `profile-sample` 役の高トラフィック時 CPU (`130 us/秒`・`/profile` 上位スレッド 1 位 `408 ms`) のさらなる削減**
-  - 目的: `T47.0` により要求 2.11 倍下でも `profile-sample` は `130 → 130 us/秒` (要求あたり `359 → 170 us/要求` の 0.47 倍、cgroup 比率 `13.6% → 9.8%`) へ抑え込めたが、依然として `/profile` 上位スレッド 1 位 (`408 ms/h`) であり、`0.45.81` 水準 (`62 us/秒`) には届いていない。
-  - 変更箇所: `crates/metrics-profile/src/profile/sampler.rs`、`crates/sysinfo/src/sysinfo/proc/{tasks.rs,kept.rs}`
-  - やること: アクティブ窓での `/proc/<pid>/task` ディレクトリ再走査 (`readdir`) 頻度や既知スレッド再利用キャッシュ、サンプリング時の余分な `schedstat`/`stat` 読み取りをプロファイルし、`2,700+ req/h` の高トラフィック時でも `≤ 70 us/秒` を狙えるよう削減する。
-  - 受け入れ基準: 単体試験で `/proc` 読み取り・走査回数の削減と精度維持が確認でき、`scripts/check-all.sh` が全通過すること。
-  - 値打ち: 中〜高 (裏スレッド中最大の CPU 消費源をさらに半減)。
-
 - [ ] **T48.5 `connect_negative` の `opened: 880 / skipped: 457 / recovered: 8` (`timeout: 106.67/h`) の初回遮断・保持最適化**
   - 目的: `T47.4` で `probes` は `-32.9%`・`timeout` は `-27.1%` 削減できたが、依然として `opened: 880` に対し `recovered: 8` (3.0%) と低水準で、非 Web ポート (`993`/`2083`/`2087`/`143`) の 3 秒タイムアウトが `/recent` 失敗の大半を占める。
   - 変更箇所: `crates/net-conn/src/net/negative.rs`、`crates/net-conn/src/net/negative/tests.rs`
@@ -128,12 +114,6 @@
   - 変更箇所: `crates/http/src/http/serve.rs`
   - やること: 応答ヘッダー整形と Range 配信ロジックを分離し、不要なバッファ複製を排除する。
   - 受け入れ基準: キャッシュ系全テストが通過すること。
-
-- [ ] **T48.23 `metrics-slo/src/slo/tracker.rs` (663 行) の分割 (700 行上限の優先対策)**
-  - 目的: 全 `.rs` 中最大ファイル (`663 行`) のため、700 行上限超過前に分割する。
-  - 変更箇所: `crates/metrics-slo/src/slo/tracker.rs`
-  - やること: バケット計算・SLO 判定・JSON 出力をサブモジュールへ分割する。
-  - 受け入れ基準: `metrics-slo` 単体試験と `scripts/check-docs.sh` が全通過すること。
 
 - [ ] **T48.24 `metrics-recent/src/events.rs` (603 行) の分割とイベントリング保持効率確認**
   - 目的: 600 行超の `events.rs` を整理し、異常イベントの検索・フィルタを簡潔にする。

@@ -292,7 +292,10 @@ pub fn scan_tasks_into(
         }
         if all_ok {
             files.since_dir_read += 1;
-            files.prune_dead(&out.tasks);
+            // `read_dir` 後の `prune_dead` により `map`・`sched` の鍵は `files.tids` の
+            // 部分集合に保たれており、省略経路では同じ TID 集合しか触らないため再掃除は不要 (T48.2)。
+            debug_assert!(files.map.len() <= files.tids.len());
+            debug_assert!(files.sched.len() <= files.tids.len());
             return true;
         }
         // キャッシュした TID が 1 本でも消えていた: ディレクトリを読み直す
@@ -536,6 +539,43 @@ mod tests {
         assert_eq!(out.tasks[0].run_delay_ns, Some(20));
         assert!(out.schedstat_readable);
         assert_eq!(files.sched_len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `read_dir` 省略経路では `read_dir` 回数が増えず、保持 FD が `tids` に収まること (T48.2)。
+    #[test]
+    fn skip_dir_fast_path_reuses_tids_without_extra_dir_reads() {
+        let dir = std::env::temp_dir().join(format!("t482-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for tid in [10u32, 11, 12] {
+            write_mock_tid(&dir, tid, "conn", 1, "1000 0 1\n");
+        }
+        let mut files = TaskStatFiles::new(16);
+        let mut buf = Vec::new();
+        let mut out = TaskScan::default();
+        assert!(scan_tasks_into(
+            &dir,
+            &mut buf,
+            &mut files,
+            Some(3),
+            &mut out,
+            |_, _, _| Known::default(),
+        ));
+        assert_eq!(files.dir_reads(), 1);
+        for _ in 0..5 {
+            assert!(scan_tasks_into(
+                &dir,
+                &mut buf,
+                &mut files,
+                Some(3),
+                &mut out,
+                |_, _, _| Known::default(),
+            ));
+            assert_eq!(out.tasks.len(), 3);
+            assert!(files.len() <= 3);
+            assert!(files.sched_len() <= 3);
+        }
+        assert_eq!(files.dir_reads(), 1, "省略経路では read_dir を再実行しない");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

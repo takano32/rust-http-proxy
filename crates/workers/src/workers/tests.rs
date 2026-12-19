@@ -398,8 +398,8 @@ fn idle_timeout_is_five_minutes_and_worker_exits_after_timeout() {
     assert_eq!(IDLE_TIMEOUT, Duration::from_secs(300));
 
     let w = Arc::new(Workers::new(0));
-    let (tx, rx) = channel::<Job>();
-    let first = tx.clone();
+    let slot = Arc::new(WorkerSlot::new());
+    let first = Arc::clone(&slot);
     {
         let mut inner = w.inner.locked();
         inner.live += 1;
@@ -407,14 +407,14 @@ fn idle_timeout_is_five_minutes_and_worker_exits_after_timeout() {
     let w2 = Arc::clone(&w);
     let handle = thread::spawn(move || {
         let live = Live(w2);
-        worker_loop_with(&live.0, tx, rx, Duration::from_millis(20));
+        worker_loop_with(&live.0, slot, Duration::from_millis(20));
     });
     let (done_tx, done_rx) = mpsc::channel();
     first
         .send(Box::new(move || {
             let _ = done_tx.send(());
         }))
-        .unwrap();
+        .unwrap_or_else(|_| panic!("failed to send first job"));
     done_rx.recv().unwrap();
     // 期限切れ後にワーカーが終了し、`live` の席も `idle` の死んだ Sender も 0 に戻る (T45.30)
     handle.join().unwrap();
@@ -432,8 +432,8 @@ fn multiple_timed_out_workers_leave_no_dead_senders() {
     let w = Arc::new(Workers::new(0));
     let mut handles = Vec::new();
     for _ in 0..4 {
-        let (tx, rx) = channel::<Job>();
-        let first = tx.clone();
+        let slot = Arc::new(WorkerSlot::new());
+        let first = Arc::clone(&slot);
         {
             let mut inner = w.inner.locked();
             inner.live += 1;
@@ -441,14 +441,14 @@ fn multiple_timed_out_workers_leave_no_dead_senders() {
         let w2 = Arc::clone(&w);
         handles.push(thread::spawn(move || {
             let live = Live(w2);
-            worker_loop_with(&live.0, tx, rx, Duration::from_millis(20));
+            worker_loop_with(&live.0, slot, Duration::from_millis(20));
         }));
         let (done_tx, done_rx) = mpsc::channel();
         first
             .send(Box::new(move || {
                 let _ = done_tx.send(());
             }))
-            .unwrap();
+            .unwrap_or_else(|_| panic!("failed to send first job"));
         done_rx.recv().unwrap();
     }
     for h in handles {

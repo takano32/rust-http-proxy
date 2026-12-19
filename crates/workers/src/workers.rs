@@ -44,8 +44,8 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,10 +61,52 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// 接続スレッドのスタック (深い再帰はしないので既定の 8 MiB は要らない)。
 const STACK_SIZE: usize = 256 * 1024;
 
+/// ワーカー 1 本ごとの使い回し受け渡し口 (T48.0)。
+///
+/// 仕事ごとの `mpsc` ノード確保・解放とタイムアウト競合時の余分な 1 秒待機を省く。
+#[derive(Default)]
+struct WorkerSlot {
+    job: Mutex<Option<Job>>,
+    wake: Condvar,
+}
+
+impl WorkerSlot {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn send(&self, job: Job) -> Result<(), Job> {
+        let mut slot = self.job.locked();
+        if slot.is_some() {
+            return Err(job);
+        }
+        *slot = Some(job);
+        drop(slot);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn recv_timeout(&self, timeout: Duration) -> Option<Job> {
+        let mut slot = self.job.locked();
+        if let Some(job) = slot.take() {
+            return Some(job);
+        }
+        let (mut slot, _) = self
+            .wake
+            .wait_timeout(slot, timeout)
+            .unwrap_or_else(|e| e.into_inner());
+        slot.take()
+    }
+
+    fn try_take(&self) -> Option<Job> {
+        self.job.locked().take()
+    }
+}
+
 #[derive(Default)]
 struct Inner {
-    /// 空いているスレッドへの送り口 (後入れ先出し。先頭の u64 はワーカー識別子。T45.30)
-    idle: Vec<(u64, Sender<Job>)>,
+    /// 空いているスレッドへの送り口 (後入れ先出し。先頭の u64 はワーカー識別子。T45.30 / T48.0)
+    idle: Vec<(u64, Arc<WorkerSlot>)>,
     /// 上限に達したので待たせている仕事 (先入れ先出し)。**捨てない**。
     /// 積んだ時刻も一緒に持ち、取り出すときに待った時間を数える (T14.3)
     queue: VecDeque<(Instant, Job)>,
@@ -133,7 +175,7 @@ impl Workers {
             }
             return failed;
         }
-        let mut ready: Vec<(Sender<Job>, Job)> = Vec::new();
+        let mut ready: Vec<(Arc<WorkerSlot>, Job)> = Vec::new();
         let mut to_spawn: Vec<Job> = Vec::new();
         {
             let mut inner = self
@@ -142,8 +184,8 @@ impl Workers {
             let cap = self.max_threads();
             let mut queued_at: Option<Instant> = None;
             for job in jobs.drain(..) {
-                if let Some((_, tx)) = inner.idle.pop() {
-                    ready.push((tx, job));
+                if let Some((_, slot)) = inner.idle.pop() {
+                    ready.push((slot, job));
                 } else if cap == 0 || inner.live < cap {
                     inner.live += 1;
                     to_spawn.push(job);
@@ -154,9 +196,9 @@ impl Workers {
             }
             self.sync_busy(&inner);
         }
-        for (tx, job) in ready {
-            if let Err(returned) = tx.send(job)
-                && let Err(j) = self.submit(returned.0, true)
+        for (slot, job) in ready {
+            if let Err(returned) = slot.send(job)
+                && let Err(j) = self.submit(returned, true)
             {
                 failed.push(j);
             }
@@ -208,7 +250,7 @@ impl Workers {
             let mut inner = self
                 .inner
                 .locked_counted(&crate::sync::LOCK_CONTENDED[crate::sync::LOCK_WORKERS]);
-            let Some((_, tx)) = inner.idle.pop() else {
+            let Some((_, slot)) = inner.idle.pop() else {
                 let cap = self.max_threads();
                 if cap == 0 || inner.live < cap {
                     // これから起こす 1 本ぶんの席を先に取る (取ってから鍵を放す)
@@ -229,9 +271,9 @@ impl Workers {
             };
             self.sync_busy(&inner);
             drop(inner);
-            match tx.send(job) {
+            match slot.send(job) {
                 Ok(()) => return Ok(()),
-                Err(returned) => job = returned.0,
+                Err(returned) => job = returned,
             }
         }
     }
@@ -251,15 +293,22 @@ impl Workers {
     ///
     /// **`live` は増やしてあること** (この関数は数えない。減らすのは [`Workers::release`])。
     fn spawn(self: &Arc<Self>, job: Job) -> Result<(), Job> {
-        let (tx, rx) = channel::<Job>();
-        let first = tx.clone();
+        let slot = Arc::new(WorkerSlot::new());
+        let first = Arc::clone(&slot);
         let workers = Arc::clone(self);
-        spawn_conn_thread(job, first, move || {
-            // 席の番人はスレッドの中で作る。仕事がパニックしても巻き戻しで Drop が
-            // 走り、席が戻る (戻さないと上限のぶんだけ席が消えたままになる)
-            let live = Live(workers);
-            worker_loop(&live.0, tx, rx);
-        })
+        let spawned = thread::Builder::new()
+            .name("conn".into())
+            .stack_size(STACK_SIZE)
+            .spawn(move || {
+                // 席の番人はスレッドの中で作る。仕事がパニックしても巻き戻しで Drop が
+                // 走り、席が戻る (戻さないと上限のぶんだけ席が消えたままになる)
+                let live = Live(workers);
+                worker_loop(&live.0, slot);
+            });
+        match spawned {
+            Ok(_) => first.send(job),
+            Err(_) => Err(job),
+        }
     }
 
     /// スレッドが 1 本消えた (または起こせなかった) ときに席を戻す。
@@ -422,21 +471,16 @@ impl Drop for Live {
 }
 
 /// 仕事を 1 つこなすたびに空き置き場へ戻り、`IDLE_TIMEOUT` 何も来なければ終わる。
-fn worker_loop(workers: &Arc<Workers>, tx: Sender<Job>, rx: Receiver<Job>) {
-    worker_loop_with(workers, tx, rx, IDLE_TIMEOUT);
+fn worker_loop(workers: &Arc<Workers>, slot: Arc<WorkerSlot>) {
+    worker_loop_with(workers, slot, IDLE_TIMEOUT);
 }
 
 /// タイムアウトを差し替えられる本体 (試験で 300 秒待たずに期限切れを確かめる。T44.7)。
-fn worker_loop_with(
-    workers: &Arc<Workers>,
-    tx: Sender<Job>,
-    rx: Receiver<Job>,
-    idle_timeout: Duration,
-) {
+fn worker_loop_with(workers: &Arc<Workers>, slot: Arc<WorkerSlot>, idle_timeout: Duration) {
     let my_id = workers.next_id.fetch_add(1, Ordering::Relaxed);
-    let mut job = match rx.recv() {
-        Ok(j) => j,
-        Err(_) => return,
+    let mut job = match slot.recv_timeout(Duration::from_secs(5)) {
+        Some(j) => j,
+        None => return,
     };
     loop {
         job();
@@ -470,15 +514,15 @@ fn worker_loop_with(
                 log_debug!(None, "worker thread exiting ({} already idle)", idle_len);
                 return;
             }
-            inner.idle.push((my_id, tx.clone()));
+            inner.idle.push((my_id, Arc::clone(&slot)));
             workers.sync_busy(&inner);
         }
-        match rx.recv_timeout(idle_timeout) {
-            Ok(j) => job = j,
-            Err(_) => {
-                // T45.30: 時間切れ・チャネル断で抜ける前に自 tx を `inner.idle` から外し、
-                // 死んだ Sender が滞留するのを防ぐ。既に submit が自 tx を pop 済みだった
-                // 場合は、直後に届く仕事を取りこぼさずに受け取って続行する。
+        match slot.recv_timeout(idle_timeout) {
+            Some(j) => job = j,
+            None => {
+                // T45.30 / T48.0: 時間切れで抜ける前に自 slot を `inner.idle` から外し、
+                // 死んだ受け口が滞留するのを防ぐ。既に submit が自 slot を pop 済みだった
+                // 場合は、直後に書かれた仕事をロック下で取りこぼさずに受け取る。
                 let removed = {
                     let mut inner = workers
                         .inner
@@ -491,9 +535,15 @@ fn worker_loop_with(
                         false
                     }
                 };
-                if !removed && let Ok(j) = rx.recv_timeout(Duration::from_secs(1)) {
-                    job = j;
-                    continue;
+                if !removed {
+                    if let Some(j) = slot.try_take() {
+                        job = j;
+                        continue;
+                    }
+                    if let Some(j) = slot.recv_timeout(Duration::from_secs(1)) {
+                        job = j;
+                        continue;
+                    }
                 }
                 return;
             }
