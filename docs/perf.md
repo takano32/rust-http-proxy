@@ -460,18 +460,18 @@ T16.99 の数字 (`conn` 役 0.0013 コア、`dns_warm_max` 15、`warm_evicted` 
 `scripts/testdata/deployed-2026-11-28-profile_hourly.json` (4.1 KiB。T41.0) は、0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を窓の頭から 1 時間ずつ 24 に束ね、役割ごとの `cpu_us` と標本の数・要求の数・全体の `cpu_us` だけを残したものです (スレッドの名前・状態の内訳・段の時間は入れていません)。判定表 `T41` の暇なときの費用の行は窓の全体の和しか読まないので、0.40.0 の締めの行 (時間で決まる役割で 1.03 倍、T36 の読み方なら 1.13 倍) と、役割の分け方の根拠の相関を、上の 2 日の写しと合わせて試験 (`scripts/test_snapshot_criteria_t41.py`) が出し直します。
 `scripts/testdata/deployed-2026-12-07-conn_split.json`・`deployed-2026-12-09-conn_split.json`・`deployed-2026-12-11-conn_split.json` (57〜113 KiB。T43.2) は、0.41.2 の 2 回の停止の隣の `/profile?res=60` (2026-12-07 の 12.1 時間と 2026-12-09 の 24 時間) と、0.42.0 の締めの `/profile?res=60` (2026-12-11 の 24 時間) から、判定表 `T43` の `conn` 役の CPU の行が読む数字 (標本ごとの時刻・要求の数・全体の `cpu_us`・connect の段の `relay` の数と和・`conn` 役と `history` 役の CPU と標本の数・`conn_split`) と、隣のスナップショットの `/history` の名前解決の失敗の数だけを抜いたものです (スレッドの名前・状態の内訳・ほかの段・接続元・宛先は入れていません)。0.42.0 の締め (1.020 倍で満たした。`T41` の読み方は 1.167 倍の判定できず) と、帯の根拠の同じ版の別の日 (0.79 倍・1.26 倍) と、空きを秒で割る根拠を、試験 (`scripts/test_snapshot_criteria_t43.py`) が出し直します。
 
-**いまの数字は 2026-12-18、tokyo (`tokyo.sorahost.net:60357`) に 0.46.82 をデプロイして 12.1 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
-`scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`ZERO=status/tokyo/2026-12-17T221835Z-start-snapshot.json scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`
-が取った `status/tokyo/2026-12-18T102538Z-snapshot.json`)。版は `0.46.82+583d8f21` (2026-12-17 15:43:37Z デプロイ起動、22:17:35Z ホスト再起動 1 回・プロセス単独再起動 0 回。本体はタグ `v0.46.82` = `583d8f21` と同じ) です。
-数字の本文と判定 (判定表 `T43` で満たした 15 / 16・届かず 1 (`known_peer_web_errors` は外部断続失敗 7 ホストが 561/563 = 99.64% で本体リグレッション無し)・判定できず 0) は [`docs/tasks/T46.md`](tasks/T46.md) の T46.99 の結果にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
+**いまの数字は 2026-12-19、tokyo (`tokyo.sorahost.net:60357`) に 0.47.5 をデプロイして 13.0 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
+`scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`
+が取った `status/tokyo/2026-12-19T013623Z-snapshot.json`)。版は `0.47.5+bd2f0aab` (2026-12-18 12:38:57Z 起動、途中再起動 0 回。本体はタグ `v0.47.5` = `bd2f0aab` と同じ) です。
+数字の本文と判定 (判定表 `T43` で満たした 13 / 16・届かず 2 (`conn` CPU 1.466 倍は要求 2.11 倍・転送 2.47 倍に伴う `conn_split.idle` 連動 `r=0.990` で単価は全改善、`local` 1 件は外部 `tiendasmultisports.com:2087` の正常 403)・判定できず 1 (`dns.refreshes` は直前停止 43 分のためで 12.1 時間版比 1.21 倍)、本体リグレッション無し) は [`docs/tasks/T47.md`](tasks/T47.md) の T47.99 の結果にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
 
-| 項目 | tokyo (0.46.82、12.1 時間) |
+| 項目 | tokyo (0.47.5、13.0 時間) |
 |---|---|
-| 要求 | 15,854 本 (0.363 /s)・転送 643.3 MiB。接続元は全部 `10.255.0.1` (手前の NAT) |
-| CPU | 役割ごとの CPU は schedstat の ns。`conn` 役 0.925 倍 (空き 1 秒 0.66 倍)、時間で決まる裏の役割 206 → 188 us/秒 (0.91 倍、`cache-probe` 0.50 倍)、cgroup 0.0010 コア・絞り 0.0% |
-| エラー | CONNECT 確立 − RTT の p95 は +0.6 ms。既知 443・80 エラー 0.04616 (外部断続失敗 7 ホストが 561/563 = 99.64%、除外後 0.00017)、`/log` error 0 行、`local` 403 0 件、`.rrd` v4 / `.recent` 書込エラー 0、`connect_negative` 641 件スキップ |
-| メモリ | RSS 23.8 MiB (`rings_used.total` 10.0 MB、T44.4)。キャッシュ予算 200.9 MiB、`cgroup_unreclaimable_bytes` 29.5 MiB。heap の残りの増えは **+1.7 MB** (`malloc_trim` 16 回で 35.5 MB 返却) |
-| 断った要求 | 何も送らずに閉じた接続は `silent_closes` 518 本、`rejected_requests` 0 本 |
+| 要求 | 35,641 本 (0.765 /s)・転送 1.1 GiB。接続元は全部 `10.255.0.1` (手前の NAT) |
+| CPU | 役割ごとの CPU は schedstat の ns。`conn` 要求単価 46.0 us/成功要求 (0.75 倍)・中継 58.5 us/MiB (0.64 倍)・空き 332.7 us/要求 (0.88 倍)、時間で決まる裏の役割 180 → 197 us/秒 (1.09 倍)、`profile-sample` 130 us/秒 (要求あたり 0.47 倍)、cgroup 0.0013 コア・絞り 0.0% |
+| エラー | CONNECT 確立 − RTT の p95 は +0.4 ms。既知 443・80 エラー 0.00036 (11/30,401、T47.1 で -99.2%)、`connect_p95` anomaly 0 件 (T47.3)、`/log` error 0 行、`local` 403 1 件 (外部 `tiendasmultisports.com:2087`)、`connect_negative` 457 件スキップ・プローブ -32.9%・`timeout` -27.1% (T47.4)、`origin` プール命中率 0.2500 (+52.8%、T47.2) |
+| メモリ | RSS 23.6 MiB (`rings_used.total` 9.9 MB)。キャッシュ予算 202.7 MiB、`cgroup_unreclaimable_bytes` 27.7 MiB。heap の残りの増えは **+1.5 MB** (`malloc_trim` 15 回で 29.6 MB 返却) |
+| 断った要求 | 何も送らずに閉じた接続は `silent_closes` 342 本、`rejected_requests` 0 本 |
 
 - **利用者の待ちは実質 1 RTT** で、コードで縮められる所はほぼ残っていません (T14.99 の結論のまま。2026-10-25 の洗い出しでも同じ)。待ちの尾・失敗・`dns_slow` のほとんどは、死んだメールサーバーへの総当たりという使われ方です。
 - **接続元が全部 `10.255.0.1` に見えます** (手前の NAT の内側の番地)。tokyo では接続元ごとの上限・許可・追跡は効きません。
