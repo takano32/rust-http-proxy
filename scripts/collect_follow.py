@@ -118,6 +118,27 @@ def pick(argv):
             before = diff[-1] if diff else None
             if before:
                 how += "。系列 %s の違う停止が無いので、版の違う最後の停止" % series(cur)
+        # T48.3: BEFORE_MIN_HOURS (秒換算で 3h 等) が指定され、選ばれた停止スナップショットの稼働時間が短い場合、
+        # 同じ前の版の >= min_secs の最新スナップショットへ切り替えて dns.refreshes の「判定できず」を回避する。
+        min_before_h = os.environ.get("BEFORE_MIN_HOURS") or ""
+        if before is not None and min_before_h:
+            try:
+                min_secs = float(min_before_h) * 3600.0
+            except ValueError:
+                min_secs = 0.0
+            b_up = before.get("up")
+            if min_secs > 0 and (not isinstance(b_up, (int, float)) or b_up < min_secs):
+                same_prev = [
+                    m for m in stops
+                    if base(m["ver"]) == base(before["ver"])
+                    and isinstance(m.get("up"), (int, float))
+                    and m["up"] >= min_secs
+                    and m["at"] <= before["at"]
+                ]
+                if same_prev:
+                    old_name = os.path.basename(before["path"])
+                    before = same_prev[-1]
+                    how += "。直前停止 `%s` が %.1f 時間未満のため、同じ前の版の長時間停止を BEFORE に選んだ (T48.3)" % (old_name, float(min_before_h))
         same_ver_starts = [
             m for m in ms if m["kind"] == "start" and base(m["ver"]) == base(cur)
             and (before is None or m["at"] > before["at"])

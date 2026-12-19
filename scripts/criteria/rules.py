@@ -39,6 +39,7 @@ from .t40 import (
 from .t41 import _t41_conn_priced, _t41_connect_errors, _t41_idle_cost
 from .t43 import CONN_SPLIT_BAND_MAX, _t43_conn_split
 from .t46 import MACHINE_DIVERGENCE_MAX, _t46_conn_split, _t46_idle_cost, _t46_machine_speed
+from .t48 import _t48_conn_split
 from .t36 import (
     _t36_conn_per_resolved_request, _t36_connect_errors, _t36_dns_slow, _t36_heap, _t36_idle_cost,
     _t36_machine_speed,
@@ -378,6 +379,13 @@ T46_REPLACED = {5: _t46_conn_split, 25: _t46_idle_cost, 27: _t46_machine_speed}
 RULES["T46"] = replaced(RULES["T43"], T46_REPLACED)
 T46_TH = dict(T43_TH, machine_divergence_max=MACHINE_DIVERGENCE_MAX)
 CRITERIA["T46"] = T46_TH
+
+# T48 = T46 の 27 行のうち 5 番目 (`conn` 役の CPU) を、T48.1 の要求量連動 (`idle`/成功要求)・
+# 転送量連動 (`relay`/MiB) 補正版へ差し替えたもの。**T46 以前の並びと文面は 1 バイトも動かない**
+T48_REPLACED = {5: _t48_conn_split}
+RULES["T48"] = replaced(RULES["T46"], T48_REPLACED)
+T48_TH = dict(T46_TH)
+CRITERIA["T48"] = T48_TH
 
 # 判定表の名前は「足したタスクの番号」(2026-11-07、利用者の指示。T35.14)。phase14〜phase30 は過去の締めを
 # 同じ命令で出し直せるように名前を残し、タスクの番号の名前を**別名**として足す (中身と出力は同じもの)。

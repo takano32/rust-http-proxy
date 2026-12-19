@@ -211,6 +211,36 @@ class PickTest(unittest.TestCase):
             self.assertIn("ZERO=" + os.path.join(tmp, "2026-12-17T221835Z-start-snapshot.json"), pick_text)
 
 
+    def test_skips_short_shutdown_when_before_min_hours_set(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pick_file = os.path.join(tmp, "pick.env")
+            files = {
+                "2026-12-18T115433Z-shutdown-snapshot.json": _snapshot(
+                    "0.46.82+aaa", boot_id="boot-1", pid=10, taken_at=1797594873, uptime_secs=43683
+                ),
+                "2026-12-18T123809Z-shutdown-snapshot.json": _snapshot(
+                    "0.46.82+aaa", boot_id="boot-1", pid=11, taken_at=1797597489, uptime_secs=2540
+                ),
+                "2026-12-18T123957Z-start-snapshot.json": _snapshot(
+                    "0.47.5+bbb", boot_id="boot-1", pid=12, taken_at=1797597597, uptime_secs=60
+                ),
+            }
+            for name, obj in files.items():
+                _write_json(os.path.join(tmp, name), obj)
+            _, out = _run_cmd(
+                cf.pick,
+                ["pick", tmp],
+                env={
+                    "CURRENT_VERSION": "0.47.5+bbb",
+                    "BEFORE_MIN_HOURS": "3",
+                    "CLOSEOUT_PICK": pick_file,
+                },
+            )
+            self.assertIn("T48.3", out)
+            with open(pick_file, encoding="utf-8") as fh:
+                picked = fh.read()
+            self.assertIn("2026-12-18T115433Z-shutdown-snapshot.json", picked)
+
 class RestartKindAndLaterPeriodTest(unittest.TestCase):
     """`restart_kind()` と `later_period()` の無言再起動切り分けを確かめる。"""
 
