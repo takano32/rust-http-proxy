@@ -567,12 +567,12 @@ fn overlapping_cdn_pool_caps_backoff_and_disjoint_cutover_resets() {
         "1 回目の部分重複回転で streak=1・changes=1"
     );
     warm::refresh_one(host, false);
-    assert_eq!(streak_of(), (2, 2), "2 回目の部分重複回転で上限 2 に到達");
+    assert_eq!(streak_of(), (2, 2), "2 回目の部分重複回転で streak=2・changes=2");
     warm::refresh_one(host, false);
     assert_eq!(
         streak_of(),
-        (2, 3),
-        "3 回目も上限 2 を超えず changes は加算される"
+        (3, 3),
+        "3 回目の部分重複回転で上限 3 (T48.6) に到達し changes は加算される"
     );
     warm::refresh_one(host, false);
     assert_eq!(streak_of(), (0, 4), "重なり 0 の完全切替で即座に 0 に戻る");

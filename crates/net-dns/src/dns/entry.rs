@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// 無変化の引き直しが続いたホストの TTL 拡張の上限シフト (`2^4 = 16` 倍。既定 60 秒なら 960 秒。T44.6・T45.2)。
 const BACKOFF_MAX_SHIFT: u32 = 4;
 /// 旧答えと部分重複する回転 CDN プールで許す `unchanged_streak` の上限 (`2^2 = 4` 倍。既定 60 秒なら 240 秒。T45.2)。
-pub(super) const OVERLAP_BACKOFF_CAP: u8 = 2;
+pub(super) const OVERLAP_BACKOFF_CAP: u8 = 3;
 /// エントリごとに保持する直近 IP 履歴リングの上限 (単一 IP 回転 CDN のバックオフ判定用。T46.8)。
 pub(super) const RECENT_IP_CAP: usize = 8;
 

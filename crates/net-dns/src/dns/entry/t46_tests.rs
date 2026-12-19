@@ -37,18 +37,27 @@ fn rotating_single_ip_cdn_backs_off_up_to_overlap_cap_and_resets_on_stale_retry(
         Duration::from_secs(120)
     );
 
-    // 3 回目回転: [A] -> [B] (B は直近履歴にあるので streak = 2 = OVERLAP_BACKOFF_CAP -> 240s)
+    // 3 回目回転: [A] -> [B] (B は直近履歴にあるので streak = 2 -> 240s)
     t += Duration::from_secs(120);
     assert!(e.apply_refresh(vec![ip(2)], t));
-    assert_eq!(e.unchanged_streak, OVERLAP_BACKOFF_CAP);
+    assert_eq!(e.unchanged_streak, 2);
     assert_eq!(
         effective_ttl(base_ttl, e.unchanged_streak),
         Duration::from_secs(240)
     );
 
-    // 4 回目回転: [B] -> [A] (上限 240s で頭打ち)
+    // 4 回目回転: [B] -> [A] (streak = 3 = OVERLAP_BACKOFF_CAP -> 480s、T48.6)
     t += Duration::from_secs(240);
     assert!(e.apply_refresh(vec![ip(1)], t));
+    assert_eq!(e.unchanged_streak, OVERLAP_BACKOFF_CAP);
+    assert_eq!(
+        effective_ttl(base_ttl, e.unchanged_streak),
+        Duration::from_secs(480)
+    );
+
+    // 5 回目回転: [A] -> [B] (上限 480s で頭打ち)
+    t += Duration::from_secs(480);
+    assert!(e.apply_refresh(vec![ip(2)], t));
     assert_eq!(e.unchanged_streak, OVERLAP_BACKOFF_CAP);
 
     // 未知 IP [C] の出現で即リセット
