@@ -345,7 +345,7 @@ fn nonweb_port_skips_after_first_timeout_while_web_ports_try_twice() {
     timed_out(&n, "imap.example.net:993", t0);
     assert_eq!(
         n.admit("imap.example.net:993", || t0 + Duration::from_secs(5)),
-        Gate::Skip(Duration::from_secs(25))
+        Gate::Skip(Duration::from_secs(55))
     );
 
     // :443 / :80 (Web ポート): 1 回目ではまだ Pass、2 回目で Skip
@@ -369,6 +369,37 @@ fn nonweb_port_skips_after_first_timeout_while_web_ports_try_twice() {
     timed_out(&n, "pop3.example.net:995", t0);
     assert_eq!(
         n.admit("pop3.example.net:995", || t0 + Duration::from_secs(1)),
+        Gate::Pass { tracked: true }
+    );
+}
+
+/// T48.5: 非 Web ポートは初回遮断から 2 倍長 (既定 60s) で保持し、Web ポート (30s) と区別する。
+#[test]
+fn nonweb_port_starts_with_double_initial_hold() {
+    let n = Negative::new(Duration::from_secs(30));
+    let t0 = Instant::now();
+    // 非 Web ポート: 1 回目で開き、60 秒間 Skip (30 秒時点ではまだ Skip)
+    let g = n.admit("mail.example:993", || t0);
+    n.settle("mail.example:993", g, true, || t0);
+    assert!(matches!(
+        n.admit("mail.example:993", || t0 + Duration::from_secs(30)),
+        Gate::Skip(_)
+    ));
+    assert_eq!(
+        n.admit("mail.example:993", || t0 + Duration::from_secs(60)),
+        Gate::Pass { tracked: true }
+    );
+    // Web ポート: 2 回目で開き、30 秒後にプローブ可能 (従来どおり)
+    let g1 = n.admit("web.example:443", || t0);
+    n.settle("web.example:443", g1, true, || t0);
+    let g2 = n.admit("web.example:443", || t0);
+    n.settle("web.example:443", g2, true, || t0);
+    assert!(matches!(
+        n.admit("web.example:443", || t0 + Duration::from_secs(29)),
+        Gate::Skip(_)
+    ));
+    assert_eq!(
+        n.admit("web.example:443", || t0 + Duration::from_secs(30)),
         Gate::Pass { tracked: true }
     );
 }

@@ -7,12 +7,6 @@
 
 ### タスク 48 (2026-12-19 に起こした: `0.47.5` 13.0 時間締め実測で見つけた `conn_split.idle` / `idle-watch` 要求量連動 CPU・`T43` `conn` CPU 値付け・`profile-sample` 高トラフィック時 CPU・`--closeout` 短命 `BEFORE`・`origin` プール期限切れと全クレート・Web UI・スクリプト・長大ファイル分割・試験拡充)
 
-- [ ] **T48.5 `connect_negative` の `opened: 880 / skipped: 457 / recovered: 8` (`timeout: 106.67/h`) の初回遮断・保持最適化**
-  - 目的: `T47.4` で `probes` は `-32.9%`・`timeout` は `-27.1%` 削減できたが、依然として `opened: 880` に対し `recovered: 8` (3.0%) と低水準で、非 Web ポート (`993`/`2083`/`2087`/`143`) の 3 秒タイムアウトが `/recent` 失敗の大半を占める。
-  - 変更箇所: `crates/net-conn/src/net/negative.rs`、`crates/net-conn/src/net/negative/tests.rs`
-  - やること: `0.47.5` 実測のポート別タイムアウト分布に基づき、常習タイムアウト宛先のバックオフ開始段数・保持時間・エントリ上限 (`evicted: 0`) のバランスを再検討する。
-  - 受け入れ基準: ポート別・連続失敗・回復・上限境界の単体試験と `scripts/check-all.sh` が全通過すること。
-
 - [ ] **T48.6 `dns-refresh` の `login.live.com` (`366 回 / 13.0h = 28.2 回/時`) と `gsa.apple.com` (`195 回`) の引き直し間隔再調整**
   - 目的: `0.47.5` の 13.0 時間実測で引き直し合計は `3,057 回` (`236.0 回/時`)、上位 5 名前が全体の 26.9% (`823 回`) を占める。`0.46.82` の 12.1 時間比では `+20.9%` 増加している。
   - 変更箇所: `crates/net-dns/src/dns/`
@@ -114,18 +108,6 @@
   - 変更箇所: `crates/http/src/http/serve.rs`
   - やること: 応答ヘッダー整形と Range 配信ロジックを分離し、不要なバッファ複製を排除する。
   - 受け入れ基準: キャッシュ系全テストが通過すること。
-
-- [ ] **T48.24 `metrics-recent/src/events.rs` (603 行) の分割とイベントリング保持効率確認**
-  - 目的: 600 行超の `events.rs` を整理し、異常イベントの検索・フィルタを簡潔にする。
-  - 変更箇所: `crates/metrics-recent/src/events.rs`
-  - やること: 永続化/復元・フィルタリング・JSON シリアライズを分離する。
-  - 受け入れ基準: `events_test` と単体試験が全通過すること。
-
-- [ ] **T48.25 `metrics/src/persist.rs` (592 行) の分割と起動時復元時間計測**
-  - 目的: `persist.rs` を分割し、状態ファイル `.rrd` 読み書きの保守性を高める。
-  - 変更箇所: `crates/metrics/src/persist.rs`
-  - やること: 読み込み・書き込み・ローテーション/検証をサブモジュール化する。
-  - 受け入れ基準: 永続化系全テストが通過すること。
 
 - [ ] **T48.26 `cachedisk/src/disk/mod.rs` (591 行) の分割とディスク I/O エラー耐性確認**
   - 目的: `cachedisk` のコアを整理し、ENOSPC / 権限エラー時の安全性を維持する。

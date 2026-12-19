@@ -233,9 +233,12 @@ impl Negative {
             self.skipped.fetch_add(1, Ordering::Relaxed);
             return Gate::Skip(until - now);
         }
-        // 期限が過ぎた: この 1 本だけ通して試す。試している間も (同じ長さのあいだ) ほかは断る。
+        // 期限が過ぎた: この 1 本だけ通して試す。試している間も (現在バックオフ長、最大 60s) ほかは断る。
         // 結末が返らなかった (名前解決で失敗した・スレッドが死んだ) ときは、長さが過ぎれば次の 1 本が試す
-        mark.until = Some(now + self.hold());
+        let threshold = self.strikes_for(key.as_ref());
+        let lease = hold_for_strikes(self.hold(), mark.strikes, threshold)
+            .min(self.hold().saturating_mul(2));
+        mark.until = Some(now + lease);
         drop(t);
         self.probes.fetch_add(1, Ordering::Relaxed);
         Gate::Pass { tracked: true }
@@ -305,7 +308,17 @@ impl Negative {
         let threshold = self.strikes_for(key.as_ref());
         let opened = mark.strikes >= threshold;
         let applied_hold = if opened {
-            let h = hold_for_strikes(base_hold, mark.strikes, threshold);
+            // 非 Web ポート (993/2083/2087/143 等) は回復率が低いため (0.47.5 実測 3.0%)、
+            // 初回遮断から 2 倍長で開始して 3 秒タイムアウトの反復を抑える (T48.5)。
+            let effective_base = if is_web_port(key.as_ref()) {
+                base_hold
+            } else {
+                base_hold
+                    .saturating_mul(2)
+                    .min(MAX_BACKOFF_HOLD)
+                    .max(base_hold)
+            };
+            let h = hold_for_strikes(effective_base, mark.strikes, threshold);
             mark.until = Some(now + h);
             h
         } else {
