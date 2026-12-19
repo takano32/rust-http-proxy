@@ -174,4 +174,17 @@ Rss:                  20 kB
             .unwrap();
         assert!(stacks > 0 && stacks < m.rss, "{} / {:?}", stacks, m);
     }
+
+    #[test]
+    fn t49_12_stacks_resident_is_positive_and_bounded() {
+        #[cfg(target_os = "linux")]
+        {
+            let res = stacks_resident().expect("stacks_resident on Linux");
+            assert!(res > 0, "at least main stack must be resident");
+            assert!(
+                res < 64 * 1024 * 1024,
+                "unexpectedly large resident stacks: {res}"
+            );
+        }
+    }
 }

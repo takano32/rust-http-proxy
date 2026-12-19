@@ -12,21 +12,27 @@ mod order_tests {
         let t0 = Instant::now();
         let mut o = Order::default();
         for key in 1..=239u64 {
-            o.insert(t0 + Duration::from_millis(key), key, false);
+            o.insert(t0 + std::time::Duration::from_millis(key), key, false);
         }
         o.insert(t0 + Duration::from_secs(1), 240, true);
         o.insert(t0 + Duration::from_secs(2), 241, true);
         assert_eq!(o.tunnels(), 2);
-        assert_eq!(o.first(), Some((t0 + Duration::from_millis(1), 1)));
+        assert_eq!(
+            o.first(),
+            Some((t0 + std::time::Duration::from_millis(1), 1))
+        );
         let oldest = o.oldest_tunnel().unwrap();
         assert_eq!(oldest, (t0 + Duration::from_secs(1), 240));
         o.remove(oldest.0, oldest.1, true);
         assert_eq!(o.oldest_tunnel(), Some((t0 + Duration::from_secs(2), 241)));
         assert_eq!(o.tunnels(), 1);
         // HTTP を消してもトンネルの順は動かない
-        o.remove(t0 + Duration::from_millis(1), 1, false);
+        o.remove(t0 + std::time::Duration::from_millis(1), 1, false);
         assert_eq!(o.tunnels(), 1);
-        assert_eq!(o.first(), Some((t0 + Duration::from_millis(2), 2)));
+        assert_eq!(
+            o.first(),
+            Some((t0 + std::time::Duration::from_millis(2), 2))
+        );
         o.clear();
         assert_eq!((o.first(), o.oldest_tunnel(), o.tunnels()), (None, None, 0));
     }
@@ -40,7 +46,7 @@ mod order_tests {
             let t0 = Instant::now();
             let mut o = Order::default();
             for key in 1..=http {
-                o.insert(t0 + Duration::from_millis(key), key, false);
+                o.insert(t0 + std::time::Duration::from_millis(key), key, false);
             }
             let tunnel = (t0 + Duration::from_secs(3600), http + 1);
             o.insert(tunnel.0, tunnel.1, true);
@@ -86,7 +92,10 @@ mod watch_tests {
         let now = Instant::now();
         assert_eq!(timeout_ms(None, now), -1);
         assert_eq!(timeout_ms(Some(now), now), 0);
-        assert_eq!(timeout_ms(Some(now - Duration::from_millis(5)), now), 0);
+        assert_eq!(
+            timeout_ms(Some(now - std::time::Duration::from_millis(5)), now),
+            0
+        );
         assert_eq!(timeout_ms(Some(now + Duration::from_micros(1)), now), 1);
         assert_eq!(timeout_ms(Some(now + Duration::from_micros(1000)), now), 1);
         assert_eq!(timeout_ms(Some(now + Duration::from_micros(1001)), now), 2);
@@ -236,10 +245,10 @@ fn effective_tunnel_idle_tightens_under_burst_load() {
 #[test]
 fn adaptive_park_grace_extends_only_when_low_load_and_low_rtt() {
     use std::time::Duration;
-    let base = Duration::from_millis(3);
+    let base = std::time::Duration::from_millis(3);
     assert_eq!(
         adaptive_park_grace(base, true, Some(15_000)),
-        Duration::from_millis(25)
+        std::time::Duration::from_millis(25)
     );
     assert_eq!(adaptive_park_grace(base, true, Some(30_000)), base);
     assert_eq!(adaptive_park_grace(base, false, Some(5_000)), base);
@@ -248,4 +257,19 @@ fn adaptive_park_grace_extends_only_when_low_load_and_low_rtt() {
         adaptive_park_grace(Duration::ZERO, true, Some(1_000)),
         Duration::ZERO
     );
+}
+
+#[test]
+fn t49_6_bulk_order_maintains_earliest_deadline() {
+    let now = Instant::now();
+    let mut order = Order::default();
+    for i in 1..=1_000u64 {
+        let d = now + std::time::Duration::from_millis(1_000 + (1_001 - i));
+        order.insert(d, i, i % 2 == 0);
+    }
+    assert_eq!(order.tunnels(), 500);
+    let (first_d, first_k) = order.first().unwrap();
+    assert_eq!(first_k, 1_000);
+    assert_eq!(timeout_ms(Some(first_d), now), 1_001);
+    assert_eq!(timeout_ms(None, now), -1);
 }

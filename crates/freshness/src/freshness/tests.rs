@@ -375,3 +375,41 @@ fn policy_from_borrowed_lines_matches_the_pairs() {
         }
     }
 }
+
+#[test]
+fn t49_46_s_maxage_precedence_and_invalid_age_boundaries() {
+    let p_smax = response_policy_lines(
+        200,
+        [("Cache-Control", "max-age=30, s-maxage=120")],
+        false,
+        &cfg(),
+        NOW,
+    );
+    let p_max = response_policy_lines(200, [("Cache-Control", "max-age=30")], false, &cfg(), NOW);
+    assert_eq!(p_smax.unwrap().ttl, Duration::from_secs(120));
+    assert_eq!(p_max.unwrap().ttl, Duration::from_secs(30));
+
+    let p_expired_age = response_policy_lines(
+        200,
+        [("Cache-Control", "max-age=10"), ("Age", "20")],
+        false,
+        &cfg(),
+        NOW,
+    );
+    assert!(
+        p_expired_age
+            .map(|p| p.age >= p.ttl.as_secs())
+            .unwrap_or(true),
+        "Age > max-age must leave zero remaining freshness: {:?}",
+        p_expired_age
+    );
+
+    let p_bad_expires = response_policy_lines(
+        200,
+        [("Expires", "not-a-valid-http-date")],
+        false,
+        &cfg(),
+        NOW,
+    );
+    assert!(p_bad_expires.is_none());
+}

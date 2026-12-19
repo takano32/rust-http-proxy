@@ -169,4 +169,16 @@ mod tests {
         assert_eq!(m.get(&cache_key("GET", "http://a/")), Some(&1));
         assert_eq!(m.len(), 2);
     }
+
+    #[test]
+    fn t49_41_ipv6_literal_and_query_boundaries() {
+        assert_eq!(
+            cache_key("GET", "http://[2001:DB8::1]:8080/a?X=1"),
+            cache_key("GET", "HTTP://[2001:db8::1]:8080/a?X=1")
+        );
+        assert_ne!(
+            cache_key("GET", "http://example.com/a?x=1&y=2"),
+            cache_key("GET", "http://example.com/a?y=2&x=1")
+        );
+    }
 }

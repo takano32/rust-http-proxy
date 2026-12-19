@@ -529,3 +529,17 @@ fn peeking_the_resolve_cost_does_not_take_it() {
     assert_eq!(peek_resolve_cost(), (0, 0), "take のあとは空");
     assert_eq!(take_resolve_cost(), (0, 0));
 }
+
+#[test]
+fn t49_5_effective_negative_ttl_scales_and_entry_stays_compact() {
+    let base = Duration::from_secs(30);
+    let nx = effective_negative_ttl(base, "Name or service not known");
+    let tmp = effective_negative_ttl(base, "Temporary failure in name resolution");
+    assert!(nx >= base, "permanent negative TTL should be at least base");
+    assert!(tmp >= base && tmp <= nx);
+    assert!(
+        std::mem::size_of::<Entry>() <= 256,
+        "DNS Entry size grew unexpectedly: {} bytes",
+        std::mem::size_of::<Entry>()
+    );
+}

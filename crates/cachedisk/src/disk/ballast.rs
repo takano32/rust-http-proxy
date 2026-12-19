@@ -243,3 +243,33 @@ impl DiskTier {
         self.ballast_bytes.store(0, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod t49_tests {
+    use super::*;
+
+    #[test]
+    fn t49_10_ballast_prepare_shrink_disable_boundaries() {
+        let dir = std::env::temp_dir().join(format!("rhp-ballast-t49-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join("ballast.reserve");
+
+        let mut b = Ballast::new(true);
+        assert!(b.supported());
+        assert_eq!(b.bytes(), 0);
+        // reserve=false removes file and stays at 0
+        b.prepare(&path, false).unwrap();
+        assert_eq!(b.bytes(), 0);
+        // shrink_to without file is a clean no-op
+        b.shrink_to(0).unwrap();
+        assert_eq!(b.bytes(), 0);
+        // prepare with reserve=true creates file, disable clears supported
+        b.prepare(&path, true).unwrap();
+        assert!(path.exists());
+        b.disable(&path);
+        assert!(!b.supported());
+        assert_eq!(b.bytes(), 0);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -779,5 +779,30 @@ class WholeSnapshot(unittest.TestCase):
             self.assertNotIn("127.0.0.1", line["msg"])
 
 
+class T4962NewFields(unittest.TestCase):
+    """T49.62: origin_connections / connect_negative / known_peer_errors の匿名化漏れと数値保存を確認する。"""
+
+    def test_t49_62_new_status_fields_preserve_numbers_and_anonymize_hosts(self):
+        sample = {
+            "status": {
+                "origin_connections": {
+                    "pool": {"hits": 120, "misses": 40, "discard_expired": 3},
+                },
+                "connect_negative": {
+                    "opened": 10,
+                    "skipped": 55,
+                    "probes": 2,
+                    "hosts": [{"host": "secret.internal.example", "failures": 5}],
+                },
+                "known_peer_web_errors": 2,
+                "known_peer_errors": 4,
+            }
+        }
+        out = an.Anonymizer().run(json.loads(json.dumps(sample)))
+        self.assertEqual(numbers(sample), numbers(out))
+        h = out["status"]["connect_negative"]["hosts"][0]["host"]
+        self.assertNotIn("secret.internal.example", h)
+
+
 if __name__ == "__main__":
     unittest.main()

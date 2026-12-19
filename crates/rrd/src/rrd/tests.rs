@@ -349,3 +349,36 @@ fn stack_and_fallback_record_sizes_write_and_clear_identically() {
     }
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn t49_54_corrupt_payload_is_skipped_on_read() {
+    use std::io::{Seek, SeekFrom, Write};
+    let path = tmp("corrupt-crc");
+    let _ = std::fs::remove_file(&path);
+    let (fixed, _) = Fixed::open(&path, b"TESTMAG!", 8192).unwrap();
+    let region = Region {
+        offset: 4096,
+        record_size: 128,
+        count: 2,
+    };
+    let mut e = Enc::new();
+    e.u64(42);
+    fixed.write(region, 0, &e.0).unwrap();
+    fixed.write(region, 1, &e.0).unwrap();
+    assert_eq!(fixed.read_all(region).unwrap().len(), 2);
+
+    // Flip a byte inside record 0 to corrupt its CRC; record 1 must remain readable.
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    f.seek(SeekFrom::Start(4096 + 8)).unwrap();
+    f.write_all(&[0xFF]).unwrap();
+    drop(f);
+
+    let surviving = fixed.read_all(region).unwrap();
+    assert_eq!(surviving.len(), 1);
+    assert_eq!(surviving[0].0, 1);
+    let _ = std::fs::remove_file(&path);
+}

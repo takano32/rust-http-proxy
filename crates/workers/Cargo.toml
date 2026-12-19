@@ -1,6 +1,6 @@
 [package]
 name = "proxy-workers"
-version = "0.48.6"
+version = "0.49.65"
 edition = "2024"
 
 [lib]

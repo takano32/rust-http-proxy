@@ -489,3 +489,27 @@ impl Metrics {
             .unwrap_or(0)
     }
 }
+
+#[cfg(test)]
+mod t49_47_tests {
+    use super::*;
+
+    #[test]
+    fn t49_47_known_healthy_peer_boundaries() {
+        let mut s = HostStats::default();
+        assert!(!is_known_healthy_peer(&s));
+
+        s.misses = 1;
+        s.errors = 9;
+        assert!(is_known_healthy_peer(&s));
+
+        s.errors = 10;
+        assert!(!is_known_healthy_peer(&s));
+
+        s.bypass = 9; // ok = 10 == errors(10) -> healthy again
+        assert!(is_known_healthy_peer(&s));
+
+        s.errors = 11;
+        assert!(!is_known_healthy_peer(&s));
+    }
+}

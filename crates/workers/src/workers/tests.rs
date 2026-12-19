@@ -532,3 +532,31 @@ fn counts_and_utilization_track_busy_and_queued_workers() {
     wait_until(|| w.counts() == (2, 2, 0));
     assert!(w.utilization_below(50));
 }
+
+#[test]
+fn t49_7_8_spike_reuse_and_concurrent_dispatch() {
+    let w = Arc::new(Workers::new(4));
+    let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let w2 = Arc::clone(&w);
+        let d2 = Arc::clone(&done);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..25 {
+                let d3 = Arc::clone(&d2);
+                w2.run(Box::new(move || {
+                    d3.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }))
+                .unwrap_or_else(|_| panic!("dispatch failed"));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    wait_until(|| done.load(std::sync::atomic::Ordering::Relaxed) == 100);
+    wait_until(|| {
+        let (live, idle, queued) = w.counts();
+        queued == 0 && live <= 4 && idle == live
+    });
+}

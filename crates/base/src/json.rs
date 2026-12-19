@@ -54,4 +54,19 @@ mod tests {
         assert_eq!(list(["a", "b\""]), "[\"a\",\"b\\\"\"]");
         assert_eq!(list(Vec::<String>::new()), "[]");
     }
+
+    #[test]
+    fn t49_36_escapes_all_ascii_control_chars() {
+        for b in 0u8..0x20 {
+            let input = String::from_utf8(vec![b]).unwrap();
+            let esc = escape(&input);
+            assert!(
+                esc.starts_with('\\'),
+                "control byte 0x{:02x} must be escaped, got {:?}",
+                b,
+                esc
+            );
+        }
+        assert_eq!(escape("plain-ascii-123_./:"), "plain-ascii-123_./:");
+    }
 }

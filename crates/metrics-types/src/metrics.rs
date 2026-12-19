@@ -77,4 +77,12 @@ mod bad_request_reason_tests {
             BadRequestReason::Method
         );
     }
+
+    #[test]
+    fn t49_48_hot_struct_sizes_stay_bounded() {
+        assert!(std::mem::size_of::<BadRequestReason>() <= 8);
+        assert!(std::mem::size_of::<crate::metrics::HostStats>() <= 512);
+        assert!(std::mem::size_of::<crate::metrics::ErrCause>() <= 8);
+        assert!(std::mem::size_of::<crate::metrics::Detail>() <= 512);
+    }
 }
