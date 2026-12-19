@@ -151,7 +151,7 @@ fn test_integration_two_timeouts_in_a_row_make_the_third_a_quick_504() {
 fn test_integration_after_the_hold_one_probe_passes_and_recovery_is_noticed() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     // 30 秒は待てないので 2 秒にする (`PROXY_CONNECT_NEGATIVE_SECS=2` と同じ)
-    rust_http_proxy::net::set_connect_negative(Duration::from_secs(2));
+    rust_http_proxy::net::set_connect_negative(Duration::from_secs(1));
     rust_http_proxy::net::set_connect_negative_nonweb_strikes(2);
     let Some((hole, _filler, hole_addr)) = blackhole_v4() else {
         eprintln!("cannot build a v4 blackhole; skipping");
