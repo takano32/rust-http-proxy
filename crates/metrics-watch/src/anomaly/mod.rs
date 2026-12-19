@@ -61,6 +61,7 @@ mod detector;
 #[cfg(test)]
 mod detector_tests;
 mod text;
+mod window;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};

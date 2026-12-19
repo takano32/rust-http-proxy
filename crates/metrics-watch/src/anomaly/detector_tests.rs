@@ -159,6 +159,30 @@ fn errors_fire_from_the_fifth() {
 }
 
 #[test]
+fn errors_ignore_dns_and_non_web_bursts_while_firing_on_web_surge() {
+    // T49.0: 0.47.5 で観測された「dns 多数 + 非 443/80 (メール等) 多数」の混入時間帯でも、
+    // 443/80 宛の実エラーが閾値未満なら誤検知せず、443/80 宛が閾値以上に急増したら確実に検知する。
+    let d = Detector::new();
+    let mut by_cause = [0u64; crate::metrics::ERR_CAUSES];
+    by_cause[crate::metrics::ErrCause::Dns as usize] = 13;
+    by_cause[crate::metrics::ErrCause::Timeout as usize] = 16;
+    let noisy_non_web = Reading {
+        w5: Summary {
+            errors: 29,
+            errors_by_cause: by_cause,
+            other_port_errors: 12, // 29 - 13(dns) - 12(non-web) = 4 web errors (< ERRORS_MIN)
+            ..Summary::default()
+        },
+        ..Reading::default()
+    };
+    assert!(!only(&d, &noisy_non_web, I_ERRORS));
+
+    let mut web_surge = noisy_non_web;
+    web_surge.w5.errors = 30; // 30 - 13(dns) - 12(non-web) = 5 web errors (>= ERRORS_MIN)
+    assert!(only(&d, &web_surge, I_ERRORS));
+}
+
+#[test]
 fn active_high_fires_at_the_threshold_or_with_a_shot() {
     let mut d = Detector::new();
     let r = |peak: u64, shot: Option<u64>| Reading {

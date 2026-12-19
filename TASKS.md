@@ -7,36 +7,6 @@
 
 ### タスク 49 (2026-12-19 に起こした: `0.48.6` 12.4 時間締め合格後の継続改善 — `errors` anomaly S/N・DNS 負キャッシュ・`idle-watch`・長大ファイル分割・全クレート・Web UI・スクリプト・試験拡充)
 
-- [ ] **T49.0 `connect_p95` 以外の `/events` `errors` anomaly (4 件 / 0.309 件/時) の S/N 比検証**
-  - 目的: `0.47.5` で `connect_p95` は 0 件へ解消したが、`errors` anomaly が 4 件発火しすべて `6〜30 分` で自然解除された。発火理由はいずれも非 443/80 ポートや `dns` 多数混入時間帯の `timeout` 5〜6 件だった。
-  - 変更箇所: `crates/metrics-watch/src/anomaly/detector.rs`
-  - やること: 4 件の時刻周辺 `/history` と `/errors` を突き合わせ、一時的外部メール障害と本体障害を切り分けられる文面・閾値を検討・調整する。
-  - 受け入れ基準: 誤検知抑制と真の 443/80 エラー急増検知の単体試験が通過すること。
-
-- [ ] **T49.1 `endpoints/src/endpoints/profile.rs` (571 行) の分割と `/profile?res=60` 応答高速化**
-  - 目的: `/profile` のページング・集約処理を整理し、スナップショット収集時の負荷を下げる。
-  - 変更箇所: `crates/endpoints/src/endpoints/profile.rs`
-  - やること: クエリ解釈・JSON 出力・統計集約を分離し、一時 `String` 確保を削る。
-  - 受け入れ基準: `/profile` 関連試験が全通過すること。
-
-- [ ] **T49.2 `server/src/idle/linux.rs` (565 行) の分割 (`epoll` 操作とタイマー管理の分離)**
-  - 目的: `T48.0` / `T48.9` の改善先を明確にし、プラットフォーム固有処理の保守性を高める。
-  - 変更箇所: `crates/server/src/idle/linux.rs`
-  - やること: `epoll` 制御・接続スロット管理・定期スイープを分離する。
-  - 受け入れ基準: `idle` 単体試験・結合試験が全通過すること。
-
-- [ ] **T49.3 `sysinfo/src/sysinfo/capabilities.rs` (563 行) の分割と起動時プローブ時間短縮**
-  - 目的: 機能検出ロジックの整理と不要な重複システムコール削減。
-  - 変更箇所: `crates/sysinfo/src/sysinfo/capabilities.rs`
-  - やること: カーネル機能検出・cgroup 検出・JSON 出力を分離する。
-  - 受け入れ基準: `sysinfo` 単体試験が全通過すること。
-
-- [ ] **T49.4 `metrics-watch/src/anomaly/detector.rs` (561 行) の分割と検知ルール表形式化**
-  - 目的: `T47.3` のようなノイズ抑制ルール追加を安全かつ簡潔にする。
-  - 変更箇所: `crates/metrics-watch/src/anomaly/detector.rs`
-  - やること: `connect_p95`・`dns_slow`・`errors` の各検知器をサブモジュール化する。
-  - 受け入れ基準: `anomaly` 単体試験が全通過すること。
-
 - [ ] **T49.5 `dns_slow` / `dns` 負キャッシュ (`negative_hits: 2,679 / misses: 2,550`) の低コスト化とメモリ効率確認**
   - 目的: `0.47.5` で負キャッシュ命中が `2,679 回` (`0.46.82` の `1,370 回` から 1.96 倍) へ増えており、死んだメールサーバーの反復解決を大幅に抑止している。
   - 変更箇所: `crates/net-dns/src/dns/`
