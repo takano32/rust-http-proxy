@@ -450,3 +450,29 @@ fn dns_slow_requires_five_slow_misses_and_thirty_percent_and_reports_canary_and_
     );
     assert!(fired[0].text.len() <= crate::events::MAX_TEXT);
 }
+
+#[test]
+fn t50_3_cold_burst_with_healthy_canary_does_not_fire_dns_slow() {
+    let h = History::default();
+    let mut d = Detector::new();
+    let (t, _) = calm(&h, &mut d, 0, BASE_SECS);
+    let mut p = connects(t, 2, 10);
+    p.dns_misses = 11;
+    p.dns_ms_sum = 2_200;
+    p.web_dns_misses = 11;
+    p.web_dns_ms_sum = 2_200;
+    p.web_dns_slow_misses = 8;
+    let c = Counters {
+        t,
+        canary_dns_p50_ms: Some(12),
+        canary_dns_latest_ms: Some(12),
+        dns_cold_misses: 24,
+        dns_expired_misses: 1,
+        ..Counters::default()
+    };
+    let fired = feed_with(&h, &mut d, p, c);
+    assert!(
+        fired.iter().all(|f| f.kind != Kind::DnsSlow),
+        "healthy canary + cold burst under 350ms should not fire: {fired:?}"
+    );
+}

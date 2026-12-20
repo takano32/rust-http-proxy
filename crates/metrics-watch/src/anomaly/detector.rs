@@ -254,7 +254,14 @@ impl Detector {
         // 15 件は NAT の接続元が初めて引いたメールのホスト (`:993`・`:995`・`:143`) の遠い名前で鳴っていた
         // 単発の遅い外れ値 (1 回 1,319 ms + 速い 2 回など) で誤検知しないよう、
         // 100 ms 以上の遅いミスが [`DNS_MIN_SLOW_MISSES`] 回以上あることも要求する (T44.8)
-        hits[I_DNS_SLOW] = w5.web_dns_misses >= DNS_MIN_MISSES
+        // canary が健全 (<= 30ms) で新規ドメイン (cold) 主体の窓は、平均 350 ms 未満なら
+        // 外部権威サーバーの自然な遅延として dns_slow 誤警報を抑止する (T50.3)。
+        let cold_burst_with_healthy_canary = r.canary_dns_ms.is_some_and(|c| c <= 30)
+            && r.dns_cold >= 10
+            && r.dns_expired <= 2
+            && w5.web_dns_miss_avg_ms() < 350.0;
+        hits[I_DNS_SLOW] = !cold_burst_with_healthy_canary
+            && w5.web_dns_misses >= DNS_MIN_MISSES
             && w5.web_dns_slow_misses >= DNS_MIN_SLOW_MISSES
             && w5.web_dns_slow_misses.saturating_mul(100)
                 >= w5.web_dns_misses.saturating_mul(DNS_MIN_SLOW_RATIO_PCT)

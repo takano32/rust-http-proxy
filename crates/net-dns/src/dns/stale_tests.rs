@@ -321,6 +321,13 @@ fn concurrent_relookup_after_stale_coalesces_into_single_resolve() {
     restore();
 }
 
+struct ResetResolverGuard;
+impl Drop for ResetResolverGuard {
+    fn drop(&mut self) {
+        set_resolver_for_test(None);
+    }
+}
+
 /// T45.32: `relookup_sync` は `pool::is_busy` 時にミス統計を増やさず `failed_at` も書かない一方、
 /// 通常の解決失敗時はミス統計を増やし `e.failed_at` を記録する。
 #[test]
@@ -337,6 +344,7 @@ fn relookup_sync_handles_busy_and_failure_consistently() {
         Ok(vec![IpAddr::from([192, 0, 2, 50])])
     }
     set_resolver_for_test(Some(slow_holder));
+    let _reset_resolver = ResetResolverGuard;
 
     let busy_host = "t4532-busy.example";
     let old = IpAddr::from(OLD);

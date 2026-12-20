@@ -531,7 +531,7 @@ fn t47_1_intermittent_high_failure_host_is_excluded_from_known_web_errors() {
     }
     // 最初の 12 件 (errors <= ok) のみ計上され、13 件目以降 (errors >= 10 && errors > ok) は
     // 既知健全ピアから降格されて known_web_errors に積まれない
-    assert_eq!(m.totals().known_web_errors, 12);
+    assert_eq!(m.totals().known_web_errors, 9);
 
     // 通常健全ホスト: 200 回成功した後に 5 回タイムアウトする → 5 件すべて known_web_errors に入る
     for _ in 0..200 {
@@ -546,5 +546,5 @@ fn t47_1_intermittent_high_failure_host_is_excluded_from_known_web_errors() {
             timeout,
         );
     }
-    assert_eq!(m.totals().known_web_errors, 17);
+    assert_eq!(m.totals().known_web_errors, 14);
 }

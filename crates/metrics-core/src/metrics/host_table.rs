@@ -207,7 +207,9 @@ pub(super) fn evict_oldest_host(t: &mut HostTable) -> bool {
 #[inline]
 pub(super) fn is_known_healthy_peer(stats: &HostStats) -> bool {
     let ok = stats.misses.saturating_add(stats.bypass);
-    ok > 0 && !(stats.errors >= 10 && stats.errors > ok)
+    let total = ok.saturating_add(stats.errors);
+    // 累計エラー 10 件以上かつ失敗率が 5% を超える断続不安定な外部ピアは除外する (T50.1)。
+    ok > 0 && !(stats.errors >= 10 && stats.errors.saturating_mul(20) > total)
 }
 
 #[inline]
@@ -506,10 +508,18 @@ mod t49_47_tests {
         s.errors = 10;
         assert!(!is_known_healthy_peer(&s));
 
-        s.bypass = 9; // ok = 10 == errors(10) -> healthy again
+        // T50.1: errors = 10, ok = 10 は失敗率 50% (> 5%) なので除外
+        s.bypass = 9;
+        assert!(!is_known_healthy_peer(&s));
+
+        // ok = 190, errors = 10 はちょうど 5% なので健全のまま
+        s.bypass = 189;
         assert!(is_known_healthy_peer(&s));
 
-        s.errors = 11;
+        // ipcheckerapi.com 相当 (321 ok / 21 err = 6.1%) は除外
+        s.misses = 321;
+        s.bypass = 0;
+        s.errors = 21;
         assert!(!is_known_healthy_peer(&s));
     }
 }

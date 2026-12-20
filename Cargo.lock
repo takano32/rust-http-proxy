@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-metrics-core"
-version = "0.49.65"
+version = "0.50.90"
 dependencies = [
  "proxy-metrics-window",
 ]
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-metrics-watch"
-version = "0.49.65"
+version = "0.50.90"
 dependencies = [
  "proxy-metrics-slo",
 ]
@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-net-dns"
-version = "0.49.65"
+version = "0.50.90"
 dependencies = [
  "proxy-base",
 ]
@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-server"
-version = "0.49.65"
+version = "0.50.90"
 dependencies = [
  "proxy-base",
  "proxy-blocklist",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "rust-http-proxy"
-version = "0.49.65"
+version = "0.50.90"
 dependencies = [
  "proxy-endpoints",
  "proxy-run",

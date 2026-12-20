@@ -308,22 +308,22 @@ class CollectBeforeZeroTest(unittest.TestCase):
     def test_the_default_criteria_is_T43_against_the_previous_snapshot(self):
         d, out, _ = self.run_collect(criteria=None)
         tail = self.judged(out)
-        self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T43)", tail)
-        self.assertIn("1〜27 行の並びと材料は T41 と同じです。直したのは 5 行目の `conn` 役の CPU だけです (T43.2)。", tail)
+        self.assertIn("## 完了の定義に対する判定 (snapshot-diff.py --criteria T48)", tail)
+        self.assertIn("1〜27 行の並びと材料は T46 と同じで、5 行目 (`conn` 役の CPU) だけを差し替えています (T48.1)。", tail)
         # T41.1: 接続のエラーの行は、前に一度でもつながった相手への失敗だけで読む
         self.assertIn("| 接続のエラー (**前に一度でもつながった相手**への 443・80 宛て、名前解決の失敗を除く) ÷ 試行 が前の版の "
                       "1.5 倍未満か、後が 0.001 未満 (T41.1。", tail)
         # T41.0: 暇なときの費用の行は、時間で決まる裏の役割だけで読む
         self.assertIn("| 暇なときの費用: **時間で決まる裏の役割** (`history`・`persist`・`cache-probe`・`other`) の CPU を"
-                      "**機械の速さの物差しで割って**、前の版の 1.1 倍未満 (us/秒。T41.0。", tail)
+                      "機械の速さの物差し (T46.17 跨ぎ保護つき) で割って、前の版の 1.1 倍未満 (us/秒。", tail)
         # T43.2: `conn` 役の CPU の行は、`conn_split` で直に出した値段で値付けし合って読む
-        self.assertIn("| `conn` 役の CPU を **`conn_split` で直に出した値段** (要求 1 本・中継 1 秒・空き 1 秒) で比べて、"
-                      "前の版の 1.1 倍未満 (T43.2。", tail)
+        self.assertIn("| `conn` 役の CPU を **`conn_split` で直に出した値段** (`idle` の要求量連動 `r=0.990` と `relay` の転送 MiB 補正を含む) で比べて、"
+                      "前の版の 1.1 倍未満 (T48.1。", tail)
         # T40.5: 裏の引き直しの行は、答えのある名前 1 つあたりではなく合計で前の期間と比べる
         self.assertIn("| 裏の引き直しの**合計** (回/時) が前の期間の 1.5 倍未満 (T40.5。", tail)
         self.assertNotIn("答えのある名前 1 つあたりで前の期間の 1.5 倍未満 (T.33.2。", tail)
         # T36.2: CPU の 2 行は機械の速さの物差しで割ってから比べ、物差しの前後の比は表示だけの 27 行目
-        self.assertIn("機械の速さの物差し: `history` 役の CPU ÷ その役の標本の数 (us/秒) の前後の比", tail)
+        self.assertIn("機械の速さの物差し: `history` 役の CPU ÷ 標本 (us/秒) の前後の比と T46.17 跨ぎ保護", tail)
         # T36.1: heap の行はキャッシュと名前解決の表の持ち物を引いた残りで読む (このスナップショットは
         # `memory.baseline` が無いので、行そのものは phase24 と同じ読み方に戻る。下)
         # (T36 の説明は T37 の説明に入らない)
@@ -444,7 +444,7 @@ class CollectBeforeZeroTest(unittest.TestCase):
                                             "2025-12-30T000000Z-snapshot.json": daily},
                                      criteria=criteria, ZERO="{dir}/2025-12-31T060000Z-snapshot.json")
         tail = self.judged(out)
-        self.assertIn("(snapshot-diff.py --criteria %s)" % (criteria or "T43"), tail)
+        self.assertIn("(snapshot-diff.py --criteria %s)" % (criteria or "T48"), tail)
         self.assertIn("`heap_used + mmap − cache_memory` の 0 時間の雪像からの増えが 5 MB 未満", tail)
         self.assertIn("**+1.5** MB (12.5 → 14.0 MB)", tail)
         self.assertIn("`cache_memory` 0.0 → 0.0", tail)

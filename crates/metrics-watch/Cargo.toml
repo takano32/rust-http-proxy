@@ -1,6 +1,6 @@
 [package]
 name = "proxy-metrics-watch"
-version = "0.49.65"
+version = "0.50.90"
 edition = "2024"
 
 [lib]

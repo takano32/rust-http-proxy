@@ -1,4 +1,4 @@
-# docs/tasks/ — 済んだタスクの本文 (タスク 0〜49)
+# docs/tasks/ — 済んだタスクの本文 (タスク 0〜50)
 
 `TASKS.md`・`TODO.md`・`docs/HISTORY.md` から、**済んだタスクのタスク本文をそのまま移した**置き場 (2026-10-22、T24.9 / T24.13 / T24.15)。**未着手のタスクは [`TASKS.md`](../../TASKS.md)**、`TODO.md` は入り口の索引 (T37.5 で章を `docs/` の文書に分けた。済んだタスクの見出しと索引は [`docs/task-index.md`](../task-index.md))。**タスク 0〜14 の本文もここへ来たので、`docs/HISTORY.md` は 2026-10-22 に廃止した**。
 
@@ -58,6 +58,7 @@
 | T47.0〜T47.99 | [T47.md](T47.md) | `0.46.82` 12.1 時間締め実測で見つけた 6 改善 (`profile-sample` CPU・既知ピア・origin プール・`connect_p95`・`connect_negative`・`--closeout` `ZERO`) と T47.99 締め (2026-12-18〜19、`0.47.5`) |
 | T48.0〜T48.99 | [T48.md](T48.md) | `0.47.5` 13.0 時間締め実測に基づく `T48` 判定表・`BEFORE_MIN_HOURS`・`origin` プール 300s・`WorkerSlot` 化・`tasks.rs` 省略経路最適化・非 Web ポート初回遮断 2 倍・DNS 回転 CDN バックオフ上限 3・主要 5 ファイル分割・未試験スクリプト 3 本の試験新設・T48.99 締め (2026-12-19、`0.48.6` 12.4h 締め合格) |
 | T49.0〜T49.99 | [T49.md](T49.md) | `0.48.6` 12.4 時間締め合格後の継続改善 66 本 (`errors` anomaly S/N・DNS/idle-watch/workers/history/ballast/rss 検証・長大 27 ファイル分割・全クレート境界試験・Web UI/スクリプト監査・仕様同期) と T49.99 締め (2026-12-19〜20、`0.49.65` 12.5h 締め合格) |
+| T50.0〜T50.90 | [T50.md](T50.md) | `0.49.65` 12.5 時間締め実測の改善 (`collect-deployed.sh` 既定 `T48`・`is_known_healthy_peer` 5% 閾値・`dns_slow`/`errors` anomaly S/N・`ResetResolverGuard`) と全クレート・Web UI・スクリプト検証 (全 91 本完了、T50.99 待ち、2026-12-20) |
 
 - **タスク 19** は 2026-10-23 に割り当てた (それまで欠番だった。はかせの指示で、番号を増やさずに済む空きを使う)。済んだら `docs/tasks/T19.md` 1 本にまとめる。
 - コードやスクリプトのコメントにある `TODO.md T14.35` のような参照は、**このディレクトリの `TNN.md`** を指す (`TODO.md` にも `docs/HISTORY.md` にも本文はもう無い)。

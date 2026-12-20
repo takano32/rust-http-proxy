@@ -71,7 +71,7 @@
 #                         15 本送るので、何度も回すときは 0 にする)
 #   DASHBOARD (既定 1)  … 0 で `check-dashboard.js` を飛ばす (Node が無ければ自動で飛ばす)
 #   DIFF (既定 1)       … 0 で前回との差分を飛ばす
-#   CRITERIA (既定 T43) … 判定表に使う完了の定義 (`T46` `T41` `T40` `T39` `T38` `T37` `T36` `T35` `phase30` `phase29` `phase28` `phase27` `phase26` `phase25` `phase24` `phase23` `phase22` `phase21` `phase20` `phase18` `phase17`
+#   CRITERIA (既定 T48) … 判定表に使う完了の定義 (`T46` `T41` `T40` `T39` `T38` `T37` `T36` `T35` `phase30` `phase29` `phase28` `phase27` `phase26` `phase25` `phase24` `phase23` `phase22` `phase21` `phase20` `phase18` `phase17`
 #                         `phase15` `phase14` も残してある)。phase20 は phase18 の物差しを直したもの (T20.1)、
 #                         phase21 は phase20 のミス・conn 役・IPv6 の探りの 3 行の読み方を直したもの (T21.2)、
 #                         phase22 は phase21 の 10 行 + 22a の 4 行で、平常時を「300 本と期間の中央値の
@@ -228,7 +228,7 @@ else
 fi
 DASHBOARD=${DASHBOARD:-1}
 DIFF=${DIFF:-1}
-CRITERIA=${CRITERIA:-T43}
+CRITERIA=${CRITERIA:-T48}
 # 判定表の相手 (「前」のスナップショット) と 0 時間のスナップショット (T18.2)。どちらも無指定なら今までどおり
 JUDGE_BEFORE=${BEFORE:-}
 ZERO=${ZERO:-}
@@ -446,7 +446,7 @@ section_diff() {
     [ "$CRITERIA" = phase28 ] || [ "$CRITERIA" = phase29 ] || [ "$CRITERIA" = phase30 ] ||
     [ "$CRITERIA" = T35 ] || [ "$CRITERIA" = T36 ] ||
     [ "$CRITERIA" = T37 ] || [ "$CRITERIA" = T38 ] || [ "$CRITERIA" = T39 ] ||
-    [ "$CRITERIA" = T40 ] || [ "$CRITERIA" = T41 ] || [ "$CRITERIA" = T43 ] || [ "$CRITERIA" = T46 ]; then
+    [ "$CRITERIA" = T40 ] || [ "$CRITERIA" = T41 ] || [ "$CRITERIA" = T43 ] || [ "$CRITERIA" = T46 ] || [ "$CRITERIA" = T48 ]; then
     [ -n "$ZERO" ] && P18+=(--zero "$ZERO")
     P18+=(--daily-snapshots "$DIR")
   fi

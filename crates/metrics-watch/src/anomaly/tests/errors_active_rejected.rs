@@ -244,3 +244,27 @@ fn growing_reject_counters_fire_once_and_clear() {
         "cleared: rejected after 6m (no new rejects for 5m)"
     );
 }
+
+#[test]
+fn t50_2_non_web_port_timeouts_alone_do_not_fire_errors_anomaly() {
+    let h = History::default();
+    let mut d = Detector::new();
+    let (t, _) = calm(&h, &mut d, 0, BASE_SECS);
+    let mut p = connects(t, 2, 10);
+    p.errors = 12;
+    p.other_port_errors = 10;
+    p.errors_by_cause[crate::metrics::ErrCause::Timeout as usize] = 12;
+    let fired = feed_with(
+        &h,
+        &mut d,
+        p,
+        Counters {
+            t,
+            ..Counters::default()
+        },
+    );
+    assert!(
+        fired.iter().all(|f| f.kind != Kind::Errors),
+        "only 2 web errors should not fire errors anomaly: {fired:?}"
+    );
+}
