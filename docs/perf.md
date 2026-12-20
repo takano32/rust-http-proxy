@@ -460,17 +460,17 @@ T16.99 の数字 (`conn` 役 0.0013 コア、`dns_warm_max` 15、`warm_evicted` 
 `scripts/testdata/deployed-2026-11-28-profile_hourly.json` (4.1 KiB。T41.0) は、0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を窓の頭から 1 時間ずつ 24 に束ね、役割ごとの `cpu_us` と標本の数・要求の数・全体の `cpu_us` だけを残したものです (スレッドの名前・状態の内訳・段の時間は入れていません)。判定表 `T41` の暇なときの費用の行は窓の全体の和しか読まないので、0.40.0 の締めの行 (時間で決まる役割で 1.03 倍、T36 の読み方なら 1.13 倍) と、役割の分け方の根拠の相関を、上の 2 日の写しと合わせて試験 (`scripts/test_snapshot_criteria_t41.py`) が出し直します。
 `scripts/testdata/deployed-2026-12-07-conn_split.json`・`deployed-2026-12-09-conn_split.json`・`deployed-2026-12-11-conn_split.json` (57〜113 KiB。T43.2) は、0.41.2 の 2 回の停止の隣の `/profile?res=60` (2026-12-07 の 12.1 時間と 2026-12-09 の 24 時間) と、0.42.0 の締めの `/profile?res=60` (2026-12-11 の 24 時間) から、判定表 `T43` の `conn` 役の CPU の行が読む数字 (標本ごとの時刻・要求の数・全体の `cpu_us`・connect の段の `relay` の数と和・`conn` 役と `history` 役の CPU と標本の数・`conn_split`) と、隣のスナップショットの `/history` の名前解決の失敗の数だけを抜いたものです (スレッドの名前・状態の内訳・ほかの段・接続元・宛先は入れていません)。0.42.0 の締め (1.020 倍で満たした。`T41` の読み方は 1.167 倍の判定できず) と、帯の根拠の同じ版の別の日 (0.79 倍・1.26 倍) と、空きを秒で割る根拠を、試験 (`scripts/test_snapshot_criteria_t43.py`) が出し直します。
 
-**いまの数字は 2026-12-19、tokyo (`tokyo.sorahost.net:60357`) に 0.48.6 をデプロイして 12.4 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
+**いまの数字は 2026-12-20、tokyo (`tokyo.sorahost.net:60357`) に 0.49.65 をデプロイして 12.5 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
 `scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`
-が取った `status/tokyo/2026-12-19T145505Z-snapshot.json`)。版は `0.48.6+1e841abc` (2026-12-19 02:29:32Z 起動、途中再起動 0 回) です。
-数字の本文と判定 (`T43` で満たした 13 / 16・`0.47.5` 13.8 時間停止対比の `T48` で満たした 14 / 16、本体リグレッション無し) は [`docs/tasks/T48.md`](tasks/T48.md) の 0.48.6 12.4 時間締め実測にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
+が取った `status/tokyo/2026-12-20T053818Z-snapshot.json`)。版は `0.49.65+a054d6af` (2026-12-19 17:09:30Z 起動、途中再起動 0 回) です。
+数字の本文と判定 (`T48` で満たした 14 / 16・`T43` で満たした 13 / 16、本体リグレッション無し) は [`docs/tasks/T49.md`](tasks/T49.md) の 0.49.65 12.5 時間締め実測にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
 
-| 項目 | tokyo (0.48.6、12.4 時間) |
+| 項目 | tokyo (0.49.65、12.5 時間) |
 |---|---|
-| 要求 | 21,428 本 (0.480 /s)・転送 870.4 MiB。接続元は全部 `10.255.0.1` (手前の NAT) |
-| CPU | 役割ごとの CPU は schedstat の ns。`conn` CPU **0.859 倍** (`空き 1 秒` 254.3 → 198.1 us / `中継 1 秒` 232.9 → 205.1 us、`idle-watch` 82 → 63 us/秒、`役割に振れない分` 73 → 37 us/秒、T48.0)、`profile-sample` 130 → 123 us/秒 (T48.2)、時間で決まる裏の役割 179 → 175 us/秒 (0.97 倍)、cgroup 0.0011 コア・絞り 0.0% |
-| エラー | CONNECT 確立 − RTT の p95 は +0.6 ms。`/events` anomaly **0 件**、`/log` error 0 行、`local` 403 2 件 (外部 `imap.enelx.partner.com:993`・`timeshipping.com.cn:2083`)、`connect_negative` `opened` -12.8%・`probes` -17.0%・`timeout` -29.9% (T48.5)、`dns-refresh` 合計 238.5 → 209.5 回/時 (-12.2%、`login.live.com` -27.4%・`gsa.apple.com` -47.7%、T48.6)、`origin` プール `discard_expired` -44.3% (T48.4) |
-| メモリ | RSS 23.2 MiB (`rss_anon` 19.2 MB / `stacks_resident` 1.1 MB)。キャッシュ予算 202.8 MiB、`cgroup_unreclaimable_bytes` 27.8 MiB。heap の残りの増えは **+1.1 MB** (`malloc_trim` 15 回で 37.9 MB 返却) |
+| 要求 | 32,352 本 (0.721 /s)・転送 4.5 GiB。接続元は全部 `10.255.0.1` (手前の NAT) |
+| CPU | 役割ごとの CPU は schedstat の ns。`conn` CPU (`T48`) **0.704 倍** (要求 1 本 50.8 → 47.6 us・中継 55.9 → 35.7 us/MiB・空き 425.8 → 377.0 us/成功要求)、時間で決まる裏の役割 172 → 175 us/秒 (1.02 倍)、cgroup 2,254 us/要求 (0.0016 コア・絞り 0.0%) |
+| エラー | CONNECT 確立 − RTT の p95 は -0.2 ms (p50 10.0 / p95 17.0 ms)。`/log` error 0 行、`local` 403 3 件 (外部走査 `10.0.1.102:36719`)、T38.1 健全相手エラー率 `0.00000` (0/21,666)、`dns-refresh` 合計 211.3 → 204.3 回/時 (0.97 倍)、`origin` プール命中率 16.6% → 31.5% |
+| メモリ | RSS 25.1 MiB (`rss_anon` 21.0 MB / `stacks_resident` 2.1 MB)。キャッシュ予算 198.2 MiB、`cgroup` 38.4 MiB (回収不可 32.2 MiB)。heap の残りの増えは **+1.6 MB** (`malloc_trim` 14 回で 42.1 MB 返却) |
 | 断った要求 | 何も送らずに閉じた接続は `silent_closes` 352 本、`rejected_requests` 0 本 |
 
 - **利用者の待ちは実質 1 RTT** で、コードで縮められる所はほぼ残っていません (T14.99 の結論のまま。2026-10-25 の洗い出しでも同じ)。待ちの尾・失敗・`dns_slow` のほとんどは、死んだメールサーバーへの総当たりという使われ方です。
