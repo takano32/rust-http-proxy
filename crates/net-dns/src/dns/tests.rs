@@ -543,3 +543,44 @@ fn t49_5_effective_negative_ttl_scales_and_entry_stays_compact() {
         std::mem::size_of::<Entry>()
     );
 }
+
+#[test]
+fn t52_3_recent_ip_cap_16_mixed_v4_v6_saturation_and_overlap_backoff() {
+    let now = Instant::now();
+    let mut e = Entry::empty(now, None);
+    let ips: Vec<IpAddr> = (1..=16)
+        .map(|i| {
+            if i % 2 == 0 {
+                IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, i))
+            } else {
+                IpAddr::V6(std::net::Ipv6Addr::new(
+                    0x2001,
+                    0xdb8,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    u16::from(i),
+                ))
+            }
+        })
+        .collect();
+    e.record_recent_ips(&ips);
+    assert_eq!(e.recent_ips.len(), super::entry::RECENT_IP_CAP);
+    assert!(
+        e.overlaps_recent(&[ips[0]]),
+        "oldest of 16 must still overlap"
+    );
+    // 17 件目を追加すると最古 (ips[0]) が LRU 押し出しされる
+    let extra = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 17));
+    e.record_recent_ips(&[extra]);
+    assert_eq!(e.recent_ips.len(), super::entry::RECENT_IP_CAP);
+    assert!(!e.overlaps_recent(&[ips[0]]), "17th push evicts oldest IP");
+    assert!(e.overlaps_recent(&[ips[1]]), "2nd oldest IP still retained");
+    assert_eq!(
+        super::entry::effective_ttl(Duration::from_secs(60), super::entry::OVERLAP_BACKOFF_CAP),
+        Duration::from_secs(480),
+        "OVERLAP_BACKOFF_CAP=3 must cap rotating CDN TTL at 8x (480s)"
+    );
+}

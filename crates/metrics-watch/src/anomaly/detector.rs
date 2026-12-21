@@ -270,8 +270,13 @@ impl Detector {
         let attempts = errors
             .saturating_add(w5.connects())
             .saturating_add(u64::from(w5.forward.count));
+        let min_ratio = if errors < ERRORS_SMALL_BURST_MAX {
+            ERRORS_SMALL_BURST_RATIO_PCT
+        } else {
+            ERRORS_MIN_RATIO_PCT
+        };
         hits[I_ERRORS] = errors >= ERRORS_MIN
-            && errors.saturating_mul(100) >= attempts.saturating_mul(ERRORS_MIN_RATIO_PCT);
+            && errors.saturating_mul(100) >= attempts.saturating_mul(min_ratio);
         hits[I_ACTIVE_HIGH] =
             (self.threshold > 0 && peak >= self.threshold as u64) || r.shot.is_some();
         hits[I_REJECTED] = r.delta.iter().any(|&d| d > 0);

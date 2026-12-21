@@ -346,6 +346,38 @@ def wait_lines(d):
     return out
 
 
+
+def _local_error_breakdown(errors):
+    """`/errors` の `cause == "local"` (403 SSRF 遮断) をドメイン解決 / IP リテラル・非 Web ポート別に集計する (T52.0)。"""
+    total = domain = domain_non_web = ip_lit = ip_non_web = 0
+    for e in errors:
+        if e.get("cause") != "local":
+            continue
+        rep = int(e.get("repeats") or 1)
+        total += rep
+        target = str(e.get("target") or "")
+        host, port = target, ""
+        if target.startswith("["):
+            end = target.find("]")
+            if end != -1:
+                host = target[1:end]
+                rest = target[end + 1:]
+                port = rest[1:] if rest.startswith(":") else ""
+        elif ":" in target:
+            host, port = target.rsplit(":", 1)
+        is_non_web = port not in ("80", "443")
+        try:
+            ipaddress.ip_address(host)
+            ip_lit += rep
+            if is_non_web:
+                ip_non_web += rep
+        except ValueError:
+            domain += rep
+            if is_non_web:
+                domain_non_web += rep
+    return total, domain, domain_non_web, ip_lit, ip_non_web
+
+
 def error_lines(d, prev):
     """エラーの箇条書き (`/hosts` の差分か合計と、`/errors` の個票の頭 5 件)。"""
     out = []
@@ -372,6 +404,11 @@ def error_lines(d, prev):
         pairs = "、".join(f"{num(s)}/{num(c)} 件" for s, c in zip(ed["shown"], ed["count"]))
         out.append(f"  - `/hosts` は **256 KiB で切れている** ({pairs}) ので、"
                    "下位のホストは前後で出入りする (合計どうしを引くと負になる)")
+    loc_total, loc_dom, loc_dom_nw, loc_ip, loc_ip_nw = _local_error_breakdown(errors)
+    if loc_total:
+        out.append(f"  - local 403 内訳: {num(loc_total)} 件 "
+                   f"(ドメイン解決 {num(loc_dom)} [非 Web ポート {num(loc_dom_nw)}]・"
+                   f"IP リテラル {num(loc_ip)} [非 Web ポート {num(loc_ip_nw)}])")
     for e in errors[:5]:
         out.append(f"  - `{stamp(e.get('at'))}` {e.get('kind')} {e.get('target')} → {e.get('status')}"
                    f" ({e.get('cause')}、dns {e.get('dns_ms')} ms / connect {e.get('connect_ms')} ms、"

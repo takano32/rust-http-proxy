@@ -138,6 +138,10 @@ pub(crate) const DNS_CANARY_RATIO: f64 = 3.0;
 pub(crate) const ERRORS_MIN: u64 = 5;
 /// (3) 5 分のエラー率下限 (%) (T51.1)。高トラフィック時に 5〜6 件の単発外部失敗で誤発火しないようにする。
 pub(crate) const ERRORS_MIN_RATIO_PCT: u64 = 5;
+/// (3) かつ、5 分間のエラーが少件数 ([`ERRORS_SMALL_BURST_MAX`] 未満) のときは
+/// 低トラフィック帯の偶発 5 件誤発火を抑えるため 10% 以上を求める (T52.1)。
+pub(crate) const ERRORS_SMALL_BURST_MAX: u64 = 10;
+pub(crate) const ERRORS_SMALL_BURST_RATIO_PCT: u64 = 10;
 /// (4) 同時接続の山が `max_conns` のこの割合 (%) 以上で立つ (T14.6 の写真と同じ閾)。
 pub(crate) const ACTIVE_PERCENT: usize = 50;
 /// (7) 直近 5 分に絞られた期間の割合がこれ以上で立つ (T15.0)。

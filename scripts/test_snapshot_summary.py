@@ -1137,5 +1137,32 @@ class EmergencyFlushExcerptTest(unittest.TestCase):
         self.assertNotIn("### 異常終了直前の退避", out)
 
 
+
+
+class LocalErrorBreakdownTest(unittest.TestCase):
+    def test_local_error_breakdown_classifies_domain_and_ip_literal(self):
+        b = read(B)
+        b["errors"] = {
+            "errors": [
+                {"at": 1797869867, "kind": "connect", "target": "timesharevn.com:2083",
+                 "cause": "local", "dns_ms": 0, "connect_ms": 0, "status": 403,
+                 "client": "10.255.0.1", "repeats": 1},
+                {"at": 1797869868, "kind": "connect", "target": "10.0.1.102:36719",
+                 "cause": "local", "dns_ms": 0, "connect_ms": 0, "status": 403,
+                 "client": "10.255.0.1", "repeats": 2},
+                {"at": 1797869869, "kind": "connect", "target": "[::1]:443",
+                 "cause": "local", "dns_ms": 0, "connect_ms": 0, "status": 403,
+                 "client": "10.255.0.1", "repeats": 1},
+            ],
+            "count": 3, "kept": 3, "capacity": 500, "recorded": 4,
+        }
+        with written(b=b) as paths:
+            md = run([paths["b"]])
+        self.assertIn(
+            "local 403 内訳: 4 件 (ドメイン解決 1 [非 Web ポート 1]・IP リテラル 3 [非 Web ポート 2])",
+            md,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-# docs/tasks/ — 済んだタスクの本文 (タスク 0〜51)
+# docs/tasks/ — 済んだタスクの本文 (タスク 0〜52)
 
 `TASKS.md`・`TODO.md`・`docs/HISTORY.md` から、**済んだタスクのタスク本文をそのまま移した**置き場 (2026-10-22、T24.9 / T24.13 / T24.15)。**未着手のタスクは [`TASKS.md`](../../TASKS.md)**、`TODO.md` は入り口の索引 (T37.5 で章を `docs/` の文書に分けた。済んだタスクの見出しと索引は [`docs/task-index.md`](../task-index.md))。**タスク 0〜14 の本文もここへ来たので、`docs/HISTORY.md` は 2026-10-22 に廃止した**。
 
@@ -60,6 +60,7 @@
 | T49.0〜T49.99 | [T49.md](T49.md) | `0.48.6` 12.4 時間締め合格後の継続改善 66 本 (`errors` anomaly S/N・DNS/idle-watch/workers/history/ballast/rss 検証・長大 27 ファイル分割・全クレート境界試験・Web UI/スクリプト監査・仕様同期) と T49.99 締め (2026-12-19〜20、`0.49.65` 12.5h 締め合格) |
 | T50.0〜T50.99 | [T50.md](T50.md) | `0.49.65` 12.5 時間締め実測の改善 (`collect-deployed.sh` 既定 `T48`・`is_known_healthy_peer` 5% 閾値・`dns_slow`/`errors` anomaly S/N・`ResetResolverGuard`) と全クレート・Web UI・スクリプト検証・T50.99 締め (2026-12-20、`0.50.90` 12.3h 締め 16/16 全項目合格) |
 | T51.0〜T51.99 | [T51.md](T51.md) | `0.50.90` 12.3 時間締め後の改善 (全クレート rustdoc 修正・`errors` anomaly 5% ガード・`dashboard.html` 84,285 B・`RECENT_IP_CAP` 16・`check-all.sh` `doc` 追加・全クレート/Web UI/スクリプト検証)・T51.99 締め (2026-12-21、`0.51.90` 12.4h 締め 15/16 合格・本体リグレッション無し) |
+| T52.0〜T52.90 | [T52.md](T52.md) | `0.51.90` 12.4 時間締め後の継続改善 (`local` 403 内訳分類・`errors` anomaly 小規模バースト抑止・`origin` プール先閉じ・DNS 回転/非 Web ポート境界試験・全クレート/Web UI/スクリプト監査・`0.52.90` 版上げ。`T52.99` は `TASKS.md`) |
 
 - **タスク 19** は 2026-10-23 に割り当てた (それまで欠番だった。はかせの指示で、番号を増やさずに済む空きを使う)。済んだら `docs/tasks/T19.md` 1 本にまとめる。
 - コードやスクリプトのコメントにある `TODO.md T14.35` のような参照は、**このディレクトリの `TNN.md`** を指す (`TODO.md` にも `docs/HISTORY.md` にも本文はもう無い)。

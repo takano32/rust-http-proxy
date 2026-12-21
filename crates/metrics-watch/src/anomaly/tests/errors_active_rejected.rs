@@ -297,3 +297,32 @@ fn t51_1_low_error_ratio_on_high_traffic_suppresses_errors_anomaly() {
         "error ratio >=5% with >=5 errors must fire: {fired2:?}"
     );
 }
+
+#[test]
+fn t52_1_small_burst_requires_ten_percent_ratio_to_suppress_low_traffic_noise() {
+    let h = History::default();
+    let mut d = Detector::new();
+    let (mut t, _) = calm(&h, &mut d, 0, 60);
+    // 5 分窓で成功 70 本 + エラー 5 件 (5/75 = 6.7% < 10%) は低トラフィック誤発火として抑止される
+    let mut fired = Vec::new();
+    for _ in 0..5 {
+        let mut p = connects(t, 10, 10);
+        p.errors = 1;
+        p.errors_by_cause[ErrCause::Timeout as usize] = 1;
+        fired.extend(feed(&h, &mut d, p));
+        t += 5;
+    }
+    assert!(
+        fired.iter().all(|f| f.kind != Kind::Errors),
+        "5 errors at 6.7% (<10% for small burst) should not fire: {fired:?}"
+    );
+    // さらに 4 件増えて 9/79 = 11.4% (>= 10%) になれば発火する
+    let mut p = point(t);
+    p.errors = 4;
+    p.errors_by_cause[ErrCause::Timeout as usize] = 4;
+    let fired2 = feed(&h, &mut d, p);
+    assert!(
+        fired2.iter().any(|f| f.kind == Kind::Errors),
+        "9 errors at 11.4% (>=10%) must fire: {fired2:?}"
+    );
+}

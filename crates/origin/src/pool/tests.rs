@@ -3,7 +3,7 @@ use std::io::Write;
 use std::net::TcpListener;
 use std::sync::{Arc, OnceLock, Weak};
 
-fn pair() -> (TcpStream, TcpStream) {
+pub(super) fn pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (server, _) = listener.accept().unwrap();

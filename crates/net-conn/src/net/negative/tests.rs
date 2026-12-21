@@ -403,3 +403,38 @@ fn nonweb_port_starts_with_double_initial_hold() {
         Gate::Pass { tracked: true }
     );
 }
+
+#[test]
+fn t52_4_nonweb_port_backoff_cap_and_recovery_resets_strikes() {
+    let n = Negative::new(Duration::from_secs(30));
+    let key = "imap.uol.com.br:993";
+    let t0 = Instant::now();
+    let g0 = n.admit(key, || t0);
+    assert_eq!(g0, Gate::Pass { tracked: false });
+    // 非 Web ポート (:993) は 1 回目のタイムアウトで即遮断開始 (30s)
+    n.settle(key, g0, true, || t0);
+    assert!(matches!(
+        n.admit(key, || t0 + Duration::from_secs(10)),
+        Gate::Skip(_)
+    ));
+    // 連続プローブ失敗で 60s -> 120s -> 240s -> 480s -> 600s 上限まで伸びる
+    let mut t = t0 + Duration::from_secs(60);
+    for expected in [120u64, 240, 480, 600, 600] {
+        let p = n.admit(key, || t);
+        assert_eq!(p, Gate::Pass { tracked: true });
+        n.settle(key, p, true, || t);
+        match n.admit(key, || t) {
+            Gate::Skip(rem) => assert_eq!(rem, Duration::from_secs(expected)),
+            other => panic!("expected Skip({expected}s), got {other:?}"),
+        }
+        t += Duration::from_secs(expected);
+    }
+    // プローブ成功で復帰しエントリがリセットされる
+    let p_ok = n.admit(key, || t);
+    assert_eq!(p_ok, Gate::Pass { tracked: true });
+    n.settle(key, p_ok, false, || t);
+    assert_eq!(
+        n.admit(key, || t + Duration::from_secs(1)),
+        Gate::Pass { tracked: false }
+    );
+}

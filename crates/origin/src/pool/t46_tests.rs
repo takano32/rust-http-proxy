@@ -67,3 +67,33 @@ fn default_idle_timeout_and_per_conn_keep_alive_override() {
     assert_eq!(st.discard_expired, 1);
     assert!((st.hit_ratio() - 0.5).abs() < 1e-9);
 }
+
+/// T52.2: 同一オリジンの LIFO 先頭が相手側クローズ済みでも破棄して残りの生存接続をヒットさせる。
+#[test]
+fn t52_2_peer_closed_entry_is_discarded_and_live_sibling_hits() {
+    let pool = Pool::new(2, Duration::from_secs(60));
+    let (live_c, _live_s) = super::tests::pair();
+    let (dead_c, dead_s) = super::tests::pair();
+    pool.put(
+        "http://peer-close.test:80",
+        BufReader::new(OriginStream::Plain(live_c)),
+        Duration::from_secs(5),
+    );
+    pool.put(
+        "http://peer-close.test:80",
+        BufReader::new(OriginStream::Plain(dead_c)),
+        Duration::from_secs(5),
+    );
+    drop(dead_s);
+    std::thread::sleep(Duration::from_millis(20));
+
+    let got = pool.get("http://peer-close.test:80", Duration::from_secs(5));
+    assert!(
+        got.is_some(),
+        "dead LIFO entry must be skipped and live sibling returned"
+    );
+    let st = pool.stats();
+    assert_eq!(st.discard_peer_closed, 1);
+    assert_eq!(st.hits, 1);
+    assert_eq!(st.misses, 0);
+}
