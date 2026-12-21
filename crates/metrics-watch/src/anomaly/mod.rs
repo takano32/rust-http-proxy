@@ -136,6 +136,8 @@ pub(crate) const DNS_MIN_SUM_MS: u64 = 1_000;
 pub(crate) const DNS_CANARY_RATIO: f64 = 3.0;
 /// (3) 5 分のエラー件数。
 pub(crate) const ERRORS_MIN: u64 = 5;
+/// (3) 5 分のエラー率下限 (%) (T51.1)。高トラフィック時に 5〜6 件の単発外部失敗で誤発火しないようにする。
+pub(crate) const ERRORS_MIN_RATIO_PCT: u64 = 5;
 /// (4) 同時接続の山が `max_conns` のこの割合 (%) 以上で立つ (T14.6 の写真と同じ閾)。
 pub(crate) const ACTIVE_PERCENT: usize = 50;
 /// (7) 直近 5 分に絞られた期間の割合がこれ以上で立つ (T15.0)。
@@ -203,7 +205,7 @@ pub(crate) const CLEAR_SECS: u64 = WINDOW_SECS;
 /// 標本の時刻は生の epoch 秒 (`now_epoch()`) で、履歴スレッドの 1 周は
 /// `sleep(5s)` の**あと**に 1 周ぶんの仕事をするので必ず 5 秒より長く、6 秒の
 /// 間隔が周期的に混ざる。畳んだ窓の両端の差は構造上 [`WINDOW_SECS`] を越えられない
-/// ([`Detector::cpu_window`] の枝打ち) ので、それを `>= WINDOW_SECS` で見ると
+/// ([`window::CpuTracker::push`] の枝打ち) ので、それを `>= WINDOW_SECS` で見ると
 /// **整数がちょうど一致する刻みでしか開かない門**になり、1 周が 17 ms 伸びただけで
 /// 二度と開かなくなる (しかも絞られている最中は 1 周が伸びる側)。
 /// **起点からの経過**で見れば刻みのずれに左右されない。

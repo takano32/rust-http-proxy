@@ -7,7 +7,7 @@ use crate::history::summary::{self, Params, Summary};
 
 use super::*;
 
-/// [`Detector`](super::detector::Detector) が覚えておく CPU の 1 点 (5 分の増分を出すため。T15.0)。
+/// [`Detector`] が覚えておく CPU の 1 点 (5 分の増分を出すため。T15.0)。
 #[derive(Clone, Copy, Debug, Default)]
 struct CpuPoint {
     t: u64,

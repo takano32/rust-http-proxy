@@ -28,7 +28,7 @@ impl SamplerState {
     }
 }
 
-/// [`Sampler`] が覚えておく、スレッド 1 本の前回の標本。
+/// [`super::Sampler`] が覚えておく、スレッド 1 本の前回の標本。
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PrevTask {
     /// utime + stime (clock tick)
@@ -43,7 +43,7 @@ pub(super) struct PrevTask {
     pub(super) run_delay_ns: Option<u64>,
     /// `schedstat` の CPU の上で走った ns (読めなければ `None`。T41.2)
     pub(super) run_ns: Option<u64>,
-    /// 役割 ([`role_of`])。全スレッドを読まない秒に前回の状態を積むのに使う (T32.37)
+    /// 役割 ([`super::role_of`])。全スレッドを読まない秒に前回の状態を積むのに使う (T32.37)
     pub(super) role: usize,
     /// `state == 'S'` かつ `schedstat` の走った ns / 待ち ns が連続で増分 0 の回数 (T46.24)
     pub(super) zero_sched_streak: u8,

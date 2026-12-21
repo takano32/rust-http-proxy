@@ -59,153 +59,153 @@ pre{background:#0b0d13;border:1px solid var(--line);border-radius:8px;padding:10
 </head>
 <body>
 <header>
-  <h1>rust-http-proxy</h1>
-  <span class="sub" id="version"></span>
-  <span class="sub" id="uptime">–</span>
-  <span class="sub" id="window"></span>
-  <span class="sub" id="blocklist"></span>
-  <div class="right">
-    <span class="links"><a href="/status" target="_blank">/status</a><a href="/hosts?limit=1000" target="_blank">/hosts</a><a href="/metrics" target="_blank">/metrics</a><a href="/history" target="_blank">/history</a><a href="/profile" target="_blank">/profile</a><a href="/errors" target="_blank">/errors</a><a href="/connections" target="_blank">/connections</a><a href="/dns" target="_blank">/dns</a><a href="/log" target="_blank">/log</a><a href="/proxy.pac" target="_blank">/proxy.pac</a></span>
-    <label>範囲 <select id="range"><option value="5">1 時間</option><option value="60">1 日</option><option value="3600">30 日</option></select></label>
-    <label><input type="checkbox" id="pause"> 一時停止</label>
-    <span class="dot" id="dot"></span><span id="lastok">接続中…</span>
-  </div>
+<h1>rust-http-proxy</h1>
+<span class="sub" id="version"></span>
+<span class="sub" id="uptime">–</span>
+<span class="sub" id="window"></span>
+<span class="sub" id="blocklist"></span>
+<div class="right">
+<span class="links"><a href="/status" target="_blank">/status</a><a href="/hosts?limit=1000" target="_blank">/hosts</a><a href="/metrics" target="_blank">/metrics</a><a href="/history" target="_blank">/history</a><a href="/profile" target="_blank">/profile</a><a href="/errors" target="_blank">/errors</a><a href="/connections" target="_blank">/connections</a><a href="/dns" target="_blank">/dns</a><a href="/log" target="_blank">/log</a><a href="/proxy.pac" target="_blank">/proxy.pac</a></span>
+<label>範囲 <select id="range"><option value="5">1 時間</option><option value="60">1 日</option><option value="3600">30 日</option></select></label>
+<label><input type="checkbox" id="pause"> 一時停止</label>
+<span class="dot" id="dot"></span><span id="lastok">接続中…</span>
+</div>
 </header>
 <main>
-  <div class="banner" id="settings" hidden></div>
-  <section class="grid">
-    <div class="card"><h2>要求 / 秒</h2><div class="kpi" id="rps">–</div><div class="hint" id="reqtotal"></div></div>
-    <div class="card"><h2>転送 / 秒</h2><div class="kpi" id="bps">–</div><div class="hint" id="bytestotal"></div></div>
-    <div class="card"><h2>CONNECT 確立 p50 <span class="tag" id="connp50tag">直近 5 分</span></h2><div class="kpi" id="connp50">–</div><div class="hint" id="conndetail"></div></div>
-    <div class="card"><h2>利用者が待つ時間 p50 <span class="tag" id="waitp50tag">直近 5 分</span></h2><div class="kpi" id="waitp50">–</div><div class="hint" id="waitdetail"></div></div>
-    <div class="card"><h2>名前解決 <span class="tag">通算</span></h2><div class="kpi" id="dnsmiss">–</div><div class="hint" id="dnsdetail"></div></div>
-    <div class="card"><h2>CPU の絞り <span class="tag" id="cputag">通算</span></h2><div class="kpi" id="cpukpi">–</div><div class="bar"><i id="cpubar"></i></div><div class="hint" id="cpudetail"></div></div>
-    <div class="card" id="slocard" hidden><h2>今日の SLO <span class="tag" id="slotag">UTC</span></h2><div class="kpi" id="slokpi">–</div><div class="hint" id="slodetail"></div></div>
-    <div class="card"><h2>接続中</h2><div class="kpi" id="active">–</div><div class="hint" id="connlimit"></div><div class="hint" id="threads"></div><div class="hint" id="origins"></div></div>
-    <div class="card"><h2>起動 <span class="tag" id="boottag">–</span></h2><div class="kpi" id="bootkpi">–</div><div class="hint" id="bootdetail"></div><div class="hint" id="rejdetail"></div></div>
-    <div class="card"><h2>キャッシュ命中率</h2><div class="kpi" id="hitratio">–</div><div class="hint" id="hitdetail"></div></div>
-    <div class="card"><h2>メモリキャッシュ</h2><div class="kpi" id="memkpi">–</div><div class="bar"><i id="membar"></i></div><div class="hint" id="memhint"></div></div>
-    <div class="card"><h2>ディスクキャッシュ</h2><div class="kpi" id="diskkpi">–</div><div class="bar"><i id="diskbar"></i></div><div class="hint" id="diskhint"></div></div>
-  </section>
+<div class="banner" id="settings" hidden></div>
+<section class="grid">
+<div class="card"><h2>要求 / 秒</h2><div class="kpi" id="rps">–</div><div class="hint" id="reqtotal"></div></div>
+<div class="card"><h2>転送 / 秒</h2><div class="kpi" id="bps">–</div><div class="hint" id="bytestotal"></div></div>
+<div class="card"><h2>CONNECT 確立 p50 <span class="tag" id="connp50tag">直近 5 分</span></h2><div class="kpi" id="connp50">–</div><div class="hint" id="conndetail"></div></div>
+<div class="card"><h2>利用者が待つ時間 p50 <span class="tag" id="waitp50tag">直近 5 分</span></h2><div class="kpi" id="waitp50">–</div><div class="hint" id="waitdetail"></div></div>
+<div class="card"><h2>名前解決 <span class="tag">通算</span></h2><div class="kpi" id="dnsmiss">–</div><div class="hint" id="dnsdetail"></div></div>
+<div class="card"><h2>CPU の絞り <span class="tag" id="cputag">通算</span></h2><div class="kpi" id="cpukpi">–</div><div class="bar"><i id="cpubar"></i></div><div class="hint" id="cpudetail"></div></div>
+<div class="card" id="slocard" hidden><h2>今日の SLO <span class="tag" id="slotag">UTC</span></h2><div class="kpi" id="slokpi">–</div><div class="hint" id="slodetail"></div></div>
+<div class="card"><h2>接続中</h2><div class="kpi" id="active">–</div><div class="hint" id="connlimit"></div><div class="hint" id="threads"></div><div class="hint" id="origins"></div></div>
+<div class="card"><h2>起動 <span class="tag" id="boottag">–</span></h2><div class="kpi" id="bootkpi">–</div><div class="hint" id="bootdetail"></div><div class="hint" id="rejdetail"></div></div>
+<div class="card"><h2>キャッシュ命中率</h2><div class="kpi" id="hitratio">–</div><div class="hint" id="hitdetail"></div></div>
+<div class="card"><h2>メモリキャッシュ</h2><div class="kpi" id="memkpi">–</div><div class="bar"><i id="membar"></i></div><div class="hint" id="memhint"></div></div>
+<div class="card"><h2>ディスクキャッシュ</h2><div class="kpi" id="diskkpi">–</div><div class="bar"><i id="diskbar"></i></div><div class="hint" id="diskhint"></div></div>
+</section>
 
-  <section class="grid charts">
-    <div class="card chart"><h2>要求 / 秒 <span id="c-rps"></span></h2><canvas id="ch-rps"></canvas></div>
-    <div class="card chart"><h2>転送 MB / 秒 <span id="c-bps"></span></h2><canvas id="ch-bps"></canvas></div>
-    <div class="card chart"><h2>命中率 % (区間) <span id="c-hit"></span></h2><canvas id="ch-hit"></canvas></div>
-    <div class="card chart"><h2>CONNECT 確立 p50 / p95 (ms) <span id="c-conn"></span></h2><canvas id="ch-conn"></canvas></div>
-    <div class="card chart"><h2>利用者が待つ時間 p50 / p95 (ms) <span id="c-wait"></span></h2><canvas id="ch-wait"></canvas></div>
-    <div class="card chart"><h2>名前解決ミス / 秒 · エラー / 秒 <span id="c-err"></span></h2><canvas id="ch-err"></canvas></div>
-    <div class="card chart"><h2>スレッド / fd <span id="c-fd"></span></h2><canvas id="ch-fd"></canvas></div>
-    <div class="card chart"><h2>接続数 <span id="c-active"></span></h2><canvas id="ch-active"></canvas></div>
-    <div class="card chart"><h2>メモリ MB (使用 / 上限 / RSS) <span id="c-mem"></span></h2><canvas id="ch-mem"></canvas></div>
-    <div class="card chart"><h2>ディスク MB (使用 / 上限) <span id="c-disk"></span></h2><canvas id="ch-disk"></canvas></div>
-    <div class="card chart"><h2>CPU の絞り 周期 / 秒 (全部 · 絞られた) <span id="c-cpu"></span></h2><canvas id="ch-cpu"></canvas></div>
-  </section>
+<section class="grid charts">
+<div class="card chart"><h2>要求 / 秒 <span id="c-rps"></span></h2><canvas id="ch-rps"></canvas></div>
+<div class="card chart"><h2>転送 MB / 秒 <span id="c-bps"></span></h2><canvas id="ch-bps"></canvas></div>
+<div class="card chart"><h2>命中率 % (区間) <span id="c-hit"></span></h2><canvas id="ch-hit"></canvas></div>
+<div class="card chart"><h2>CONNECT 確立 p50 / p95 (ms) <span id="c-conn"></span></h2><canvas id="ch-conn"></canvas></div>
+<div class="card chart"><h2>利用者が待つ時間 p50 / p95 (ms) <span id="c-wait"></span></h2><canvas id="ch-wait"></canvas></div>
+<div class="card chart"><h2>名前解決ミス / 秒 · エラー / 秒 <span id="c-err"></span></h2><canvas id="ch-err"></canvas></div>
+<div class="card chart"><h2>スレッド / fd <span id="c-fd"></span></h2><canvas id="ch-fd"></canvas></div>
+<div class="card chart"><h2>接続数 <span id="c-active"></span></h2><canvas id="ch-active"></canvas></div>
+<div class="card chart"><h2>メモリ MB (使用 / 上限 / RSS) <span id="c-mem"></span></h2><canvas id="ch-mem"></canvas></div>
+<div class="card chart"><h2>ディスク MB (使用 / 上限) <span id="c-disk"></span></h2><canvas id="ch-disk"></canvas></div>
+<div class="card chart"><h2>CPU の絞り 周期 / 秒 (全部 · 絞られた) <span id="c-cpu"></span></h2><canvas id="ch-cpu"></canvas></div>
+</section>
 
-  <section class="row">
-    <div class="card">
-      <h2>操作</h2>
-      <form id="f-lookup"><input type="text" id="url" placeholder="https://example.com/path または http://host/path" autocomplete="off"><button type="submit">照会</button><button type="button" id="btn-purge" class="ghost">この URL を消す</button></form>
-      <div style="margin-top:10px;display:flex;gap:8px;align-items:center">
-        <button type="button" id="btn-purge-all" class="danger">キャッシュを全部消す</button>
-        <span class="hint">確認のうえ /purge?all=1 を呼びます</span>
-      </div>
-      <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="bhost" placeholder="ホスト名 (ブロックリストの判定 / 一時的な上書き)"><button class="ghost" id="bcheck">判定</button><button class="ghost" id="ballow">24h 許可</button><button class="ghost" id="bblock">24h 拒否</button><button class="ghost" id="bclear">上書き解除</button></div>
-      <div class="hint" id="boverrides"></div>
-      <pre id="out">ここに結果が出ます</pre>
-    </div>
-    <div class="card">
-      <h2>キャッシュの内訳</h2>
-      <table id="cachetbl"><tbody></tbody></table>
-    </div>
-  </section>
+<section class="row">
+<div class="card">
+<h2>操作</h2>
+<form id="f-lookup"><input type="text" id="url" placeholder="https://example.com/path または http://host/path" autocomplete="off"><button type="submit">照会</button><button type="button" id="btn-purge" class="ghost">この URL を消す</button></form>
+<div style="margin-top:10px;display:flex;gap:8px;align-items:center">
+<button type="button" id="btn-purge-all" class="danger">キャッシュを全部消す</button>
+<span class="hint">確認のうえ /purge?all=1 を呼びます</span>
+</div>
+<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="bhost" placeholder="ホスト名 (ブロックリストの判定 / 一時的な上書き)"><button class="ghost" id="bcheck">判定</button><button class="ghost" id="ballow">24h 許可</button><button class="ghost" id="bblock">24h 拒否</button><button class="ghost" id="bclear">上書き解除</button></div>
+<div class="hint" id="boverrides"></div>
+<pre id="out">ここに結果が出ます</pre>
+</div>
+<div class="card">
+<h2>キャッシュの内訳</h2>
+<table id="cachetbl"><tbody></tbody></table>
+</div>
+</section>
 
-  <section class="card mt">
-    <h2>ホスト別 (上位 20) <span class="src" style="color:var(--fg)">並び: <select id="hostsort"><option value="requests">要求数</option><option value="p95">遅い順 (p95)</option><option value="errors">エラー率</option><option value="dns">名前解決 (合計)</option><option value="slow">確立の平均</option><option value="bytes">転送量</option></select></span></h2>
-    <div class="ox"><table id="hosts"><thead><tr><th>host</th><th>要求</th><th>命中</th><th>ミス</th><th>素通し</th><th>エラー</th><th title="ACL / ブロックリストで拒否">拒否</th><th>転送</th><th>命中率</th><th title="応答時間の中央値 / 95 パーセンタイル。CONNECT は接続確立まで">応答 p50 / p95</th><th title="名前解決 1 回あたり / 接続 1 回あたりの平均 ms (待ちの内訳)">名前解決 / 接続</th><th title="Happy Eyeballs で確立した族の内訳">v4 / v6</th><th>エラー率</th></tr></thead><tbody></tbody></table></div>
-  </section>
+<section class="card mt">
+<h2>ホスト別 (上位 20) <span class="src" style="color:var(--fg)">並び: <select id="hostsort"><option value="requests">要求数</option><option value="p95">遅い順 (p95)</option><option value="errors">エラー率</option><option value="dns">名前解決 (合計)</option><option value="slow">確立の平均</option><option value="bytes">転送量</option></select></span></h2>
+<div class="ox"><table id="hosts"><thead><tr><th>host</th><th>要求</th><th>命中</th><th>ミス</th><th>素通し</th><th>エラー</th><th title="ACL / ブロックリストで拒否">拒否</th><th>転送</th><th>命中率</th><th title="応答時間の中央値 / 95 パーセンタイル。CONNECT は接続確立まで">応答 p50 / p95</th><th title="名前解決 1 回あたり / 接続 1 回あたりの平均 ms (待ちの内訳)">名前解決 / 接続</th><th title="Happy Eyeballs で確立した族の内訳">v4 / v6</th><th>エラー率</th></tr></thead><tbody></tbody></table></div>
+</section>
 
-  <section class="card mt">
-    <h2>悪いホスト (上位 10) <span class="tag">30 秒ごと</span><span class="src">/hosts?sort=errors + ?sort=dns</span></h2>
-    <div class="ox"><table id="bad"><thead><tr><th>host</th><th>要求</th><th>エラー</th><th title="errors_by_cause を原因名で">原因</th><th title="ミス 1 回あたりの平均 ms (dns_ms_sum ÷ dns_misses)">名前解決 (1 回)</th><th title="そのホストに費やした名前解決の合計 (dns_ms_sum)">名前解決 (合計)</th><th title="確立 1 回あたりの平均 ms (connect_ms_sum ÷ timed)">確立 (1 回)</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint">要求数の上位 50 には出てこないホストを見るための表です (エラーか名前解決のあるものだけ)。</div>
-  </section>
+<section class="card mt">
+<h2>悪いホスト (上位 10) <span class="tag">30 秒ごと</span><span class="src">/hosts?sort=errors + ?sort=dns</span></h2>
+<div class="ox"><table id="bad"><thead><tr><th>host</th><th>要求</th><th>エラー</th><th title="errors_by_cause を原因名で">原因</th><th title="ミス 1 回あたりの平均 ms (dns_ms_sum ÷ dns_misses)">名前解決 (1 回)</th><th title="そのホストに費やした名前解決の合計 (dns_ms_sum)">名前解決 (合計)</th><th title="確立 1 回あたりの平均 ms (connect_ms_sum ÷ timed)">確立 (1 回)</th></tr></thead><tbody></tbody></table></div>
+<div class="hint">要求数の上位 50 には出てこないホストを見るための表です (エラーか名前解決のあるものだけ)。</div>
+</section>
 
-  <section class="card mt">
-    <h2>最近のエラー (直近 20) <span class="tag">5 秒ごと</span><span class="src">/errors?n=20</span></h2>
-    <div class="ox"><table id="errors"><thead><tr><th>時刻</th><th>種類</th><th>宛先</th><th title="ERR_CAUSE_NAMES の名前">原因</th><th title="この 1 件で名前解決に費やした ms">名前解決</th><th title="この 1 件で接続 (SYN → 確立) に費やした ms">接続</th><th>状態</th><th>接続元</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint" id="errhint"></div>
-  </section>
+<section class="card mt">
+<h2>最近のエラー (直近 20) <span class="tag">5 秒ごと</span><span class="src">/errors?n=20</span></h2>
+<div class="ox"><table id="errors"><thead><tr><th>時刻</th><th>種類</th><th>宛先</th><th title="ERR_CAUSE_NAMES の名前">原因</th><th title="この 1 件で名前解決に費やした ms">名前解決</th><th title="この 1 件で接続 (SYN → 確立) に費やした ms">接続</th><th>状態</th><th>接続元</th></tr></thead><tbody></tbody></table></div>
+<div class="hint" id="errhint"></div>
+</section>
 
-  <section class="card mt">
-    <h2>プロファイル <span class="tag">直近 5 分</span><span class="src">/profile?res=</span></h2>
-    <div class="lead" id="proflead">読み込み中…</div>
-    <div class="row">
-      <div>
-        <div class="hint">CONNECT の段階 (1 本あたりの平均。上 = 確立まで / 下 = その後)</div>
-        <div class="stack" id="st-connect-setup"></div>
-        <div class="stack" id="st-connect-after"></div>
-        <div class="legend" id="lg-connect"></div>
-      </div>
-      <div>
-        <div class="hint">転送の段階 (1 要求あたりの平均。上 = 応答まで / 下 = 本文)</div>
-        <div class="stack" id="st-forward-setup"></div>
-        <div class="stack" id="st-forward-after"></div>
-        <div class="legend" id="lg-forward"></div>
-      </div>
-    </div>
-    <div class="ox mt1"><table id="stages"><thead><tr><th>段階</th><th>件数</th><th title="その段階に費やした合計 ÷ 件数">平均</th><th>割合</th><th>p50</th><th>p95</th><th>最大</th></tr></thead><tbody></tbody></table></div>
-    <div class="grid charts">
-      <div class="card chart"><h2>役割ごとの CPU % (1 コア = 100) <span id="c-rolecpu"></span></h2><canvas id="ch-rolecpu"></canvas></div>
-      <div class="card chart"><h2>CPU / 要求 (us) <span id="c-cpureq"></span></h2><canvas id="ch-cpureq"></canvas></div>
-    </div>
-    <div class="legend" id="lg-roles" style="margin-top:8px"></div>
-    <div class="ox mt0"><table id="roles"><thead><tr><th>役割</th><th title="この窓にこの役割が使った CPU (1 コア = 100%)">CPU</th><th>標本</th><th title="どこで待っているか。CPU に乗っている間は中身に関係なく running になります (splice の中継など)。conn には次の仕事を待っているワーカー (futex) も入ります">どこで待っているか</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint mt1">CPU を使っているスレッド (上位 8。<code>tid</code> は <code>/connections</code> と同じ番号)</div>
-    <div class="ox"><table id="topthreads"><thead><tr><th>tid</th><th title="/proc/&lt;tid&gt;/comm">comm</th><th>役割</th><th title="この窓にこのスレッドが使った CPU (1 コア = 100%)">CPU</th><th title="標本のうち走っていた数">走っていた</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint" id="topthreadshint"></div>
-    <div class="ox mt1"><table id="locks"><thead><tr><th>ロック</th><th title="try_lock に失敗した回数 (直近 5 分)">取り合い (5 分)</th><th>通算</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint" id="profhint"></div>
-  </section>
+<section class="card mt">
+<h2>プロファイル <span class="tag">直近 5 分</span><span class="src">/profile?res=</span></h2>
+<div class="lead" id="proflead">読み込み中…</div>
+<div class="row">
+<div>
+<div class="hint">CONNECT の段階 (1 本あたりの平均。上 = 確立まで / 下 = その後)</div>
+<div class="stack" id="st-connect-setup"></div>
+<div class="stack" id="st-connect-after"></div>
+<div class="legend" id="lg-connect"></div>
+</div>
+<div>
+<div class="hint">転送の段階 (1 要求あたりの平均。上 = 応答まで / 下 = 本文)</div>
+<div class="stack" id="st-forward-setup"></div>
+<div class="stack" id="st-forward-after"></div>
+<div class="legend" id="lg-forward"></div>
+</div>
+</div>
+<div class="ox mt1"><table id="stages"><thead><tr><th>段階</th><th>件数</th><th title="その段階に費やした合計 ÷ 件数">平均</th><th>割合</th><th>p50</th><th>p95</th><th>最大</th></tr></thead><tbody></tbody></table></div>
+<div class="grid charts">
+<div class="card chart"><h2>役割ごとの CPU % (1 コア = 100) <span id="c-rolecpu"></span></h2><canvas id="ch-rolecpu"></canvas></div>
+<div class="card chart"><h2>CPU / 要求 (us) <span id="c-cpureq"></span></h2><canvas id="ch-cpureq"></canvas></div>
+</div>
+<div class="legend" id="lg-roles" style="margin-top:8px"></div>
+<div class="ox mt0"><table id="roles"><thead><tr><th>役割</th><th title="この窓にこの役割が使った CPU (1 コア = 100%)">CPU</th><th>標本</th><th title="どこで待っているか。CPU に乗っている間は中身に関係なく running になります (splice の中継など)。conn には次の仕事を待っているワーカー (futex) も入ります">どこで待っているか</th></tr></thead><tbody></tbody></table></div>
+<div class="hint mt1">CPU を使っているスレッド (上位 8。<code>tid</code> は <code>/connections</code> と同じ番号)</div>
+<div class="ox"><table id="topthreads"><thead><tr><th>tid</th><th title="/proc/&lt;tid&gt;/comm">comm</th><th>役割</th><th title="この窓にこのスレッドが使った CPU (1 コア = 100%)">CPU</th><th title="標本のうち走っていた数">走っていた</th></tr></thead><tbody></tbody></table></div>
+<div class="hint" id="topthreadshint"></div>
+<div class="ox mt1"><table id="locks"><thead><tr><th>ロック</th><th title="try_lock に失敗した回数 (直近 5 分)">取り合い (5 分)</th><th>通算</th></tr></thead><tbody></tbody></table></div>
+<div class="hint" id="profhint"></div>
+</section>
 
-  <section class="row">
-    <div class="card">
-      <h2>名前解決の内訳 <span class="tag">通算</span><span class="src">/status.dns + /history</span></h2>
-      <div class="hint">先回りで引き直している名前の数 (<code>dns_warm</code>)</div>
-      <canvas id="ch-dnswarm"></canvas>
-      <div class="hint mt0">ミスの種類 (通算。<code>misses_by_kind</code>)</div>
-      <div class="legend" id="lg-dnskind"></div>
-      <div class="stack" id="st-dnskind"></div>
-      <div class="hint" id="dnskindhint"></div>
-    </div>
-    <div class="card">
-      <h2>受付待ち <span class="tag">直近 5 分</span><span class="src">/profile</span></h2>
-      <div class="hint">CONNECT の <code>queue</code> の段の分布 (12 段。二峰ならワーカー待ち)</div>
-      <div class="legend" id="lg-queue"></div>
-      <div class="stack" id="st-queue"></div>
-      <div class="hint" id="queuehint"></div>
-      <div class="hint mt0">走れずに待った時間 (<code>run_delay_us</code> の全役割の合計。us / 秒)</div>
-      <canvas id="ch-rundelay"></canvas>
-      <div class="hint" id="rundelayhint"></div>
-    </div>
-  </section>
+<section class="row">
+<div class="card">
+<h2>名前解決の内訳 <span class="tag">通算</span><span class="src">/status.dns + /history</span></h2>
+<div class="hint">先回りで引き直している名前の数 (<code>dns_warm</code>)</div>
+<canvas id="ch-dnswarm"></canvas>
+<div class="hint mt0">ミスの種類 (通算。<code>misses_by_kind</code>)</div>
+<div class="legend" id="lg-dnskind"></div>
+<div class="stack" id="st-dnskind"></div>
+<div class="hint" id="dnskindhint"></div>
+</div>
+<div class="card">
+<h2>受付待ち <span class="tag">直近 5 分</span><span class="src">/profile</span></h2>
+<div class="hint">CONNECT の <code>queue</code> の段の分布 (12 段。二峰ならワーカー待ち)</div>
+<div class="legend" id="lg-queue"></div>
+<div class="stack" id="st-queue"></div>
+<div class="hint" id="queuehint"></div>
+<div class="hint mt0">走れずに待った時間 (<code>run_delay_us</code> の全役割の合計。us / 秒)</div>
+<canvas id="ch-rundelay"></canvas>
+<div class="hint" id="rundelayhint"></div>
+</div>
+</section>
 
-  <section class="card mt">
-    <h2>いまの接続 (上位 50) <span class="tag">5 秒ごと</span><span class="src">/connections</span></h2>
-    <div class="ox"><table id="conns"><thead><tr><th>id</th><th>接続元</th><th>宛先</th><th>種類</th><th title="relaying 中継中 / parked 預かり所 (epoll) / reading スレッドで次の要求待ち / serving 処理中 / queued ワーカー待ち">状態</th><th>経過</th><th>転送</th><th title="直近 5 秒の転送速度 (T14.39。history スレッドが 5 秒ごとに控えた差分。速さが出るのは CONNECT のトンネルだけ)">速さ</th><th title="この接続が握っている記述子の数">fd</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint" id="connhint"></div>
-  </section>
+<section class="card mt">
+<h2>いまの接続 (上位 50) <span class="tag">5 秒ごと</span><span class="src">/connections</span></h2>
+<div class="ox"><table id="conns"><thead><tr><th>id</th><th>接続元</th><th>宛先</th><th>種類</th><th title="relaying 中継中 / parked 預かり所 (epoll) / reading スレッドで次の要求待ち / serving 処理中 / queued ワーカー待ち">状態</th><th>経過</th><th>転送</th><th title="直近 5 秒の転送速度 (T14.39。history スレッドが 5 秒ごとに控えた差分。速さが出るのは CONNECT のトンネルだけ)">速さ</th><th title="この接続が握っている記述子の数">fd</th></tr></thead><tbody></tbody></table></div>
+<div class="hint" id="connhint"></div>
+</section>
 
-  <section class="card mt">
-    <h2>動かないトンネル (300 秒以上 1 バイトも動いていない) <span class="tag">5 秒ごと</span><span class="src">/connections</span></h2>
-    <div class="ox"><table id="idleconns"><thead><tr><th>id</th><th>宛先</th><th>経過</th><th title="1 バイトも動いていない秒 (idle_secs)">止まって</th><th>転送</th><th title="半分だけ閉じている向きと経った秒">半閉じ</th><th title="起こされたのに進まなかった回数 (spins)">空回り</th><th title="直前の poll が返した旗 (client / origin)">旗</th><th title="受け持っているスレッド (0 = 預かり中)">tid</th></tr></thead><tbody></tbody></table></div>
-    <div class="hint" id="idleconnhint"></div>
-  </section>
+<section class="card mt">
+<h2>動かないトンネル (300 秒以上 1 バイトも動いていない) <span class="tag">5 秒ごと</span><span class="src">/connections</span></h2>
+<div class="ox"><table id="idleconns"><thead><tr><th>id</th><th>宛先</th><th>経過</th><th title="1 バイトも動いていない秒 (idle_secs)">止まって</th><th>転送</th><th title="半分だけ閉じている向きと経った秒">半閉じ</th><th title="起こされたのに進まなかった回数 (spins)">空回り</th><th title="直前の poll が返した旗 (client / origin)">旗</th><th title="受け持っているスレッド (0 = 預かり中)">tid</th></tr></thead><tbody></tbody></table></div>
+<div class="hint" id="idleconnhint"></div>
+</section>
 
-  <section class="card mt">
-    <h2>接続元別 (上位 20) <span class="src" style="color:var(--fg)">並び: <select id="clientsort"><option value="requests">要求数</option><option value="bytes">転送量</option><option value="blocked">拒否</option><option value="last_seen">最近</option></select></span></h2>
-    <div class="ox"><table id="clients"><thead><tr><th>client</th><th>要求</th><th>命中</th><th>素通し</th><th>エラー</th><th title="ACL / ブロックリストで拒否">拒否</th><th>転送</th><th>応答 p50 / p95</th><th>最終</th></tr></thead><tbody></tbody></table></div>
-  </section>
+<section class="card mt">
+<h2>接続元別 (上位 20) <span class="src" style="color:var(--fg)">並び: <select id="clientsort"><option value="requests">要求数</option><option value="bytes">転送量</option><option value="blocked">拒否</option><option value="last_seen">最近</option></select></span></h2>
+<div class="ox"><table id="clients"><thead><tr><th>client</th><th>要求</th><th>命中</th><th>素通し</th><th>エラー</th><th title="ACL / ブロックリストで拒否">拒否</th><th>転送</th><th>応答 p50 / p95</th><th>最終</th></tr></thead><tbody></tbody></table></div>
+</section>
 </main>
 <script>
 (function(){
@@ -226,44 +226,44 @@ var CAUSES=['dns','refused','unreachable','timeout','reset','tls','loop','other'
 // --- ここから下は node の整形テストからも呼ぶ (DOM に触らないこと) ---
 // `/history` は標本を配列の配列で返す (キーは keys に 1 回だけ)。列名で引ける形に戻す
 function toSamples(h){
-  var idx={},keys=h.keys||[];
-  for(var i=0;i<keys.length;i++)idx[keys[i]]=i;
-  return (h.samples||[]).map(function(row){
-    var o={};
-    for(var k in idx)o[k]=row[idx[k]];
-    return o;
-  });
+var idx={},keys=h.keys||[];
+for(var i=0;i<keys.length;i++)idx[keys[i]]=i;
+return (h.samples||[]).map(function(row){
+var o={};
+for(var k in idx)o[k]=row[idx[k]];
+return o;
+});
 }
 // 区間ヒストグラムの分位点 (プロキシ側 `Window::quantile_ms` と同じ: 区間内を線形補間し、
 // その窓で観測した最大値で頭打ち)。件数 0 なら null
 function winQuantile(buckets,count,max,p,bnds){
-  if(!count||!buckets)return null;
-  var rank=Math.max(1,p*count),seen=0;
-  for(var i=0;i<buckets.length;i++){
-    var n=buckets[i];
-    if(!n)continue;
-    if(seen+n>=rank){
-      var lo=i===0?0:bnds[i-1],hi=i<bnds.length?bnds[i]:Math.max(max,lo);
-      return Math.min(lo+(hi-lo)*((rank-seen)/n),max);
-    }
-    seen+=n;
-  }
-  return max;
+if(!count||!buckets)return null;
+var rank=Math.max(1,p*count),seen=0;
+for(var i=0;i<buckets.length;i++){
+var n=buckets[i];
+if(!n)continue;
+if(seen+n>=rank){
+var lo=i===0?0:bnds[i-1],hi=i<bnds.length?bnds[i]:Math.max(max,lo);
+return Math.min(lo+(hi-lo)*((rank-seen)/n),max);
+}
+seen+=n;
+}
+return max;
 }
 // 直近 `n` 標本の窓を足し合わせる (KPI の「直近 5 分」用)
 function mergeWindows(samples,n,prefix){
-  var out={count:0,max:0,buckets:null,sum:0};
-  for(var i=Math.max(0,samples.length-n);i<samples.length;i++){
-    var s=samples[i],b=s[prefix+'_buckets'];
-    if(!b)continue;
-    if(!out.buckets)out.buckets=b.map(function(){return 0});
-    for(var j=0;j<b.length;j++)out.buckets[j]+=b[j];
-    // 件数の列だけ綴りが違う (`connects` / `waits` / `forwards`。T15.0)
-    out.count+=s[prefix==='connect'?'connects':prefix==='wait'?'waits':'forwards']||0;
-    out.sum+=s[prefix+'_ms_sum']||0;
-    out.max=Math.max(out.max,s[prefix+'_ms_max']||0);
-  }
-  return out;
+var out={count:0,max:0,buckets:null,sum:0};
+for(var i=Math.max(0,samples.length-n);i<samples.length;i++){
+var s=samples[i],b=s[prefix+'_buckets'];
+if(!b)continue;
+if(!out.buckets)out.buckets=b.map(function(){return 0});
+for(var j=0;j<b.length;j++)out.buckets[j]+=b[j];
+// 件数の列だけ綴りが違う (`connects` / `waits` / `forwards`。T15.0)
+out.count+=s[prefix==='connect'?'connects':prefix==='wait'?'waits':'forwards']||0;
+out.sum+=s[prefix+'_ms_sum']||0;
+out.max=Math.max(out.max,s[prefix+'_ms_max']||0);
+}
+return out;
 }
 // 名前解決の KPI (`/status` の dns をそのまま読む)。ミス率・ミス 1 回の値段・先回り。
 // `refreshes` と `negative_ttl_secs` は T13.1、`warm` は T14.1、引き直しの様子
@@ -273,347 +273,347 @@ function mergeWindows(samples,n,prefix){
 // ミスから引き、serve-stale で返した回 (`stale_hits`。ミスに入れていない) を当たりに数える。
 // `sum` が無いか `dns_fail_misses` を持たない版では今までどおり misses ÷ (hits + misses)
 function dnsStats(s,sum){
-  var d=(s&&s.dns)||{},hits=+d.hits||0,miss=+d.misses||0,tot=hits+miss;
-  var failed=null,rate=tot?miss/tot*100:null;
-  if(sum&&sum.dns_fail_misses!=null&&+sum.dns_misses>0){
-    failed=Math.round(miss*Math.min(1,+sum.dns_fail_misses/+sum.dns_misses));
-    var ok=miss-failed,den=ok+hits+(+d.stale_hits||0);
-    rate=den?ok/den*100:null;
-  }
-  return {rate:rate,raw_rate:tot?miss/tot*100:null,failed:failed,
-    avg:d.miss_avg_ms==null?null:+d.miss_avg_ms,
-    hits:hits,misses:miss,lookups:tot,entries:+d.entries||0,
-    negative:+d.negative_hits||0,stale:+d.stale_served||0,
-    ttl:d.ttl_secs==null?null:+d.ttl_secs,
-    negttl:d.negative_ttl_secs==null?null:+d.negative_ttl_secs,
-    refreshes:d.refreshes==null?null:+d.refreshes,
-    warm:d.warm==null?null:+d.warm,
-    warmsecs:d.warm_secs==null?null:+d.warm_secs,
-    reffail:d.refresh_failures==null?null:+d.refresh_failures,
-    refms:d.refresh_ms_sum==null?null:+d.refresh_ms_sum,
-    refmax:d.refresh_ms_max==null?null:+d.refresh_ms_max,
-    reflate:d.refresh_late==null?null:+d.refresh_late};
+var d=(s&&s.dns)||{},hits=+d.hits||0,miss=+d.misses||0,tot=hits+miss;
+var failed=null,rate=tot?miss/tot*100:null;
+if(sum&&sum.dns_fail_misses!=null&&+sum.dns_misses>0){
+failed=Math.round(miss*Math.min(1,+sum.dns_fail_misses/+sum.dns_misses));
+var ok=miss-failed,den=ok+hits+(+d.stale_hits||0);
+rate=den?ok/den*100:null;
+}
+return {rate:rate,raw_rate:tot?miss/tot*100:null,failed:failed,
+avg:d.miss_avg_ms==null?null:+d.miss_avg_ms,
+hits:hits,misses:miss,lookups:tot,entries:+d.entries||0,
+negative:+d.negative_hits||0,stale:+d.stale_served||0,
+ttl:d.ttl_secs==null?null:+d.ttl_secs,
+negttl:d.negative_ttl_secs==null?null:+d.negative_ttl_secs,
+refreshes:d.refreshes==null?null:+d.refreshes,
+warm:d.warm==null?null:+d.warm,
+warmsecs:d.warm_secs==null?null:+d.warm_secs,
+reffail:d.refresh_failures==null?null:+d.refresh_failures,
+refms:d.refresh_ms_sum==null?null:+d.refresh_ms_sum,
+refmax:d.refresh_ms_max==null?null:+d.refresh_ms_max,
+reflate:d.refresh_late==null?null:+d.refresh_late};
 }
 // ミスの種類別 (`/status` の `dns.misses_by_kind`。T15.0)。並びは固定。
 // **画面では差分を溜めない** (通算をそのまま横棒 1 本に)。持たない版では null
 function dnsMissKinds(s){
-  var d=(s&&s.dns)||{},k=d.misses_by_kind;
-  if(!k)return null;
-  var names=['cold','expired','warm_stale','negative'];
-  var rows=names.map(function(nm){return {name:nm,avg:+k[nm]||0}});
-  return {rows:rows,total:rows.reduce(function(a,r){return a+r.avg},0)};
+var d=(s&&s.dns)||{},k=d.misses_by_kind;
+if(!k)return null;
+var names=['cold','expired','warm_stale','negative'];
+var rows=names.map(function(nm){return {name:nm,avg:+k[nm]||0}});
+return {rows:rows,total:rows.reduce(function(a,r){return a+r.avg},0)};
 }
 // 「悪いホスト」: `/status?sort=errors` と `?sort=dns` の 2 枚を混ぜて上位 n 件。
 function badHosts(lists,names,n){
-  var seen={},rows=[];
-  (lists||[]).forEach(function(hs){(hs||[]).forEach(function(h){
-    if(!h||!h.host||seen[h.host])return;
-    seen[h.host]=1;
-    if(!(h.errors>0)&&!(h.dns_ms_sum>0)&&!(h.dns_misses>0))return;
-    rows.push(h)})});
-  rows.sort(function(a,b){return(b.errors||0)-(a.errors||0)||(b.dns_ms_sum||0)-(a.dns_ms_sum||0)
-    ||(b.dns_misses||0)-(a.dns_misses||0)||(b.requests||0)-(a.requests||0)});
-  return rows.slice(0,n||10).map(function(h){
-    var c=h.errors_by_cause||[];
-    return {host:h.host,requests:h.requests||0,errors:h.errors||0,
-      causes:(names||[]).map(function(nm,i){return c[i]?nm+' '+c[i]:null}).filter(Boolean),
-      dns_avg:h.dns_misses?h.dns_ms_sum/h.dns_misses:null,dns_sum:h.dns_ms_sum||0,
-      conn_avg:h.timed?h.connect_ms_sum/h.timed:null};
-  });
+var seen={},rows=[];
+(lists||[]).forEach(function(hs){(hs||[]).forEach(function(h){
+if(!h||!h.host||seen[h.host])return;
+seen[h.host]=1;
+if(!(h.errors>0)&&!(h.dns_ms_sum>0)&&!(h.dns_misses>0))return;
+rows.push(h)})});
+rows.sort(function(a,b){return(b.errors||0)-(a.errors||0)||(b.dns_ms_sum||0)-(a.dns_ms_sum||0)
+||(b.dns_misses||0)-(a.dns_misses||0)||(b.requests||0)-(a.requests||0)});
+return rows.slice(0,n||10).map(function(h){
+var c=h.errors_by_cause||[];
+return {host:h.host,requests:h.requests||0,errors:h.errors||0,
+causes:(names||[]).map(function(nm,i){return c[i]?nm+' '+c[i]:null}).filter(Boolean),
+dns_avg:h.dns_misses?h.dns_ms_sum/h.dns_misses:null,dns_sum:h.dns_ms_sum||0,
+conn_avg:h.timed?h.connect_ms_sum/h.timed:null};
+});
 }
 // 「最近のエラー」: `/errors` の応答から上位 n 件 (応答は新しい順のまま)。
 // 原因と種類はプロキシ側の綴り (`ERR_CAUSE_NAMES` / connect|forward) をそのまま出す
 function errorRows(j,n){
-  return ((j&&j.errors)||[]).slice(0,n||20).map(function(e){
-    return {at:+e.at||0,kind:e.kind||'',target:e.target||'',cause:e.cause||'',
-      dns_ms:e.dns_ms==null?null:+e.dns_ms,connect_ms:e.connect_ms==null?null:+e.connect_ms,
-      status:+e.status||0,client:e.client||'',
-      repeats:+e.repeats||1,last_at:e.last_at==null?null:+e.last_at};
-  });
+return ((j&&j.errors)||[]).slice(0,n||20).map(function(e){
+return {at:+e.at||0,kind:e.kind||'',target:e.target||'',cause:e.cause||'',
+dns_ms:e.dns_ms==null?null:+e.dns_ms,connect_ms:e.connect_ms==null?null:+e.connect_ms,
+status:+e.status||0,client:e.client||'',
+repeats:+e.repeats||1,last_at:e.last_at==null?null:+e.last_at};
+});
 }
 // 1 行の HTML。まとめた行 (`repeats` > 1。T20.3) は最初〜最後の時刻と ×N を出す
 function errorRowHtml(e){
-  var a=new Date(e.at*1000),r=e.repeats>1,z=r&&e.last_at?new Date(e.last_at*1000):null;
-  return'<tr><td title="'+a.toLocaleString()+(z?' 〜 '+z.toLocaleString():'')+'">'+a.toLocaleTimeString()
-    +(z?'〜'+z.toLocaleTimeString():'')+(r?'<span class="tag">×'+fmtNum(e.repeats)+'</span>':'')+'</td>'
-    +'<td>'+esc(e.kind)+'</td><td title="'+esc(e.target)+'">'+esc(e.target)+'</td>'
-    +'<td style="color:var(--bad)">'+esc(e.cause)+'</td>'
-    +'<td>'+fmtMs(e.dns_ms)+'</td><td>'+fmtMs(e.connect_ms)+'</td>'
-    +'<td>'+fmtNum(e.status)+'</td><td>'+esc(e.client)+'</td></tr>';
+var a=new Date(e.at*1000),r=e.repeats>1,z=r&&e.last_at?new Date(e.last_at*1000):null;
+return'<tr><td title="'+a.toLocaleString()+(z?' 〜 '+z.toLocaleString():'')+'">'+a.toLocaleTimeString()
++(z?'〜'+z.toLocaleTimeString():'')+(r?'<span class="tag">×'+fmtNum(e.repeats)+'</span>':'')+'</td>'
++'<td>'+esc(e.kind)+'</td><td title="'+esc(e.target)+'">'+esc(e.target)+'</td>'
++'<td style="color:var(--bad)">'+esc(e.cause)+'</td>'
++'<td>'+fmtMs(e.dns_ms)+'</td><td>'+fmtMs(e.connect_ms)+'</td>'
++'<td>'+fmtNum(e.status)+'</td><td>'+esc(e.client)+'</td></tr>';
 }
 // 「いまの接続」: `/connections` の応答を**長く居る順**に n 件と、状態・種類の内訳。
 // バーストのときに何が席を占めているかを見るための並びなので、経過の長い順にする
 function connRows(j,n){
-  var all=((j&&j.connections)||[]).slice();
-  all.sort(function(a,b){return (b.age_secs||0)-(a.age_secs||0)||(a.id||0)-(b.id||0)});
-  var states={},kinds={connect:0,http:0},bytes=0;
-  all.forEach(function(c){
-    states[c.state]=(states[c.state]||0)+1;
-    if(kinds[c.kind]!=null)kinds[c.kind]++;
-    bytes+=+c.bytes||0;
-  });
-  return {rows:all.slice(0,n||50),states:states,kinds:kinds,bytes:bytes,
-    count:(j&&j.count!=null)?+j.count:all.length,lite:!!(j&&j.lite)};
+var all=((j&&j.connections)||[]).slice();
+all.sort(function(a,b){return (b.age_secs||0)-(a.age_secs||0)||(a.id||0)-(b.id||0)});
+var states={},kinds={connect:0,http:0},bytes=0;
+all.forEach(function(c){
+states[c.state]=(states[c.state]||0)+1;
+if(kinds[c.kind]!=null)kinds[c.kind]++;
+bytes+=+c.bytes||0;
+});
+return {rows:all.slice(0,n||50),states:states,kinds:kinds,bytes:bytes,
+count:(j&&j.count!=null)?+j.count:all.length,lite:!!(j&&j.lite)};
 }
 // 「動かないトンネル」: **`idle_secs` が `secs` 以上の CONNECT** だけ (T15.0)。
 // 欄は「無い = 既定値」で来る (256 KiB に 1,000 本入れる口なので既定の行には書かない)
 function idleTunnels(j,secs,n){
-  var want=secs||300,all=[],tunnels=0,spins=0,half=0,quiet=0;
-  ((j&&j.connections)||[]).forEach(function(c){
-    if(!c||c.kind!=='connect')return;
-    tunnels++;
-    if((+c.idle_secs||0)<want)return;
-    all.push(c);spins+=+c.spins||0;
-    if(c.half_closed)half++;
-    if(!(+c.spins>0))quiet++;
-  });
-  all.sort(function(a,b){return (+b.idle_secs||0)-(+a.idle_secs||0)||(+b.age_secs||0)-(+a.age_secs||0)});
-  return {rows:all.slice(0,n||20),count:all.length,secs:want,tunnels:tunnels,
-    spins:spins,half_closed:half,quiet:quiet,lite:!!(j&&j.lite)};
+var want=secs||300,all=[],tunnels=0,spins=0,half=0,quiet=0;
+((j&&j.connections)||[]).forEach(function(c){
+if(!c||c.kind!=='connect')return;
+tunnels++;
+if((+c.idle_secs||0)<want)return;
+all.push(c);spins+=+c.spins||0;
+if(c.half_closed)half++;
+if(!(+c.spins>0))quiet++;
+});
+all.sort(function(a,b){return (+b.idle_secs||0)-(+a.idle_secs||0)||(+b.age_secs||0)-(+a.age_secs||0)});
+return {rows:all.slice(0,n||20),count:all.length,secs:want,tunnels:tunnels,
+spins:spins,half_closed:half,quiet:quiet,lite:!!(j&&j.lite)};
 }
 // `/history` の `kernel` (T14.12 の**標本とは別の配列**) を列名で引ける形に戻す。
 // 読めない源は `null` で来る (T15.0)
 function toKernel(h){
-  var k=(h&&h.kernel)||null;
-  if(!k||!Array.isArray(k.samples))return [];
-  var keys=k.keys||[];
-  return k.samples.map(function(row){
-    var o={};
-    for(var i=0;i<keys.length;i++)o[keys[i]]=row[i];
-    return o});
+var k=(h&&h.kernel)||null;
+if(!k||!Array.isArray(k.samples))return [];
+var keys=k.keys||[];
+return k.samples.map(function(row){
+var o={};
+for(var i=0;i<keys.length;i++)o[keys[i]]=row[i];
+return o});
 }
 // CPU の絞り (`/status` の `kernel.cgroup_cpu` と `/history` の `kernel`。T15.0)。
 // 割合 = `nr_throttled ÷ nr_periods`。**`quota_cores` が null なら割り当てが無い**。
 // 持たない版 (`nr_periods` は T15.0 の欄。分母が無いと割合が出せない) と、
 // cgroup v2 の読めない環境では null
 function cpuThrottle(s,rows,n){
-  var c=s&&s.kernel&&s.kernel.cgroup_cpu;
-  if(!c||typeof c.nr_periods!=='number')return null;
-  var per=+c.nr_periods||0,thr=+c.nr_throttled||0,ss=c.since_start||null;
-  var a=rows||[],wp=0,wt=0,seen=0;
-  for(var i=Math.max(0,a.length-(n||60));i<a.length;i++){
-    if(typeof a[i].cpu_nr_periods!=='number')continue;
-    wp+=a[i].cpu_nr_periods;wt+=+a[i].cpu_nr_throttled||0;seen++;
-  }
-  return {periods:per,throttled:thr,usec:+c.throttled_usec||0,
-    pct:per>0?thr/per*100:null,
-    quota:c.quota_cores==null?null:+c.quota_cores,
-    path:c.path==null?null:String(c.path),
-    since:ss?{periods:+ss.nr_periods||0,throttled:+ss.nr_throttled||0,usec:+ss.throttled_usec||0}:null,
-    window:{samples:seen,periods:wp,throttled:wt,pct:wp>0?wt/wp*100:null}};
+var c=s&&s.kernel&&s.kernel.cgroup_cpu;
+if(!c||typeof c.nr_periods!=='number')return null;
+var per=+c.nr_periods||0,thr=+c.nr_throttled||0,ss=c.since_start||null;
+var a=rows||[],wp=0,wt=0,seen=0;
+for(var i=Math.max(0,a.length-(n||60));i<a.length;i++){
+if(typeof a[i].cpu_nr_periods!=='number')continue;
+wp+=a[i].cpu_nr_periods;wt+=+a[i].cpu_nr_throttled||0;seen++;
+}
+return {periods:per,throttled:thr,usec:+c.throttled_usec||0,
+pct:per>0?thr/per*100:null,
+quota:c.quota_cores==null?null:+c.quota_cores,
+path:c.path==null?null:String(c.path),
+since:ss?{periods:+ss.nr_periods||0,throttled:+ss.nr_throttled||0,usec:+ss.throttled_usec||0}:null,
+window:{samples:seen,periods:wp,throttled:wt,pct:wp>0?wt/wp*100:null}};
 }
 // --- ここから下は `/profile` を読む側 (T14.3、T15.0)。DOM に触らないので node からも呼ぶ ---
 // `/profile` の配列の配列を、名前で引ける形に戻す。
 // 段階は件数 0 なら `0` 1 文字、役割は標本 0 なら `0` 1 文字で来るので、そこを開き直す
 function toProfile(j){
-  j=j||{};
-  var st=j.stages||{};
-  var win=function(v){
-    return (v&&v.length)?{count:+v[0]||0,sum:+v[1]||0,max:+v[2]||0,buckets:v[3]||null}
-                        :{count:0,sum:0,max:0,buckets:null};
-  };
-  var role=function(v){
-    return (v&&v.length)?{cpu_us:+v[0]||0,samples:+v[1]||0,states:v[2]||null}
-                        :{cpu_us:0,samples:0,states:null};
-  };
-  // 上位スレッド (T15.0)。**空の窓は `0` 1 文字**、持たない版は undefined
-  var top=function(v){
-    return (v&&v.length)?v.map(function(t){
-      return {tid:+t[0]||0,comm:t[1]||'',role:+t[2]||0,cpu_us:+t[3]||0,running:+t[4]||0};
-    }):[];
-  };
-  var csIdx=Array.isArray(j.keys)?j.keys.indexOf('conn_split'):-1;
-  return {off:j.profile==='off',
-    interval:+j.interval_secs||5,bounds:j.bounds_ms||[],
-    names:{connect:st.connect||[],forward:st.forward||[]},
-    roles:j.roles||[],states:j.states||[],lockNames:j.lock_names||[],
-    sampler:j.sampler||'off',sampleMs:j.sample_ms==null?null:+j.sample_ms,
-    cpuSource:j.cpu_source||null,connSplitNames:Array.isArray(j.conn_split)?j.conn_split:[],
-    locksTotal:j.locks_total||[],queueTotal:j.queue_total||[0,0,0],
-    unknown:j.unknown_syscalls||[],recent:j.recent||null,
-    count:+j.count||0,shown:+j.shown||0,truncated:!!j.truncated,
-    samples:(j.samples||[]).map(function(r){
-      // **末尾の 2 列は T15.0 で足したもの**。位置で開くので、持たない版は空 / null。conn_split は keys の名前で引く (T44.9)
-      return {t:+r[0]||0,requests:+r[1]||0,cpu_us:+r[2]||0,
-        connect:(r[3]||[]).map(win),forward:(r[4]||[]).map(win),
-        threads:(r[5]||[]).map(role),locks:r[6]||[],queue:r[7]||[0,0,0],
-        top:top(r[8]),delay:Array.isArray(r[9])?r[9]:null,
-        connSplit:csIdx>=0&&Array.isArray(r[csIdx])?r[csIdx]:null};
-    })};
+j=j||{};
+var st=j.stages||{};
+var win=function(v){
+return (v&&v.length)?{count:+v[0]||0,sum:+v[1]||0,max:+v[2]||0,buckets:v[3]||null}
+:{count:0,sum:0,max:0,buckets:null};
+};
+var role=function(v){
+return (v&&v.length)?{cpu_us:+v[0]||0,samples:+v[1]||0,states:v[2]||null}
+:{cpu_us:0,samples:0,states:null};
+};
+// 上位スレッド (T15.0)。**空の窓は `0` 1 文字**、持たない版は undefined
+var top=function(v){
+return (v&&v.length)?v.map(function(t){
+return {tid:+t[0]||0,comm:t[1]||'',role:+t[2]||0,cpu_us:+t[3]||0,running:+t[4]||0};
+}):[];
+};
+var csIdx=Array.isArray(j.keys)?j.keys.indexOf('conn_split'):-1;
+return {off:j.profile==='off',
+interval:+j.interval_secs||5,bounds:j.bounds_ms||[],
+names:{connect:st.connect||[],forward:st.forward||[]},
+roles:j.roles||[],states:j.states||[],lockNames:j.lock_names||[],
+sampler:j.sampler||'off',sampleMs:j.sample_ms==null?null:+j.sample_ms,
+cpuSource:j.cpu_source||null,connSplitNames:Array.isArray(j.conn_split)?j.conn_split:[],
+locksTotal:j.locks_total||[],queueTotal:j.queue_total||[0,0,0],
+unknown:j.unknown_syscalls||[],recent:j.recent||null,
+count:+j.count||0,shown:+j.shown||0,truncated:!!j.truncated,
+samples:(j.samples||[]).map(function(r){
+// **末尾の 2 列は T15.0 で足したもの**。位置で開くので、持たない版は空 / null。conn_split は keys の名前で引く (T44.9)
+return {t:+r[0]||0,requests:+r[1]||0,cpu_us:+r[2]||0,
+connect:(r[3]||[]).map(win),forward:(r[4]||[]).map(win),
+threads:(r[5]||[]).map(role),locks:r[6]||[],queue:r[7]||[0,0,0],
+top:top(r[8]),delay:Array.isArray(r[9])?r[9]:null,
+connSplit:csIdx>=0&&Array.isArray(r[csIdx])?r[csIdx]:null};
+})};
 }
 // 直近 n 標本の段階を足し合わせ、1 件あたりの平均・分位点・割合に直す。
 // `kind` は 'connect' か 'forward'。返すのは段階ごとの行と、
 // **「確立まで」と「その後」の切れ目** (段階の合計は「利用者が待った時間」ではないので分けて積む)
 function stageRows(p,n,kind){
-  var names=(p.names&&p.names[kind])||[],a=p.samples||[],rows=[];
-  for(var i=0;i<names.length;i++)rows.push({name:names[i],count:0,sum:0,max:0,buckets:null});
-  for(var k=Math.max(0,a.length-n);k<a.length;k++){
-    var ws=a[k][kind]||[];
-    for(var j=0;j<rows.length&&j<ws.length;j++){
-      var w=ws[j];
-      rows[j].count+=w.count;rows[j].sum+=w.sum;rows[j].max=Math.max(rows[j].max,w.max);
-      if(w.buckets){
-        if(!rows[j].buckets)rows[j].buckets=w.buckets.map(function(){return 0});
-        for(var b=0;b<w.buckets.length;b++)rows[j].buckets[b]+=w.buckets[b];
-      }
-    }
-  }
-  var split=kind==='connect'?5:5;   // connect: queue..first_relay / forward: queue..ttfb
-  var total=0;
-  rows.forEach(function(r){
-    r.avg=r.count?r.sum/r.count:0;
-    r.p50=winQuantile(r.buckets,r.count,r.max,0.5,p.bounds);
-    r.p95=winQuantile(r.buckets,r.count,r.max,0.95,p.bounds);
-    total+=r.avg;
-  });
-  rows.forEach(function(r){r.share=total>0?r.avg/total*100:0});
-  var setup=rows.slice(0,split),after=rows.slice(split);
-  var sum=function(v){return v.reduce(function(x,r){return x+r.avg},0)};
-  return {rows:rows,setup:setup,after:after,
-    setupMs:sum(setup),afterMs:sum(after),total:total,
-    count:rows.length?Math.max.apply(null,rows.map(function(r){return r.count})):0};
+var names=(p.names&&p.names[kind])||[],a=p.samples||[],rows=[];
+for(var i=0;i<names.length;i++)rows.push({name:names[i],count:0,sum:0,max:0,buckets:null});
+for(var k=Math.max(0,a.length-n);k<a.length;k++){
+var ws=a[k][kind]||[];
+for(var j=0;j<rows.length&&j<ws.length;j++){
+var w=ws[j];
+rows[j].count+=w.count;rows[j].sum+=w.sum;rows[j].max=Math.max(rows[j].max,w.max);
+if(w.buckets){
+if(!rows[j].buckets)rows[j].buckets=w.buckets.map(function(){return 0});
+for(var b=0;b<w.buckets.length;b++)rows[j].buckets[b]+=w.buckets[b];
+}
+}
+}
+var split=kind==='connect'?5:5;   // connect: queue..first_relay / forward: queue..ttfb
+var total=0;
+rows.forEach(function(r){
+r.avg=r.count?r.sum/r.count:0;
+r.p50=winQuantile(r.buckets,r.count,r.max,0.5,p.bounds);
+r.p95=winQuantile(r.buckets,r.count,r.max,0.95,p.bounds);
+total+=r.avg;
+});
+rows.forEach(function(r){r.share=total>0?r.avg/total*100:0});
+var setup=rows.slice(0,split),after=rows.slice(split);
+var sum=function(v){return v.reduce(function(x,r){return x+r.avg},0)};
+return {rows:rows,setup:setup,after:after,
+setupMs:sum(setup),afterMs:sum(after),total:total,
+count:rows.length?Math.max.apply(null,rows.map(function(r){return r.count})):0};
 }
 // 先頭の 1 行: **いちばん長い段階** (推定は人がする。数字を並べるのが画面の仕事)
 function longestStage(p,n,kind){
-  var s=stageRows(p,n,kind);
-  if(!s.count)return null;
-  var top=s.rows.slice().sort(function(a,b){return b.avg-a.avg}).slice(0,3)
-    .filter(function(r){return r.avg>0});
-  return {kind:kind,count:s.count,total:s.total,setupMs:s.setupMs,afterMs:s.afterMs,top:top};
+var s=stageRows(p,n,kind);
+if(!s.count)return null;
+var top=s.rows.slice().sort(function(a,b){return b.avg-a.avg}).slice(0,3)
+.filter(function(r){return r.avg>0});
+return {kind:kind,count:s.count,total:s.total,setupMs:s.setupMs,afterMs:s.afterMs,top:top};
 }
 // 直近 n 標本の役割ごとの CPU と状態の割合 (標本 0 の役割は出さない)
 function roleRows(p,n){
-  var a=p.samples||[],names=p.roles||[],states=p.states||[],out=[];
-  var secs=Math.max(1,Math.min(n,a.length))*(p.interval||5);
-  for(var i=0;i<names.length;i++)out.push({role:names[i],cpu_us:0,samples:0,counts:null});
-  for(var k=Math.max(0,a.length-n);k<a.length;k++){
-    var ts=a[k].threads||[];
-    for(var j=0;j<out.length&&j<ts.length;j++){
-      out[j].cpu_us+=ts[j].cpu_us;out[j].samples+=ts[j].samples;
-      if(ts[j].states){
-        if(!out[j].counts)out[j].counts=ts[j].states.map(function(){return 0});
-        for(var b=0;b<ts[j].states.length;b++)out[j].counts[b]+=ts[j].states[b];
-      }
-    }
-  }
-  return out.filter(function(r){return r.samples>0||r.cpu_us>0}).map(function(r){
-    r.cpu_pct=r.cpu_us/1e6/secs*100;
-    r.top=(r.counts||[]).map(function(c,i){return {name:states[i]||('s'+i),pct:r.samples?c/r.samples*100:0}})
-      .filter(function(x){return x.pct>=0.5}).sort(function(x,y){return y.pct-x.pct});
-    return r;
-  }).sort(function(x,y){return y.cpu_us-x.cpu_us});
+var a=p.samples||[],names=p.roles||[],states=p.states||[],out=[];
+var secs=Math.max(1,Math.min(n,a.length))*(p.interval||5);
+for(var i=0;i<names.length;i++)out.push({role:names[i],cpu_us:0,samples:0,counts:null});
+for(var k=Math.max(0,a.length-n);k<a.length;k++){
+var ts=a[k].threads||[];
+for(var j=0;j<out.length&&j<ts.length;j++){
+out[j].cpu_us+=ts[j].cpu_us;out[j].samples+=ts[j].samples;
+if(ts[j].states){
+if(!out[j].counts)out[j].counts=ts[j].states.map(function(){return 0});
+for(var b=0;b<ts[j].states.length;b++)out[j].counts[b]+=ts[j].states[b];
+}
+}
+}
+return out.filter(function(r){return r.samples>0||r.cpu_us>0}).map(function(r){
+r.cpu_pct=r.cpu_us/1e6/secs*100;
+r.top=(r.counts||[]).map(function(c,i){return {name:states[i]||('s'+i),pct:r.samples?c/r.samples*100:0}})
+.filter(function(x){return x.pct>=0.5}).sort(function(x,y){return y.pct-x.pct});
+return r;
+}).sort(function(x,y){return y.cpu_us-x.cpu_us});
 }
 // 役割ごとの CPU の数え方 (`/profile` の `cpu_source`。T41.2 / T44.9)。無い版では null
 function cpuSourceLabel(src){
-  if(!src)return null;
-  return src==='schedstat'?'CPU 計測 schedstat (ns)':src==='stat'?'CPU 計測 stat (tick)':'CPU 計測 '+src;
+if(!src)return null;
+return src==='schedstat'?'CPU 計測 schedstat (ns)':src==='stat'?'CPU 計測 stat (tick)':'CPU 計測 '+src;
 }
 // `conn` 役の CPU の内訳 (`/profile` の `conn_split`。T39.11 / T44.9)。直近 n 標本の合計。無い版では null
 function connSplitSummary(p,n){
-  var names=(p&&p.connSplitNames)||[],a=(p&&p.samples)||[];
-  if(!names.length)return null;
-  var us=names.map(function(){return 0}),seen=0;
-  for(var k=Math.max(0,a.length-(n||60));k<a.length;k++){
-    var s=a[k].connSplit;
-    if(!Array.isArray(s))continue;
-    seen++;
-    for(var i=0;i<us.length&&i<s.length;i++)us[i]+=+s[i]||0;
-  }
-  if(!seen)return null;
-  var total=us.reduce(function(x,y){return x+y},0);
-  var L={request:'要求',relay:'中継',idle:'空き'};
-  var rows=names.map(function(nm,i){
-    return {name:nm,label:L[nm]||nm,us:us[i],pct:total>0?us[i]/total*100:null};
-  });
-  var text='内訳: '+rows.map(function(r){
-    return r.label+' '+(r.pct==null?'–':r.pct.toFixed(1)+'%');
-  }).join(' / ');
-  return {total:total,samples:seen,rows:rows,text:text};
+var names=(p&&p.connSplitNames)||[],a=(p&&p.samples)||[];
+if(!names.length)return null;
+var us=names.map(function(){return 0}),seen=0;
+for(var k=Math.max(0,a.length-(n||60));k<a.length;k++){
+var s=a[k].connSplit;
+if(!Array.isArray(s))continue;
+seen++;
+for(var i=0;i<us.length&&i<s.length;i++)us[i]+=+s[i]||0;
+}
+if(!seen)return null;
+var total=us.reduce(function(x,y){return x+y},0);
+var L={request:'要求',relay:'中継',idle:'空き'};
+var rows=names.map(function(nm,i){
+return {name:nm,label:L[nm]||nm,us:us[i],pct:total>0?us[i]/total*100:null};
+});
+var text='内訳: '+rows.map(function(r){
+return r.label+' '+(r.pct==null?'–':r.pct.toFixed(1)+'%');
+}).join(' / ');
+return {total:total,samples:seen,rows:rows,text:text};
 }
 // cgroup のメモリ行 (`sys.cgroup_unreclaimable_bytes` があれば並べて出す。T43.0 / T44.9)
 function cgroupMemText(sys){
-  if(!sys||!sys.cgroup_limit_bytes)return'–';
-  return fmtBytes(sys.cgroup_usage_bytes)
-    +(sys.cgroup_unreclaimable_bytes!=null?' (回収不可 '+fmtBytes(sys.cgroup_unreclaimable_bytes)+')':'')
-    +' / '+fmtBytes(sys.cgroup_limit_bytes);
+if(!sys||!sys.cgroup_limit_bytes)return'–';
+return fmtBytes(sys.cgroup_usage_bytes)
++(sys.cgroup_unreclaimable_bytes!=null?' (回収不可 '+fmtBytes(sys.cgroup_unreclaimable_bytes)+')':'')
++' / '+fmtBytes(sys.cgroup_limit_bytes);
 }
 // ロックの取り合い (直近 n 標本の増分と通算) と、ワーカーの待ち行列の待ち
 function lockRows(p,n){
-  var a=p.samples||[],names=p.lockNames||[],win=[],q=[0,0,0];
-  for(var i=0;i<names.length;i++)win.push(0);
-  for(var k=Math.max(0,a.length-n);k<a.length;k++){
-    var l=a[k].locks||[];
-    for(var j=0;j<win.length&&j<l.length;j++)win[j]+=+l[j]||0;
-    q[0]+=+a[k].queue[0]||0;q[1]+=+a[k].queue[1]||0;q[2]=Math.max(q[2],+a[k].queue[2]||0);
-  }
-  return {rows:names.map(function(nm,i){
-      return {name:nm,window:win[i]||0,total:+(p.locksTotal||[])[i]||0};
-    }),
-    queue:{waited:q[0],ms_sum:q[1],ms_max:q[2],
-      total:{waited:+(p.queueTotal||[])[0]||0,ms_sum:+(p.queueTotal||[])[1]||0,ms_max:+(p.queueTotal||[])[2]||0}}};
+var a=p.samples||[],names=p.lockNames||[],win=[],q=[0,0,0];
+for(var i=0;i<names.length;i++)win.push(0);
+for(var k=Math.max(0,a.length-n);k<a.length;k++){
+var l=a[k].locks||[];
+for(var j=0;j<win.length&&j<l.length;j++)win[j]+=+l[j]||0;
+q[0]+=+a[k].queue[0]||0;q[1]+=+a[k].queue[1]||0;q[2]=Math.max(q[2],+a[k].queue[2]||0);
+}
+return {rows:names.map(function(nm,i){
+return {name:nm,window:win[i]||0,total:+(p.locksTotal||[])[i]||0};
+}),
+queue:{waited:q[0],ms_sum:q[1],ms_max:q[2],
+total:{waited:+(p.queueTotal||[])[0]||0,ms_sum:+(p.queueTotal||[])[1]||0,ms_max:+(p.queueTotal||[])[2]||0}}};
 }
 // CPU を使っているスレッド (`/profile` の `threads_top`。T15.0)。直近 n 標本を
 // **tid で束ねて** CPU の多い順に。持たない版は 0 件
 function topThreads(p,n){
-  var a=(p&&p.samples)||[],roles=(p&&p.roles)||[],by={},out=[];
-  for(var i=Math.max(0,a.length-(n||60));i<a.length;i++){
-    var ts=a[i].top||[];
-    for(var j=0;j<ts.length;j++){
-      var t=ts[j],e=by[t.tid];
-      if(!t.tid)continue;
-      if(!e){e=by[t.tid]={tid:t.tid,comm:'',role:roles[t.role]||('role'+t.role),
-        cpu_us:0,running:0,windows:0};out.push(e)}
-      if(t.comm)e.comm=t.comm;
-      e.cpu_us+=t.cpu_us;e.running+=t.running;e.windows++;
-    }
-  }
-  var secs=Math.max(1,Math.min(n||60,a.length))*((p&&p.interval)||5);
-  out.forEach(function(r){r.cpu_pct=r.cpu_us/1e6/secs*100});
-  return out.sort(function(x,y){return y.cpu_us-x.cpu_us});
+var a=(p&&p.samples)||[],roles=(p&&p.roles)||[],by={},out=[];
+for(var i=Math.max(0,a.length-(n||60));i<a.length;i++){
+var ts=a[i].top||[];
+for(var j=0;j<ts.length;j++){
+var t=ts[j],e=by[t.tid];
+if(!t.tid)continue;
+if(!e){e=by[t.tid]={tid:t.tid,comm:'',role:roles[t.role]||('role'+t.role),
+cpu_us:0,running:0,windows:0};out.push(e)}
+if(t.comm)e.comm=t.comm;
+e.cpu_us+=t.cpu_us;e.running+=t.running;e.windows++;
+}
+}
+var secs=Math.max(1,Math.min(n||60,a.length))*((p&&p.interval)||5);
+out.forEach(function(r){r.cpu_pct=r.cpu_us/1e6/secs*100});
+return out.sort(function(x,y){return y.cpu_us-x.cpu_us});
 }
 // 走れるのに走れなかった時間 (`/profile` の `run_delay_us`。T15.0)。
 // **読めない環境は標本ごと `null`** なので折れ線はそこで切れる (`ok` = 1 つでも読めたか)
 function runDelay(p,n){
-  var a=(p&&p.samples)||[],roles=(p&&p.roles)||[],secs=(p&&p.interval)||5;
-  var by=roles.map(function(){return 0}),ok=false;
-  var series=a.map(function(s){
-    if(!s.delay)return null;
-    var sum=0;
-    for(var i=0;i<s.delay.length;i++)sum+=+s.delay[i]||0;
-    return sum/secs});
-  for(var k=Math.max(0,a.length-(n||60));k<a.length;k++){
-    var d=a[k].delay;
-    if(!d)continue;
-    ok=true;
-    for(var i2=0;i2<by.length&&i2<d.length;i2++)by[i2]+=+d[i2]||0;
-  }
-  return {series:series,ok:ok,
-    total:by.reduce(function(x,y){return x+y},0),
-    roles:roles.map(function(nm,i){return {role:nm,us:by[i]}})
-      .filter(function(r){return r.us>0}).sort(function(x,y){return y.us-x.us})};
+var a=(p&&p.samples)||[],roles=(p&&p.roles)||[],secs=(p&&p.interval)||5;
+var by=roles.map(function(){return 0}),ok=false;
+var series=a.map(function(s){
+if(!s.delay)return null;
+var sum=0;
+for(var i=0;i<s.delay.length;i++)sum+=+s.delay[i]||0;
+return sum/secs});
+for(var k=Math.max(0,a.length-(n||60));k<a.length;k++){
+var d=a[k].delay;
+if(!d)continue;
+ok=true;
+for(var i2=0;i2<by.length&&i2<d.length;i2++)by[i2]+=+d[i2]||0;
+}
+return {series:series,ok:ok,
+total:by.reduce(function(x,y){return x+y},0),
+roles:roles.map(function(nm,i){return {role:nm,us:by[i]}})
+.filter(function(r){return r.us>0}).sort(function(x,y){return y.us-x.us})};
 }
 // 受付待ちの分布 (`stageRows` の `queue` を **12 段の区間ごと**に開く)。二峰かどうかを
 // 横棒 1 本で見るため (描くのは既存の `stackHtml`)。件数 0 の窓は null
 function queueSpread(p,n,kind){
-  var k=kind||'connect',names=(p&&p.names&&p.names[k])||[],s=stageRows(p,n||60,k),row=null;
-  for(var i=0;i<s.rows.length;i++)if(names[i]==='queue')row=s.rows[i];
-  if(!row||!row.count)return null;
-  var b=row.buckets||[],bnds=(p&&p.bounds)||[],rows=[];
-  for(var j=0;j<b.length;j++){
-    var lo=j===0?0:bnds[j-1];
-    rows.push({name:j<bnds.length?lo+'–'+bnds[j]+' ms':'> '+lo+' ms',avg:+b[j]||0})}
-  return {rows:rows,total:rows.reduce(function(x,r){return x+r.avg},0),
-    count:row.count,avg:row.avg,p50:row.p50,p95:row.p95,max:row.max};
+var k=kind||'connect',names=(p&&p.names&&p.names[k])||[],s=stageRows(p,n||60,k),row=null;
+for(var i=0;i<s.rows.length;i++)if(names[i]==='queue')row=s.rows[i];
+if(!row||!row.count)return null;
+var b=row.buckets||[],bnds=(p&&p.bounds)||[],rows=[];
+for(var j=0;j<b.length;j++){
+var lo=j===0?0:bnds[j-1];
+rows.push({name:j<bnds.length?lo+'–'+bnds[j]+' ms':'> '+lo+' ms',avg:+b[j]||0})}
+return {rows:rows,total:rows.reduce(function(x,r){return x+r.avg},0),
+count:row.count,avg:row.avg,p50:row.p50,p95:row.p95,max:row.max};
 }
 // 直近 n 標本のゲージの山 (`active_max` の無い古い標本は `active` で代用)。件数 0 なら null
 function peak(samples,n,key,fallback){
-  var a=samples||[],mx=null;
-  for(var i=Math.max(0,a.length-n);i<a.length;i++){
-    var v=a[i][key];
-    if(v==null&&fallback)v=a[i][fallback];
-    if(v!=null&&(mx==null||v>mx))mx=v;
-  }
-  return mx;
+var a=samples||[],mx=null;
+for(var i=Math.max(0,a.length-n);i<a.length;i++){
+var v=a[i][key];
+if(v==null&&fallback)v=a[i][fallback];
+if(v!=null&&(mx==null||v>mx))mx=v;
+}
+return mx;
 }
 function fmtBytes(n){if(n==null)return'–';var u=['B','KiB','MiB','GiB','TiB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return(i?n.toFixed(n<10?2:1):n)+' '+u[i]}
 function fmtNum(n){return n==null?'–':Number(n).toLocaleString()}
@@ -622,419 +622,419 @@ function pct(a,b){return b>0?Math.min(100,a/b*100):0}
 function barClass(p){return p>=95?'bad':p>=80?'warn':''}
 
 function rates(){ // hist から区間ごとの派生値
-  var r=[];
-  for(var i=1;i<hist.length;i++){var a=hist[i-1],b=hist[i],dt=Math.max(1,b.t-a.t);var dh=b.hits-a.hits,dm=b.misses-a.misses;
-    // 累計 (requests/bytes/hits) は差分でレートに、区間の値 (connects/errors/dns_misses)
-    // はそのまま秒で割る、ゲージ (active/threads/fds) は最大値を読む
-    r.push({t:b.t,rps:(b.requests-a.requests)/dt,bps:(b.bytes-a.bytes)/dt/1048576,hit:(dh+dm)>0?dh/(dh+dm)*100:null,active:b.active_max!=null?b.active_max:b.active,
-      mem:b.mem_used/1048576,memlim:b.mem_limit/1048576,rss:b.rss/1048576,disk:b.disk_used/1048576,disklim:b.disk_limit/1048576,
-      cp50:winQuantile(b.connect_buckets,b.connects,b.connect_ms_max,0.5,bounds),
-      cp95:winQuantile(b.connect_buckets,b.connects,b.connect_ms_max,0.95,bounds),
-      // 利用者が待つ時間 (T15.0 の `wait_*`)。この列を持たない版では null = 折れ線が出ない
-      wp50:b.wait_buckets?winQuantile(b.wait_buckets,b.waits,b.wait_ms_max,0.5,bounds):null,
-      wp95:b.wait_buckets?winQuantile(b.wait_buckets,b.waits,b.wait_ms_max,0.95,bounds):null,
-      warm:b.dns_warm==null?null:b.dns_warm,
-      dnsps:(b.dns_misses||0)/dt,errps:(b.errors||0)/dt,
-      threads:b.threads_max!=null?b.threads_max:b.threads,fds:b.fds_max!=null?b.fds_max:b.fds,maxfds:b.max_fds});}
-  return r;
+var r=[];
+for(var i=1;i<hist.length;i++){var a=hist[i-1],b=hist[i],dt=Math.max(1,b.t-a.t);var dh=b.hits-a.hits,dm=b.misses-a.misses;
+// 累計 (requests/bytes/hits) は差分でレートに、区間の値 (connects/errors/dns_misses)
+// はそのまま秒で割る、ゲージ (active/threads/fds) は最大値を読む
+r.push({t:b.t,rps:(b.requests-a.requests)/dt,bps:(b.bytes-a.bytes)/dt/1048576,hit:(dh+dm)>0?dh/(dh+dm)*100:null,active:b.active_max!=null?b.active_max:b.active,
+mem:b.mem_used/1048576,memlim:b.mem_limit/1048576,rss:b.rss/1048576,disk:b.disk_used/1048576,disklim:b.disk_limit/1048576,
+cp50:winQuantile(b.connect_buckets,b.connects,b.connect_ms_max,0.5,bounds),
+cp95:winQuantile(b.connect_buckets,b.connects,b.connect_ms_max,0.95,bounds),
+// 利用者が待つ時間 (T15.0 の `wait_*`)。この列を持たない版では null = 折れ線が出ない
+wp50:b.wait_buckets?winQuantile(b.wait_buckets,b.waits,b.wait_ms_max,0.5,bounds):null,
+wp95:b.wait_buckets?winQuantile(b.wait_buckets,b.waits,b.wait_ms_max,0.95,bounds):null,
+warm:b.dns_warm==null?null:b.dns_warm,
+dnsps:(b.dns_misses||0)/dt,errps:(b.errors||0)/dt,
+threads:b.threads_max!=null?b.threads_max:b.threads,fds:b.fds_max!=null?b.fds_max:b.fds,maxfds:b.max_fds});}
+return r;
 }
 function drawChart(id,series,opts){
-  var c=$(id),dpr=window.devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
-  if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
-  var g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
-  var padL=44,padR=8,padT=8,padB=18,w=W-padL-padR,h=H-padT-padB;
-  var n=0,max=opts.max||0,min=0;
-  series.forEach(function(s){n=Math.max(n,s.data.length);s.data.forEach(function(v){if(v!=null&&v>max)max=v})});
-  if(max<=0)max=1; max*=1.1;
-  g.strokeStyle='#262a37';g.lineWidth=1;g.fillStyle='#8b91a5';g.font='11px system-ui';g.textAlign='right';
-  for(var i=0;i<=4;i++){var y=padT+h-h*i/4;g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
-    var v=max*i/4;g.fillText(opts.fmt?opts.fmt(v):(v>=100?Math.round(v):v.toFixed(v<10?1:0)),padL-6,y+4)}
-  var span=Math.max(1,n-1);
-  series.forEach(function(s){g.beginPath();g.strokeStyle=s.color;g.lineWidth=s.width||1.6;if(s.dash)g.setLineDash(s.dash);else g.setLineDash([]);
-    var started=false;
-    s.data.forEach(function(v,i){if(v==null){started=false;return}var x=padL+w*i/span,y=padT+h-h*Math.min(v,max)/max;if(!started){g.moveTo(x,y);started=true}else g.lineTo(x,y)});
-    g.stroke();g.setLineDash([]);
-    if(s.fill){g.lineTo(padL+w*(s.data.length-1)/span,padT+h);g.lineTo(padL,padT+h);g.closePath();g.fillStyle=s.fill;g.fill()}});
-  g.fillStyle='#8b91a5';g.textAlign='left';
-  if(n>0&&hist.length>1){var t0=hist[Math.max(0,hist.length-n)].t,t1=hist[hist.length-1].t;g.fillText(ago(t1-t0),padL,H-4);g.textAlign='right';g.fillText('現在',W-padR,H-4)}
+var c=$(id),dpr=window.devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
+if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
+var g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+var padL=44,padR=8,padT=8,padB=18,w=W-padL-padR,h=H-padT-padB;
+var n=0,max=opts.max||0,min=0;
+series.forEach(function(s){n=Math.max(n,s.data.length);s.data.forEach(function(v){if(v!=null&&v>max)max=v})});
+if(max<=0)max=1; max*=1.1;
+g.strokeStyle='#262a37';g.lineWidth=1;g.fillStyle='#8b91a5';g.font='11px system-ui';g.textAlign='right';
+for(var i=0;i<=4;i++){var y=padT+h-h*i/4;g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
+var v=max*i/4;g.fillText(opts.fmt?opts.fmt(v):(v>=100?Math.round(v):v.toFixed(v<10?1:0)),padL-6,y+4)}
+var span=Math.max(1,n-1);
+series.forEach(function(s){g.beginPath();g.strokeStyle=s.color;g.lineWidth=s.width||1.6;if(s.dash)g.setLineDash(s.dash);else g.setLineDash([]);
+var started=false;
+s.data.forEach(function(v,i){if(v==null){started=false;return}var x=padL+w*i/span,y=padT+h-h*Math.min(v,max)/max;if(!started){g.moveTo(x,y);started=true}else g.lineTo(x,y)});
+g.stroke();g.setLineDash([]);
+if(s.fill){g.lineTo(padL+w*(s.data.length-1)/span,padT+h);g.lineTo(padL,padT+h);g.closePath();g.fillStyle=s.fill;g.fill()}});
+g.fillStyle='#8b91a5';g.textAlign='left';
+if(n>0&&hist.length>1){var t0=hist[Math.max(0,hist.length-n)].t,t1=hist[hist.length-1].t;g.fillText(ago(t1-t0),padL,H-4);g.textAlign='right';g.fillText('現在',W-padR,H-4)}
 }
 function ago(s){return s>=86400?Math.round(s/3600)+' 時間前':s>=3600?Math.round(s/60)+' 分前':s>=60?Math.round(s/60)+' 分前':s+' 秒前'}
 // 積み上げの折れ線 (面を下から順に重ねる)。`drawChart` と同じ座標の取り方
 function drawStack(id,series,opts){
-  var c=$(id),dpr=window.devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
-  if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
-  var g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
-  var padL=44,padR=8,padT=8,padB=18,w=W-padL-padR,h=H-padT-padB;
-  var n=0;series.forEach(function(s){n=Math.max(n,s.data.length)});
-  var tops=[],max=opts.max||0;
-  for(var i=0;i<n;i++){var acc=0;tops.push(series.map(function(s){acc+=(s.data[i]||0);return acc}));
-    if(acc>max)max=acc}
-  if(max<=0)max=1;max*=1.1;
-  g.strokeStyle='#262a37';g.lineWidth=1;g.fillStyle='#8b91a5';g.font='11px system-ui';g.textAlign='right';
-  for(var k=0;k<=4;k++){var y=padT+h-h*k/4;g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
-    var v=max*k/4;g.fillText(opts.fmt?opts.fmt(v):(v>=100?Math.round(v):v.toFixed(v<10?1:0)),padL-6,y+4)}
-  var span=Math.max(1,n-1),X=function(i){return padL+w*i/span},Y=function(v){return padT+h-h*Math.min(v,max)/max};
-  for(var sIdx=series.length-1;sIdx>=0;sIdx--){
-    g.beginPath();g.moveTo(X(0),Y(tops[0]?tops[0][sIdx]:0));
-    for(var i2=1;i2<n;i2++)g.lineTo(X(i2),Y(tops[i2][sIdx]));
-    g.lineTo(X(n-1),padT+h);g.lineTo(X(0),padT+h);g.closePath();
-    g.fillStyle=series[sIdx].color;g.fill();
-  }
-  g.fillStyle='#8b91a5';g.textAlign='left';
-  if(n>1)g.fillText(ago((n-1)*(opts.interval||5)),padL,H-4);
-  g.textAlign='right';if(n>1)g.fillText('現在',W-padR,H-4);
+var c=$(id),dpr=window.devicePixelRatio||1,W=c.clientWidth,H=c.clientHeight;
+if(c.width!==W*dpr||c.height!==H*dpr){c.width=W*dpr;c.height=H*dpr}
+var g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,W,H);
+var padL=44,padR=8,padT=8,padB=18,w=W-padL-padR,h=H-padT-padB;
+var n=0;series.forEach(function(s){n=Math.max(n,s.data.length)});
+var tops=[],max=opts.max||0;
+for(var i=0;i<n;i++){var acc=0;tops.push(series.map(function(s){acc+=(s.data[i]||0);return acc}));
+if(acc>max)max=acc}
+if(max<=0)max=1;max*=1.1;
+g.strokeStyle='#262a37';g.lineWidth=1;g.fillStyle='#8b91a5';g.font='11px system-ui';g.textAlign='right';
+for(var k=0;k<=4;k++){var y=padT+h-h*k/4;g.beginPath();g.moveTo(padL,y);g.lineTo(W-padR,y);g.stroke();
+var v=max*k/4;g.fillText(opts.fmt?opts.fmt(v):(v>=100?Math.round(v):v.toFixed(v<10?1:0)),padL-6,y+4)}
+var span=Math.max(1,n-1),X=function(i){return padL+w*i/span},Y=function(v){return padT+h-h*Math.min(v,max)/max};
+for(var sIdx=series.length-1;sIdx>=0;sIdx--){
+g.beginPath();g.moveTo(X(0),Y(tops[0]?tops[0][sIdx]:0));
+for(var i2=1;i2<n;i2++)g.lineTo(X(i2),Y(tops[i2][sIdx]));
+g.lineTo(X(n-1),padT+h);g.lineTo(X(0),padT+h);g.closePath();
+g.fillStyle=series[sIdx].color;g.fill();
+}
+g.fillStyle='#8b91a5';g.textAlign='left';
+if(n>1)g.fillText(ago((n-1)*(opts.interval||5)),padL,H-4);
+g.textAlign='right';if(n>1)g.fillText('現在',W-padR,H-4);
 }
 var STAGE_COLORS=['#5aa9ff','#3ecf8e','#f5b342','#c084fc','#ff6b6b','#6ee7f9','#a3e635'];
 var ROLE_COLORS={accept:'#5aa9ff',conn:'#3ecf8e','idle-watch':'#c084fc','dns-refresh':'#f5b342',
-  history:'#ff6b6b',persist:'#6ee7f9','cache-probe':'#fca5a5','profile-sample':'#a3e635',other:'#8b91a5'};
+history:'#ff6b6b',persist:'#6ee7f9','cache-probe':'#fca5a5','profile-sample':'#a3e635',other:'#8b91a5'};
 // 100% の横棒 1 本。`fmt` を渡さなければ ms として整形する
 function stackHtml(rows,total,fmt){
-  if(!(total>0))return '';
-  var f=fmt||fmtMsFine;
-  return rows.map(function(r,i){
-    var pc=r.avg/total*100;
-    return pc<=0?'':'<i style="width:'+pc.toFixed(2)+'%;background:'+STAGE_COLORS[i%STAGE_COLORS.length]
-      +'" title="'+esc(r.name)+' '+f(r.avg)+' ('+pc.toFixed(0)+'%)"></i>';
-  }).join('');
+if(!(total>0))return '';
+var f=fmt||fmtMsFine;
+return rows.map(function(r,i){
+var pc=r.avg/total*100;
+return pc<=0?'':'<i style="width:'+pc.toFixed(2)+'%;background:'+STAGE_COLORS[i%STAGE_COLORS.length]
++'" title="'+esc(r.name)+' '+f(r.avg)+' ('+pc.toFixed(0)+'%)"></i>';
+}).join('');
 }
 function renderProfile(j){
-  var p=toProfile(j),n=Math.max(1,Math.round(300/(p.interval||5)));
-  if(p.off){tx('proflead','lite プロファイルでは記録しません (PROXY_PROFILE=lite)');
-    ['stages','roles','locks','topthreads'].forEach(function(id){tb(id,'')});
-    ['st-connect-setup','st-connect-after','st-forward-setup','st-forward-after','lg-connect','lg-forward','lg-roles','st-queue','lg-queue'].forEach(function(id){ih(id,'')});
-    ['topthreadshint','queuehint','rundelayhint'].forEach(function(id){tx(id,'lite プロファイルでは記録しません')});
-    tx('profhint','');return}
-  var lines=[],tbody=[];
-  ['connect','forward'].forEach(function(kind){
-    var l=longestStage(p,n,kind),lbl=kind==='connect'?'CONNECT':'forward';
-    lines.push(!l||!l.top.length?lbl+': この 5 分は '+(l?l.count:0)+' 件'
-      :lbl+': '+l.top.map(function(r){return r.name+' '+r.share.toFixed(0)+'% ('+fmtMsFine(r.avg)+')'}).join(' > ')
-        +'  [確立まで '+fmtMsFine(l.setupMs)+' / その後 '+fmtMsFine(l.afterMs)+' · '+fmtNum(l.count)+' 件]');
-    var s=stageRows(p,n,kind);
-    ih('st-'+kind+'-setup',stackHtml(s.setup,s.setupMs));
-    ih('st-'+kind+'-after',stackHtml(s.after,s.afterMs));
-    ih('lg-'+kind,legendHtml(s.rows));
-    tbody.push('<tr><td colspan="7" style="color:var(--muted)">'+(kind==='connect'?'CONNECT':'転送')+'</td></tr>');
-    s.rows.forEach(function(r){tbody.push(row([esc(r.name),fmtNum(r.count),fmtMsFine(r.avg),r.share.toFixed(0)+'%',fmtMsFine(r.p50),fmtMsFine(r.p95),fmtMsFine(r.max)]))});
-  });
-  tx('proflead',lines.join('   |   '));tb('stages',tbody.join(''));
-  var roles=roleRows(p,n),shown=roles.slice(0,6);
-  drawStack('ch-rolecpu',shown.map(function(r){
-    return{color:ROLE_COLORS[r.role]||'#8b91a5',data:p.samples.map(function(s){var t=s.threads[p.roles.indexOf(r.role)];return t?t.cpu_us/1e6/(p.interval||5)*100:0})};
-  }),{interval:p.interval});
-  drawChart('ch-cpureq',[{data:p.samples.map(function(s){return s.requests?s.cpu_us/s.requests:null}),color:'#f5b342',fill:'rgba(245,179,66,.12)'}],{});
-  tx('c-rolecpu',roles.reduce(function(a,r){return a+r.cpu_pct},0).toFixed(0)+'%');
-  tx('c-cpureq',p.recent&&p.recent.cpu_per_request_us!=null?(+p.recent.cpu_per_request_us).toFixed(1)+' us':'–');
-  ih('lg-roles',shown.map(function(r){return'<span><b style="background:'+(ROLE_COLORS[r.role]||'#8b91a5')+'"></b>'+esc(r.role)+'</span>'}).join(''));
-  var cs=connSplitSummary(p,n);
-  tb('roles',roles.map(function(r){
-    var bar=r.top.slice(0,6).map(function(x,i){return'<i style="width:'+x.pct.toFixed(2)+'%;background:'+STAGE_COLORS[i%STAGE_COLORS.length]+'" title="'+esc(x.name)+' '+x.pct.toFixed(0)+'%"></i>'}).join('');
-    var txt=r.top.slice(0,4).map(function(x){return esc(x.name)+' '+x.pct.toFixed(0)+'%'}).join(' · ')||'–';
-    var splitHtml=r.role==='conn'&&cs?'<div class="hint" style="margin-top:2px">'+esc(cs.text)+'</div>':'';
-    return'<tr><td>'+esc(r.role)+'</td><td>'+r.cpu_pct.toFixed(1)+'%</td><td>'+fmtNum(r.samples)+'</td><td class="wrap"><div class="stack" style="height:10px">'+bar+'</div>'+txt+splitHtml+'</td></tr>';
-  }).join('')||emptyRow(4,'スレッドの標本はありません (sampler '+esc(p.sampler)+')'));
-  var tt=topThreads(p,n);
-  tb('topthreads',tt.slice(0,8).map(function(r){
-    return'<tr><td>'+fmtNum(r.tid)+'</td><td>'+esc(r.comm)+'</td><td>'+esc(r.role)+'</td><td style="color:'+(r.cpu_pct>=90?'var(--bad)':r.cpu_pct>=50?'var(--warn)':'inherit')+'">'+r.cpu_pct.toFixed(1)+'%</td><td>'+fmtNum(r.running)+'</td></tr>';
-  }).join('')||emptyRow(5,'スレッド単位の CPU (threads_top) を記録していません'));
-  tx('topthreadshint',tt.length?tt.length+' 本が上位に入りました (直近 5 分。1 コアを丸ごと使い続けていれば 100%)':'threads_top を持たない版か、標本を取れていない窓です');
-  var qs=queueSpread(p,n,'connect');
-  ih('st-queue',qs?stackHtml(qs.rows,qs.total,fmtNum):'');
-  ih('lg-queue',qs?legendHtml(qs.rows,function(r){return r.avg?esc(r.name)+' '+fmtNum(r.avg):''}):'');
-  tx('queuehint',qs?'queue '+fmtNum(qs.count)+' 件 · 平均 '+fmtMsFine(qs.avg)+' · p50 '+fmtMsFine(qs.p50)+' · p95 '+fmtMsFine(qs.p95)+' · 最大 '+fmtMsFine(qs.max):'この 5 分は受付待ちの段 (queue) を記録していません');
-  var rd=runDelay(p,n);
-  drawChart('ch-rundelay',[{data:rd.series,color:'#6ee7f9',fill:'rgba(110,231,249,.12)'}],{});
-  tx('rundelayhint',rd.ok?'直近 5 分の合計 '+fmtMsFine(rd.total/1000)+' · '+(rd.roles.slice(0,4).map(function(r){return esc(r.role)+' '+fmtMsFine(r.us/1000)}).join(' · ')||'–'):'run_delay_us を記録していません (schedstat が読めない環境か、持たない版)');
-  var lk=lockRows(p,n);
-  tb('locks',lk.rows.map(function(r){
-    return'<tr><td>'+esc(r.name)+'</td><td style="color:'+(r.window?'var(--warn)':'inherit')+'">'+fmtNum(r.window)+'</td><td>'+fmtNum(r.total)+'</td></tr>'}).join('')
-    +row(['待ち行列 (ワーカー待ち)',fmtNum(lk.queue.waited)+' 件 · 合計 '+fmtMsFine(lk.queue.ms_sum)+' · 最大 '+fmtMsFine(lk.queue.ms_max),fmtNum(lk.queue.total.waited)+' 件']));
-  var hint=['標本 '+fmtNum(p.shown)+' / '+fmtNum(p.count)+' (刻み '+p.interval+' 秒)','sampler '+p.sampler+(p.sampleMs!=null?' ('+p.sampleMs+' ms)':'')];
-  var srcLbl=cpuSourceLabel(p.cpuSource);
-  if(srcLbl)hint.push(srcLbl);
-  if(p.recent&&p.recent.cpu_per_request_us!=null)hint.push('CPU/要求 '+(+p.recent.cpu_per_request_us).toFixed(1)+' us (直近 5 分)');
-  if(p.truncated)hint.push('古い標本は 256 KiB に入らないので落としています');
-  if(p.unknown.length)hint.push('表に無いシステムコール: '+p.unknown.map(function(u){return u[0]+' '+u[1]}).join(' · '));
-  hint.push('段階の窓は ms 刻みなので、1 要求が 1 ms に満たない環境ではほとんどが 0 に潰れます','状態は「どこで待っているか」(CPU に乗っている間は running。conn の futex は次の仕事待ちを含む)');
-  tx('profhint',hint.join(' · '));
+var p=toProfile(j),n=Math.max(1,Math.round(300/(p.interval||5)));
+if(p.off){tx('proflead','lite プロファイルでは記録しません (PROXY_PROFILE=lite)');
+['stages','roles','locks','topthreads'].forEach(function(id){tb(id,'')});
+['st-connect-setup','st-connect-after','st-forward-setup','st-forward-after','lg-connect','lg-forward','lg-roles','st-queue','lg-queue'].forEach(function(id){ih(id,'')});
+['topthreadshint','queuehint','rundelayhint'].forEach(function(id){tx(id,'lite プロファイルでは記録しません')});
+tx('profhint','');return}
+var lines=[],tbody=[];
+['connect','forward'].forEach(function(kind){
+var l=longestStage(p,n,kind),lbl=kind==='connect'?'CONNECT':'forward';
+lines.push(!l||!l.top.length?lbl+': この 5 分は '+(l?l.count:0)+' 件'
+:lbl+': '+l.top.map(function(r){return r.name+' '+r.share.toFixed(0)+'% ('+fmtMsFine(r.avg)+')'}).join(' > ')
++'  [確立まで '+fmtMsFine(l.setupMs)+' / その後 '+fmtMsFine(l.afterMs)+' · '+fmtNum(l.count)+' 件]');
+var s=stageRows(p,n,kind);
+ih('st-'+kind+'-setup',stackHtml(s.setup,s.setupMs));
+ih('st-'+kind+'-after',stackHtml(s.after,s.afterMs));
+ih('lg-'+kind,legendHtml(s.rows));
+tbody.push('<tr><td colspan="7" style="color:var(--muted)">'+(kind==='connect'?'CONNECT':'転送')+'</td></tr>');
+s.rows.forEach(function(r){tbody.push(row([esc(r.name),fmtNum(r.count),fmtMsFine(r.avg),r.share.toFixed(0)+'%',fmtMsFine(r.p50),fmtMsFine(r.p95),fmtMsFine(r.max)]))});
+});
+tx('proflead',lines.join('   |   '));tb('stages',tbody.join(''));
+var roles=roleRows(p,n),shown=roles.slice(0,6);
+drawStack('ch-rolecpu',shown.map(function(r){
+return{color:ROLE_COLORS[r.role]||'#8b91a5',data:p.samples.map(function(s){var t=s.threads[p.roles.indexOf(r.role)];return t?t.cpu_us/1e6/(p.interval||5)*100:0})};
+}),{interval:p.interval});
+drawChart('ch-cpureq',[{data:p.samples.map(function(s){return s.requests?s.cpu_us/s.requests:null}),color:'#f5b342',fill:'rgba(245,179,66,.12)'}],{});
+tx('c-rolecpu',roles.reduce(function(a,r){return a+r.cpu_pct},0).toFixed(0)+'%');
+tx('c-cpureq',p.recent&&p.recent.cpu_per_request_us!=null?(+p.recent.cpu_per_request_us).toFixed(1)+' us':'–');
+ih('lg-roles',shown.map(function(r){return'<span><b style="background:'+(ROLE_COLORS[r.role]||'#8b91a5')+'"></b>'+esc(r.role)+'</span>'}).join(''));
+var cs=connSplitSummary(p,n);
+tb('roles',roles.map(function(r){
+var bar=r.top.slice(0,6).map(function(x,i){return'<i style="width:'+x.pct.toFixed(2)+'%;background:'+STAGE_COLORS[i%STAGE_COLORS.length]+'" title="'+esc(x.name)+' '+x.pct.toFixed(0)+'%"></i>'}).join('');
+var txt=r.top.slice(0,4).map(function(x){return esc(x.name)+' '+x.pct.toFixed(0)+'%'}).join(' · ')||'–';
+var splitHtml=r.role==='conn'&&cs?'<div class="hint" style="margin-top:2px">'+esc(cs.text)+'</div>':'';
+return'<tr><td>'+esc(r.role)+'</td><td>'+r.cpu_pct.toFixed(1)+'%</td><td>'+fmtNum(r.samples)+'</td><td class="wrap"><div class="stack" style="height:10px">'+bar+'</div>'+txt+splitHtml+'</td></tr>';
+}).join('')||emptyRow(4,'スレッドの標本はありません (sampler '+esc(p.sampler)+')'));
+var tt=topThreads(p,n);
+tb('topthreads',tt.slice(0,8).map(function(r){
+return'<tr><td>'+fmtNum(r.tid)+'</td><td>'+esc(r.comm)+'</td><td>'+esc(r.role)+'</td><td style="color:'+(r.cpu_pct>=90?'var(--bad)':r.cpu_pct>=50?'var(--warn)':'inherit')+'">'+r.cpu_pct.toFixed(1)+'%</td><td>'+fmtNum(r.running)+'</td></tr>';
+}).join('')||emptyRow(5,'スレッド単位の CPU (threads_top) を記録していません'));
+tx('topthreadshint',tt.length?tt.length+' 本が上位に入りました (直近 5 分。1 コアを丸ごと使い続けていれば 100%)':'threads_top を持たない版か、標本を取れていない窓です');
+var qs=queueSpread(p,n,'connect');
+ih('st-queue',qs?stackHtml(qs.rows,qs.total,fmtNum):'');
+ih('lg-queue',qs?legendHtml(qs.rows,function(r){return r.avg?esc(r.name)+' '+fmtNum(r.avg):''}):'');
+tx('queuehint',qs?'queue '+fmtNum(qs.count)+' 件 · 平均 '+fmtMsFine(qs.avg)+' · p50 '+fmtMsFine(qs.p50)+' · p95 '+fmtMsFine(qs.p95)+' · 最大 '+fmtMsFine(qs.max):'この 5 分は受付待ちの段 (queue) を記録していません');
+var rd=runDelay(p,n);
+drawChart('ch-rundelay',[{data:rd.series,color:'#6ee7f9',fill:'rgba(110,231,249,.12)'}],{});
+tx('rundelayhint',rd.ok?'直近 5 分の合計 '+fmtMsFine(rd.total/1000)+' · '+(rd.roles.slice(0,4).map(function(r){return esc(r.role)+' '+fmtMsFine(r.us/1000)}).join(' · ')||'–'):'run_delay_us を記録していません (schedstat が読めない環境か、持たない版)');
+var lk=lockRows(p,n);
+tb('locks',lk.rows.map(function(r){
+return'<tr><td>'+esc(r.name)+'</td><td style="color:'+(r.window?'var(--warn)':'inherit')+'">'+fmtNum(r.window)+'</td><td>'+fmtNum(r.total)+'</td></tr>'}).join('')
++row(['待ち行列 (ワーカー待ち)',fmtNum(lk.queue.waited)+' 件 · 合計 '+fmtMsFine(lk.queue.ms_sum)+' · 最大 '+fmtMsFine(lk.queue.ms_max),fmtNum(lk.queue.total.waited)+' 件']));
+var hint=['標本 '+fmtNum(p.shown)+' / '+fmtNum(p.count)+' (刻み '+p.interval+' 秒)','sampler '+p.sampler+(p.sampleMs!=null?' ('+p.sampleMs+' ms)':'')];
+var srcLbl=cpuSourceLabel(p.cpuSource);
+if(srcLbl)hint.push(srcLbl);
+if(p.recent&&p.recent.cpu_per_request_us!=null)hint.push('CPU/要求 '+(+p.recent.cpu_per_request_us).toFixed(1)+' us (直近 5 分)');
+if(p.truncated)hint.push('古い標本は 256 KiB に入らないので落としています');
+if(p.unknown.length)hint.push('表に無いシステムコール: '+p.unknown.map(function(u){return u[0]+' '+u[1]}).join(' · '));
+hint.push('段階の窓は ms 刻みなので、1 要求が 1 ms に満たない環境ではほとんどが 0 に潰れます','状態は「どこで待っているか」(CPU に乗っている間は running。conn の futex は次の仕事待ちを含む)');
+tx('profhint',hint.join(' · '));
 }
 function redraw(){
-  var r=rates(),L=r[r.length-1],pk=function(k){return r.map(function(x){return x[k]})},
-    F=function(k,c,f){return{data:pk(k),color:c,fill:f}},
-    D=function(k){return{data:pk(k),color:'#8b91a5',dash:[4,4],width:1}},
-    B='#5aa9ff',Bf='rgba(90,169,255,.12)',G='#3ecf8e',Gf='rgba(62,207,142,.12)',P='#c084fc',Pf='rgba(192,132,252,.12)',Y='#f5b342',R='#ff6b6b';
-  drawChart('ch-rps',[F('rps',B,Bf)],{});
-  drawChart('ch-bps',[F('bps',G,Gf)],{});
-  drawChart('ch-hit',[{data:pk('hit'),color:Y}],{max:100});
-  drawChart('ch-conn',[{data:pk('cp95'),color:Y,width:1},F('cp50',B,Bf)],{});
-  drawChart('ch-wait',[{data:pk('wp95'),color:Y,width:1},F('wp50',P,Pf)],{});
-  drawChart('ch-err',[{data:pk('errps'),color:R,width:1.6},F('dnsps',Y,'rgba(245,179,66,.12)')],{});
-  drawChart('ch-dnswarm',[F('warm',G,Gf)],{});
-  var fdPeak=Math.max.apply(null,[1].concat(pk('fds').concat(pk('threads')).filter(function(v){return v!=null}))),
-      fdS=[F('fds',G,Gf),{data:pk('threads'),color:P,width:1.6}];
-  if(L&&L.maxfds&&L.maxfds<=fdPeak*4)fdS.unshift(D('maxfds'));
-  drawChart('ch-fd',fdS,{});
-  drawChart('ch-active',[F('active',P,Pf)],{});
-  drawChart('ch-mem',[D('memlim'),{data:pk('rss'),color:R,width:1},F('mem',B,Bf)],{});
-  drawChart('ch-disk',[D('disklim'),F('disk',G,Gf)],{});
-  if(L){tx('c-rps',L.rps.toFixed(1));tx('c-bps',L.bps.toFixed(2));tx('c-hit',L.hit==null?'–':L.hit.toFixed(0)+'%');
-    tx('c-active',L.active);tx('c-mem',L.mem.toFixed(0)+' / '+L.memlim.toFixed(0));tx('c-disk',L.disk.toFixed(0)+' / '+L.disklim.toFixed(0));
-    tx('c-conn',L.cp50==null?'–':fmtMs(L.cp50)+' / '+fmtMs(L.cp95));
-    tx('c-err',L.dnsps.toFixed(2)+' / '+L.errps.toFixed(2));
-    tx('c-fd',L.threads+' / '+L.fds+(L.maxfds?' (上限 '+L.maxfds+')':''));
-    tx('rps',L.rps.toFixed(1));tx('bps',fmtBytes(L.bps*1048576)+'/s')}
-  var sp=span5(),k=connectKpi(last,mergeWindows(hist,sp,'connect'),bounds);
-  tx('connp50tag',k?k.label:'直近 5 分');
-  $('connp50tag').title=k&&k.exact?'標本 1,024 本をそのまま持って select_nth_unstable で出した値 (区間の補間ではありません)':'12 段の区間の内側を線形補間した値 (1 ms 単位では読めません)';
-  tx('connp50',k?fmtMsFine(k.p50):'–');
-  tx('conndetail',k?k.detail:'この窓に CONNECT がありません');
-  var wk=waitKpi(last,mergeWindows(hist,sp,'wait'),bounds),nw=nearWait;
-  tx('waitp50tag',nw?nw.label:wk?wk.label:'直近 5 分');
-  tx('waitp50',nw?fmtMsFine(nw.p50):wk?fmtMsFine(wk.p50):'–');
-  $('waitp50').title='queue + client_read + dns + connect の和。まだ外にあるのは accept から要求行が届くまでと、200 の後の first_relay'+(nw?'。見出しは接続元の RTT が 100 ms 未満の CONNECT だけ (/recent?rtt_client=lt100)':'');
-  tx('waitdetail',nw?nw.detail+(wk?' · 全体 (遠い接続元を含む) p50 '+fmtMsFine(wk.p50):''):wk?wk.detail:'利用者が待つ時間を記録していません (wait を持たない版、--lite、またはこの窓に CONNECT なし)');
-  tx('c-wait',L&&L.wp50!=null?fmtMs(L.wp50)+' / '+fmtMs(L.wp95):'–');
-  var iv=interval||5,kr=function(key){return kern.map(function(x){return typeof x[key]==='number'?x[key]/iv:null})};
-  drawChart('ch-cpu',[{data:kr('cpu_nr_periods'),color:'#8b91a5',dash:[4,4],width:1},{data:kr('cpu_nr_throttled'),color:R,fill:'rgba(255,107,107,.12)'}],{});
-  var lk=kern.length?kern[kern.length-1]:null;
-  tx('c-cpu',lk&&typeof lk.cpu_nr_periods==='number'?(lk.cpu_nr_periods/iv).toFixed(1)+' / '+((+lk.cpu_nr_throttled||0)/iv).toFixed(1):'–');
-  if(last)renderCpu(last);
+var r=rates(),L=r[r.length-1],pk=function(k){return r.map(function(x){return x[k]})},
+F=function(k,c,f){return{data:pk(k),color:c,fill:f}},
+D=function(k){return{data:pk(k),color:'#8b91a5',dash:[4,4],width:1}},
+B='#5aa9ff',Bf='rgba(90,169,255,.12)',G='#3ecf8e',Gf='rgba(62,207,142,.12)',P='#c084fc',Pf='rgba(192,132,252,.12)',Y='#f5b342',R='#ff6b6b';
+drawChart('ch-rps',[F('rps',B,Bf)],{});
+drawChart('ch-bps',[F('bps',G,Gf)],{});
+drawChart('ch-hit',[{data:pk('hit'),color:Y}],{max:100});
+drawChart('ch-conn',[{data:pk('cp95'),color:Y,width:1},F('cp50',B,Bf)],{});
+drawChart('ch-wait',[{data:pk('wp95'),color:Y,width:1},F('wp50',P,Pf)],{});
+drawChart('ch-err',[{data:pk('errps'),color:R,width:1.6},F('dnsps',Y,'rgba(245,179,66,.12)')],{});
+drawChart('ch-dnswarm',[F('warm',G,Gf)],{});
+var fdPeak=Math.max.apply(null,[1].concat(pk('fds').concat(pk('threads')).filter(function(v){return v!=null}))),
+fdS=[F('fds',G,Gf),{data:pk('threads'),color:P,width:1.6}];
+if(L&&L.maxfds&&L.maxfds<=fdPeak*4)fdS.unshift(D('maxfds'));
+drawChart('ch-fd',fdS,{});
+drawChart('ch-active',[F('active',P,Pf)],{});
+drawChart('ch-mem',[D('memlim'),{data:pk('rss'),color:R,width:1},F('mem',B,Bf)],{});
+drawChart('ch-disk',[D('disklim'),F('disk',G,Gf)],{});
+if(L){tx('c-rps',L.rps.toFixed(1));tx('c-bps',L.bps.toFixed(2));tx('c-hit',L.hit==null?'–':L.hit.toFixed(0)+'%');
+tx('c-active',L.active);tx('c-mem',L.mem.toFixed(0)+' / '+L.memlim.toFixed(0));tx('c-disk',L.disk.toFixed(0)+' / '+L.disklim.toFixed(0));
+tx('c-conn',L.cp50==null?'–':fmtMs(L.cp50)+' / '+fmtMs(L.cp95));
+tx('c-err',L.dnsps.toFixed(2)+' / '+L.errps.toFixed(2));
+tx('c-fd',L.threads+' / '+L.fds+(L.maxfds?' (上限 '+L.maxfds+')':''));
+tx('rps',L.rps.toFixed(1));tx('bps',fmtBytes(L.bps*1048576)+'/s')}
+var sp=span5(),k=connectKpi(last,mergeWindows(hist,sp,'connect'),bounds);
+tx('connp50tag',k?k.label:'直近 5 分');
+$('connp50tag').title=k&&k.exact?'標本 1,024 本をそのまま持って select_nth_unstable で出した値 (区間の補間ではありません)':'12 段の区間の内側を線形補間した値 (1 ms 単位では読めません)';
+tx('connp50',k?fmtMsFine(k.p50):'–');
+tx('conndetail',k?k.detail:'この窓に CONNECT がありません');
+var wk=waitKpi(last,mergeWindows(hist,sp,'wait'),bounds),nw=nearWait;
+tx('waitp50tag',nw?nw.label:wk?wk.label:'直近 5 分');
+tx('waitp50',nw?fmtMsFine(nw.p50):wk?fmtMsFine(wk.p50):'–');
+$('waitp50').title='queue + client_read + dns + connect の和。まだ外にあるのは accept から要求行が届くまでと、200 の後の first_relay'+(nw?'。見出しは接続元の RTT が 100 ms 未満の CONNECT だけ (/recent?rtt_client=lt100)':'');
+tx('waitdetail',nw?nw.detail+(wk?' · 全体 (遠い接続元を含む) p50 '+fmtMsFine(wk.p50):''):wk?wk.detail:'利用者が待つ時間を記録していません (wait を持たない版、--lite、またはこの窓に CONNECT なし)');
+tx('c-wait',L&&L.wp50!=null?fmtMs(L.wp50)+' / '+fmtMs(L.wp95):'–');
+var iv=interval||5,kr=function(key){return kern.map(function(x){return typeof x[key]==='number'?x[key]/iv:null})};
+drawChart('ch-cpu',[{data:kr('cpu_nr_periods'),color:'#8b91a5',dash:[4,4],width:1},{data:kr('cpu_nr_throttled'),color:R,fill:'rgba(255,107,107,.12)'}],{});
+var lk=kern.length?kern[kern.length-1]:null;
+tx('c-cpu',lk&&typeof lk.cpu_nr_periods==='number'?(lk.cpu_nr_periods/iv).toFixed(1)+' / '+((+lk.cpu_nr_throttled||0)/iv).toFixed(1):'–');
+if(last)renderCpu(last);
 }
 function renderCpu(s){
-  var c=cpuThrottle(s,kern,span5());
-  if(!c){tx('cputag','通算');tx('cpukpi','–');setBar('cpubar',0);
-    tx('cpudetail','CPU の絞りを記録していません (cgroup v2 の cpu.stat が読めない環境か、cgroup_cpu / nr_periods を持たない版)');return}
-  tx('cpukpi',c.pct==null?'–':c.pct.toFixed(2)+'%');
-  $('cpukpi').title='nr_throttled ÷ nr_periods (cgroup の通算で、起動前を含みます)。1 周期は既定 100 ms で、絞られた周期は残りを走れずに待たされています';
-  setBar('cpubar',c.pct);
-  var parts=['絞られた周期 '+fmtNum(c.throttled)+' / '+fmtNum(c.periods),'直近 5 分 '+(c.window.pct==null?'–':c.window.pct.toFixed(2)+'%'),
-    '待たされた合計 '+fmtMs(c.usec/1000),'割り当て '+(c.quota==null?'なし':c.quota.toFixed(2)+' コア')];
-  if(c.since)parts.push('起動から '+fmtNum(c.since.throttled)+' / '+fmtNum(c.since.periods));
-  if(c.path)parts.push(c.path);
-  tx('cpudetail',parts.join(' · '));
+var c=cpuThrottle(s,kern,span5());
+if(!c){tx('cputag','通算');tx('cpukpi','–');setBar('cpubar',0);
+tx('cpudetail','CPU の絞りを記録していません (cgroup v2 の cpu.stat が読めない環境か、cgroup_cpu / nr_periods を持たない版)');return}
+tx('cpukpi',c.pct==null?'–':c.pct.toFixed(2)+'%');
+$('cpukpi').title='nr_throttled ÷ nr_periods (cgroup の通算で、起動前を含みます)。1 周期は既定 100 ms で、絞られた周期は残りを走れずに待たされています';
+setBar('cpubar',c.pct);
+var parts=['絞られた周期 '+fmtNum(c.throttled)+' / '+fmtNum(c.periods),'直近 5 分 '+(c.window.pct==null?'–':c.window.pct.toFixed(2)+'%'),
+'待たされた合計 '+fmtMs(c.usec/1000),'割り当て '+(c.quota==null?'なし':c.quota.toFixed(2)+' コア')];
+if(c.since)parts.push('起動から '+fmtNum(c.since.throttled)+' / '+fmtNum(c.since.periods));
+if(c.path)parts.push(c.path);
+tx('cpudetail',parts.join(' · '));
 }
 // KPI「CONNECT 確立 p50」に出す値を選ぶ (T14.31)。`s` は直近の `/status`、`w` は
 // `mergeWindows(hist,span,'connect')` の窓。**DOM には触らない** (check-dashboard.js が動かす)。
 // `recent_quantiles` (直近 1,024 本の実測 ms) があればそれ、無ければ区間の補間に落ちる。
 function connectKpi(s,w,bounds){
-  var q=s&&s.recent_quantiles&&s.recent_quantiles.connect;
-  if(q&&q.n>0){
-    var d=[q.n+' 本','p90 '+fmtMsFine(q.p90),'p99 '+fmtMsFine(q.p99),'最大 '+fmtMsFine(q.max)];
-    if(q.window_secs!=null)d.push('直近 '+(q.window_secs<60?q.window_secs+' s':fmtDur(q.window_secs)));
-    return{exact:true,label:'直近 '+fmtNum(q.n)+' 本',p50:q.p50,p90:q.p90,p99:q.p99,max:q.max,
-      n:q.n,window:q.window_secs==null?null:q.window_secs,detail:d.join(' · ')};
-  }
-  if(!w||!w.count)return null;
-  var p50=winQuantile(w.buckets,w.count,w.max,0.5,bounds),p95=winQuantile(w.buckets,w.count,w.max,0.95,bounds);
-  return{exact:false,label:'直近 5 分',p50:p50,p90:null,p99:null,max:w.max,n:w.count,window:null,
-    detail:w.count+' 本 · p95 '+fmtMs(p95)+' · 平均 '+fmtMs(w.sum/w.count)+' (区間の補間)'};
+var q=s&&s.recent_quantiles&&s.recent_quantiles.connect;
+if(q&&q.n>0){
+var d=[q.n+' 本','p90 '+fmtMsFine(q.p90),'p99 '+fmtMsFine(q.p99),'最大 '+fmtMsFine(q.max)];
+if(q.window_secs!=null)d.push('直近 '+(q.window_secs<60?q.window_secs+' s':fmtDur(q.window_secs)));
+return{exact:true,label:'直近 '+fmtNum(q.n)+' 本',p50:q.p50,p90:q.p90,p99:q.p99,max:q.max,
+n:q.n,window:q.window_secs==null?null:q.window_secs,detail:d.join(' · ')};
+}
+if(!w||!w.count)return null;
+var p50=winQuantile(w.buckets,w.count,w.max,0.5,bounds),p95=winQuantile(w.buckets,w.count,w.max,0.95,bounds);
+return{exact:false,label:'直近 5 分',p50:p50,p90:null,p99:null,max:w.max,n:w.count,window:null,
+detail:w.count+' 本 · p95 '+fmtMs(p95)+' · 平均 '+fmtMs(w.sum/w.count)+' (区間の補間)'};
 }
 // KPI「利用者が待つ時間 p50」(T15.0)。`connectKpi` と同じ作りで `wait` を読む。**DOM には触らない**
 function waitKpi(s,w,bounds){
-  var q=s&&s.recent_quantiles&&s.recent_quantiles.wait;
-  if(q&&q.n>0){
-    var d=[q.n+' 本','p90 '+fmtMsFine(q.p90),'p99 '+fmtMsFine(q.p99),'最大 '+fmtMsFine(q.max)];
-    if(q.window_secs!=null)d.push('直近 '+(q.window_secs<60?q.window_secs+' s':fmtDur(q.window_secs)));
-    return{exact:true,label:'直近 '+fmtNum(q.n)+' 本',p50:q.p50,p90:q.p90,p99:q.p99,max:q.max,
-      n:q.n,window:q.window_secs==null?null:q.window_secs,detail:d.join(' · ')};
-  }
-  if(!w||!w.count)return null;
-  var p50=winQuantile(w.buckets,w.count,w.max,0.5,bounds),p95=winQuantile(w.buckets,w.count,w.max,0.95,bounds);
-  return{exact:false,label:'直近 5 分',p50:p50,p90:null,p99:null,max:w.max,n:w.count,window:null,
-    detail:w.count+' 本 · p95 '+fmtMs(p95)+' · 平均 '+fmtMs(w.sum/w.count)+' (区間の補間)'};
+var q=s&&s.recent_quantiles&&s.recent_quantiles.wait;
+if(q&&q.n>0){
+var d=[q.n+' 本','p90 '+fmtMsFine(q.p90),'p99 '+fmtMsFine(q.p99),'最大 '+fmtMsFine(q.max)];
+if(q.window_secs!=null)d.push('直近 '+(q.window_secs<60?q.window_secs+' s':fmtDur(q.window_secs)));
+return{exact:true,label:'直近 '+fmtNum(q.n)+' 本',p50:q.p50,p90:q.p90,p99:q.p99,max:q.max,
+n:q.n,window:q.window_secs==null?null:q.window_secs,detail:d.join(' · ')};
+}
+if(!w||!w.count)return null;
+var p50=winQuantile(w.buckets,w.count,w.max,0.5,bounds),p95=winQuantile(w.buckets,w.count,w.max,0.95,bounds);
+return{exact:false,label:'直近 5 分',p50:p50,p90:null,p99:null,max:w.max,n:w.count,window:null,
+detail:w.count+' 本 · p95 '+fmtMs(p95)+' · 平均 '+fmtMs(w.sum/w.count)+' (区間の補間)'};
 }
 // KPI「キャッシュ命中率」(T29.19)。母数 (命中 + ミス) を添え、**1 日あたり 100 本未満なら率を出さない**
 // (tokyo の 24 時間は 43 / 80 で、転送の 5.2% しか無い母数の「命中率 0.5」は読めない)。**DOM には触らない**
 function hitKpi(s){
-  var c=(s&&s.cache)||{},hits=c.hits||0,miss=c.misses||0,n=hits+miss,up=(s&&s.uptime_secs)||0;
-  var perDay=up>0?n*86400/up:null,few=perDay!=null&&perDay<100;
-  var detail='命中 '+fmtNum(hits)+' (メモリ '+fmtNum(c.hits_memory)+' / ディスク '+fmtNum(c.hits_disk)+') · ミス '+fmtNum(miss)
-    +' (n='+fmtNum(n)+(few?'。1 日 100 本未満なので率は出さない':'')+')';
-  return{pct:n>0&&!few?hits/n*100:null,n:n,few:few,detail:detail};
+var c=(s&&s.cache)||{},hits=c.hits||0,miss=c.misses||0,n=hits+miss,up=(s&&s.uptime_secs)||0;
+var perDay=up>0?n*86400/up:null,few=perDay!=null&&perDay<100;
+var detail='命中 '+fmtNum(hits)+' (メモリ '+fmtNum(c.hits_memory)+' / ディスク '+fmtNum(c.hits_disk)+') · ミス '+fmtNum(miss)
++' (n='+fmtNum(n)+(few?'。1 日 100 本未満なので率は出さない':'')+')';
+return{pct:n>0&&!few?hits/n*100:null,n:n,few:few,detail:detail};
 }
 // T29.18: 近い接続元 (接続元の RTT < 100 ms) の待ち。`/recent?rtt_client=lt100` の成功した CONNECT の
 // queue + client_read + dns + connect を 1 本ずつ足した実測の分位点。**DOM には触らない**。
 // `rtt_client` を知らない版 (応答に `rtt_client` が無い) では絞られていないので `null`
 function nearWaitKpi(j){
-  if(!j||j.rtt_client!=='lt100')return null;
-  var rows=j.recent||[],v=[];
-  for(var i=0;i<rows.length;i++){var r=rows[i],m=r.ms||{};
-    if(r.kind!=='connect'||String(r.reason||'').indexOf('error')===0)continue;
-    v.push((m.queue||0)+(m.client_read||0)+(m.dns||0)+(m.connect||0))}
-  if(!v.length)return null;
-  v.sort(function(a,b){return a-b});
-  var q=function(p){return v[Math.max(0,Math.ceil(v.length*p)-1)]};
-  return{p50:q(0.5),p95:q(0.95),n:v.length,label:'近い接続元 '+fmtNum(v.length)+' 本',
-    detail:'RTT < 100 ms の CONNECT '+fmtNum(v.length)+' 本 · p95 '+fmtMsFine(q(0.95))};
+if(!j||j.rtt_client!=='lt100')return null;
+var rows=j.recent||[],v=[];
+for(var i=0;i<rows.length;i++){var r=rows[i],m=r.ms||{};
+if(r.kind!=='connect'||String(r.reason||'').indexOf('error')===0)continue;
+v.push((m.queue||0)+(m.client_read||0)+(m.dns||0)+(m.connect||0))}
+if(!v.length)return null;
+v.sort(function(a,b){return a-b});
+var q=function(p){return v[Math.max(0,Math.ceil(v.length*p)-1)]};
+return{p50:q(0.5),p95:q(0.95),n:v.length,label:'近い接続元 '+fmtNum(v.length)+' 本',
+detail:'RTT < 100 ms の CONNECT '+fmtNum(v.length)+' 本 · p95 '+fmtMsFine(q(0.95))};
 }
 var nearWait=null;
 // KPI「今日の SLO」に出す値を選ぶ (T14.50)。`j` は `/slo` の応答。**DOM には触らない**
 // (check-dashboard.js が動かす)。`/slo` を持たない版では `null` を返し、カードごと出さない。
 function sloKpi(j){
-  if(!j||!j.today||!j.names)return null;
-  var t=j.today,th=j.thresholds||{},miss=t.misses||[],names=j.names,worst=null;
-  for(var i=0;i<names.length;i++){if(miss[i]>0&&(worst===null||miss[i]>miss[worst]))worst=i}
-  var parts=[];
-  if(t.judged)parts.push('達成 '+fmtNum(t.met)+' / 判定 '+fmtNum(t.judged)+' 標本 ('+(j.sample_secs||5)+' 秒ごと)');
-  else parts.push('今日はまだ判定できた標本がありません');
-  // 確立の閾は `basis` があれば「確立 − RTT」で読んだ値 (T28.45・T29.12)。閾の数字だけだと確立そのものと読める (T29.27)
-  var rtt=j.basis&&/_minus_rtt$/.test(j.basis.connect||'')&&worst!==null&&/^connect/.test(names[worst])?'、確立 − RTT':'';
-  if(worst!==null)parts.push('外れの最多 '+names[worst]+' '+fmtNum(miss[worst])+' 本 (閾 '+th[names[worst]]+rtt+')');
-  // T29.33: 比の 2 つは 1 時間の合計で判定する版だけ `rates` (今日の分子 / 分母と外した時間の数) を持つ。
-  // T30.3: `basis.error_rate` が `resolved_web_…` の版は error_rate が 443・80 宛てだけ。
-  // T30.4: `excluded` (1 つの宛先に偏ったエラーを外した時間の数・エラー) があれば添える (分子 / 分母は外したあと)
-  var rs=t.rates||{},web=j.basis&&/^resolved_web_/.test(j.basis.error_rate||'');
-  for(var rn in rs){var x=rs[rn];if(x&&x.den){var ex=x.excluded&&x.excluded.hours?'、偏った宛先を外した '+x.excluded.hours+' 時間・エラー '+fmtNum(x.excluded.errors)+' 件':'';
-    parts.push(rn+(web&&rn==='error_rate'?' (443・80 だけ)':'')+' '+fmtNum(x.num)+' / '+fmtNum(x.den)+' (1 時間の合計で外れ '+(x.hours_missed||0)+' 時間'+ex+')')}}
-  var bs=j.breaches||[],last=bs.length?bs[bs.length-1]:null;
-  if(last)parts.push('直近の外れ '+last.from_hour+'〜'+last.to_hour);
-  parts.push('直近 '+j.days+' 日 '+(j.ratio==null?'–':(j.ratio*100).toFixed(2)+'%'));
-  return{date:t.date,judged:t.judged,met:t.met,pct:t.ratio==null?null:t.ratio*100,
-    overall:j.ratio==null?null:j.ratio*100,days:j.days,worst:worst===null?null:names[worst],
-    breaches:bs.length,detail:parts.join(' · ')};
+if(!j||!j.today||!j.names)return null;
+var t=j.today,th=j.thresholds||{},miss=t.misses||[],names=j.names,worst=null;
+for(var i=0;i<names.length;i++){if(miss[i]>0&&(worst===null||miss[i]>miss[worst]))worst=i}
+var parts=[];
+if(t.judged)parts.push('達成 '+fmtNum(t.met)+' / 判定 '+fmtNum(t.judged)+' 標本 ('+(j.sample_secs||5)+' 秒ごと)');
+else parts.push('今日はまだ判定できた標本がありません');
+// 確立の閾は `basis` があれば「確立 − RTT」で読んだ値 (T28.45・T29.12)。閾の数字だけだと確立そのものと読める (T29.27)
+var rtt=j.basis&&/_minus_rtt$/.test(j.basis.connect||'')&&worst!==null&&/^connect/.test(names[worst])?'、確立 − RTT':'';
+if(worst!==null)parts.push('外れの最多 '+names[worst]+' '+fmtNum(miss[worst])+' 本 (閾 '+th[names[worst]]+rtt+')');
+// T29.33: 比の 2 つは 1 時間の合計で判定する版だけ `rates` (今日の分子 / 分母と外した時間の数) を持つ。
+// T30.3: `basis.error_rate` が `resolved_web_…` の版は error_rate が 443・80 宛てだけ。
+// T30.4: `excluded` (1 つの宛先に偏ったエラーを外した時間の数・エラー) があれば添える (分子 / 分母は外したあと)
+var rs=t.rates||{},web=j.basis&&/^resolved_web_/.test(j.basis.error_rate||'');
+for(var rn in rs){var x=rs[rn];if(x&&x.den){var ex=x.excluded&&x.excluded.hours?'、偏った宛先を外した '+x.excluded.hours+' 時間・エラー '+fmtNum(x.excluded.errors)+' 件':'';
+parts.push(rn+(web&&rn==='error_rate'?' (443・80 だけ)':'')+' '+fmtNum(x.num)+' / '+fmtNum(x.den)+' (1 時間の合計で外れ '+(x.hours_missed||0)+' 時間'+ex+')')}}
+var bs=j.breaches||[],last=bs.length?bs[bs.length-1]:null;
+if(last)parts.push('直近の外れ '+last.from_hour+'〜'+last.to_hour);
+parts.push('直近 '+j.days+' 日 '+(j.ratio==null?'–':(j.ratio*100).toFixed(2)+'%'));
+return{date:t.date,judged:t.judged,met:t.met,pct:t.ratio==null?null:t.ratio*100,
+overall:j.ratio==null?null:j.ratio*100,days:j.days,worst:worst===null?null:names[worst],
+breaches:bs.length,detail:parts.join(' · ')};
 }
 // KPI「今日の SLO」の tooltip (T29.27)。`/slo` の `basis` (T28.45) があれば閾ごとに何を判定したかを書く。
 // 無い版 (T28.45 より前) は確立そのもの・全試行・全ミスで読んでいた。DOM に触らない (check-dashboard.js が動かす)
 function sloTitle(j){
-  var th=(j&&j.thresholds)||{},b=j&&j.basis;
-  var n=(j&&j.sample_secs)||5;
-  // T29.33: `rate_window_secs` がある版は比の 2 つを 1 時間の合計で判定する
-  var s=j&&j.rate_window_secs?'確立の 2 つは '+n+' 秒の標本ごと、error_rate と dns_miss_per_connect は 1 時間の合計で判定し、どれも満たした '+n+' 秒の割合です (UTC の今日)。'
-    :'PROXY_SLO の 4 つの閾を '+n+' 秒の標本ごとに判定し、4 つとも満たした標本の割合です (UTC の今日)。';
-  if(!b)return s+'この版は確立そのもの・全試行・全ミスで判定しています';
-  var L={establish_minus_rtt:'確立からカーネルの RTT を引いた値 (プロキシの取り分)',
-    connect_minus_rtt:'名前解決を除いた確立からカーネルの RTT を引いた値 (プロキシの取り分)',resolved_attempts:'名前解決に成功した試行あたり',
-    resolved_web_attempts:'名前解決に成功した 443・80 宛ての試行あたり (メール宛など他のポートは /errors で見る)',
-    excluding_failed_lookups:'失敗した問い合わせを除いたミス'},p=[];
-  // T30.4: 末尾の `_excluding_top_destination` は「その時間のエラーの半分以上が 1 つの宛先なら外す」
-  function f(k){var x=/_excluding_top_destination$/.test(k);k=k.replace(/_excluding_top_destination$/,'');
-    var h=/_hourly_sum$/.test(k),b=k.replace(/_hourly_sum$/,'');
-    return (L[b]||b)+(h?' (1 時間の合計)':'')+(x?' (その時間のエラーが 2 件以上で半分以上が 1 つの宛先なら、その宛先を外す)':'')}
-  if(b.connect)p.push('確立 p50 ≤ '+th.connect_p50_ms+' ms · p95 ≤ '+th.connect_p95_ms+' ms は'+f(b.connect));
-  if(b.error_rate)p.push('エラー率 ≤ '+th.error_rate+' は'+f(b.error_rate));
-  if(b.dns_miss_per_connect)p.push('名前解決のミス ÷ 確立 ≤ '+th.dns_miss_per_connect+' は'+f(b.dns_miss_per_connect));
-  return s+'読み方 (basis): '+p.join('、');
+var th=(j&&j.thresholds)||{},b=j&&j.basis;
+var n=(j&&j.sample_secs)||5;
+// T29.33: `rate_window_secs` がある版は比の 2 つを 1 時間の合計で判定する
+var s=j&&j.rate_window_secs?'確立の 2 つは '+n+' 秒の標本ごと、error_rate と dns_miss_per_connect は 1 時間の合計で判定し、どれも満たした '+n+' 秒の割合です (UTC の今日)。'
+:'PROXY_SLO の 4 つの閾を '+n+' 秒の標本ごとに判定し、4 つとも満たした標本の割合です (UTC の今日)。';
+if(!b)return s+'この版は確立そのもの・全試行・全ミスで判定しています';
+var L={establish_minus_rtt:'確立からカーネルの RTT を引いた値 (プロキシの取り分)',
+connect_minus_rtt:'名前解決を除いた確立からカーネルの RTT を引いた値 (プロキシの取り分)',resolved_attempts:'名前解決に成功した試行あたり',
+resolved_web_attempts:'名前解決に成功した 443・80 宛ての試行あたり (メール宛など他のポートは /errors で見る)',
+excluding_failed_lookups:'失敗した問い合わせを除いたミス'},p=[];
+// T30.4: 末尾の `_excluding_top_destination` は「その時間のエラーの半分以上が 1 つの宛先なら外す」
+function f(k){var x=/_excluding_top_destination$/.test(k);k=k.replace(/_excluding_top_destination$/,'');
+var h=/_hourly_sum$/.test(k),b=k.replace(/_hourly_sum$/,'');
+return (L[b]||b)+(h?' (1 時間の合計)':'')+(x?' (その時間のエラーが 2 件以上で半分以上が 1 つの宛先なら、その宛先を外す)':'')}
+if(b.connect)p.push('確立 p50 ≤ '+th.connect_p50_ms+' ms · p95 ≤ '+th.connect_p95_ms+' ms は'+f(b.connect));
+if(b.error_rate)p.push('エラー率 ≤ '+th.error_rate+' は'+f(b.error_rate));
+if(b.dns_miss_per_connect)p.push('名前解決のミス ÷ 確立 ≤ '+th.dns_miss_per_connect+' は'+f(b.dns_miss_per_connect));
+return s+'読み方 (basis): '+p.join('、');
 }
 function renderSlo(j){
-  var k=sloKpi(j);$('slocard').hidden=!k;if(!k)return;
-  tx('slotag',k.date||'UTC');tx('slokpi',k.pct==null?'–':k.pct.toFixed(1)+'%');
-  $('slokpi').style.color=k.pct==null||k.pct>=100?'':k.pct>=95?'var(--warn)':'var(--bad)';
-  $('slokpi').title=sloTitle(j);tx('slodetail',k.detail);
+var k=sloKpi(j);$('slocard').hidden=!k;if(!k)return;
+tx('slotag',k.date||'UTC');tx('slokpi',k.pct==null?'–':k.pct.toFixed(1)+'%');
+$('slokpi').style.color=k.pct==null||k.pct>=100?'':k.pct>=95?'var(--warn)':'var(--bad)';
+$('slokpi').title=sloTitle(j);tx('slodetail',k.detail);
 }
 // T28.25: 最後の起動が「直前に shutdown がある普通の再起動」か「無言の再起動」かを /events から決める。
 // 見方は scripts/snapshot_criteria.py の silent_restarts と同じ (起動の start は文面が "version " で始まる行だけ、
 // 同じ秒の出来事は「直前」と見ない)。DOM に触らない (check-dashboard.js が切り出して確かめる)
 function bootKind(events){
-  var ms=(events||[]).filter(function(e){return e&&e.at}).sort(function(a,b){return a.at-b.at});
-  var st=null,i;for(i=ms.length-1;i>=0;i--){if(ms[i].kind==='start'&&/^version /.test(ms[i].text||'')){st=ms[i];break}}
-  if(!st)return{kind:'none'};
-  var prev=null;for(var j=i-1;j>=0;j--){if(ms[j].at<st.at){prev=ms[j];break}}
-  var v=(/^version (\S+)/.exec(st.text)||[])[1]||'',b=(/\bboot ([0-9a-f-]+)/.exec(st.text)||[])[1]||'';
-  return{kind:!prev?'edge':prev.kind==='shutdown'?'graceful':'silent',at:st.at,version:v,boot:b,down:prev&&prev.kind==='shutdown'?st.at-prev.at:null};
+var ms=(events||[]).filter(function(e){return e&&e.at}).sort(function(a,b){return a.at-b.at});
+var st=null,i;for(i=ms.length-1;i>=0;i--){if(ms[i].kind==='start'&&/^version /.test(ms[i].text||'')){st=ms[i];break}}
+if(!st)return{kind:'none'};
+var prev=null;for(var j=i-1;j>=0;j--){if(ms[j].at<st.at){prev=ms[j];break}}
+var v=(/^version (\S+)/.exec(st.text)||[])[1]||'',b=(/\bboot ([0-9a-f-]+)/.exec(st.text)||[])[1]||'';
+return{kind:!prev?'edge':prev.kind==='shutdown'?'graceful':'silent',at:st.at,version:v,boot:b,down:prev&&prev.kind==='shutdown'?st.at-prev.at:null};
 }
 function renderEvents(ev){
-  var k=bootKind(ev&&ev.events);
-  if(k.kind==='none'){tx('bootkpi','記録なし');tx('boottag','–');return}
-  tx('bootkpi',k.kind==='graceful'?'普通の再起動':k.kind==='silent'?'無言の再起動':'起動 (前の記録なし)');
-  $('bootkpi').style.color=k.kind==='silent'?'var(--bad)':'';
-  tx('boottag',new Date(k.at*1000).toLocaleString());
-  if(k.down!=null)$('bootkpi').title='止まっていた '+k.down+' 秒';
+var k=bootKind(ev&&ev.events);
+if(k.kind==='none'){tx('bootkpi','記録なし');tx('boottag','–');return}
+tx('bootkpi',k.kind==='graceful'?'普通の再起動':k.kind==='silent'?'無言の再起動':'起動 (前の記録なし)');
+$('bootkpi').style.color=k.kind==='silent'?'var(--bad)':'';
+tx('boottag',new Date(k.at*1000).toLocaleString());
+if(k.down!=null)$('bootkpi').title='止まっていた '+k.down+' 秒';
 }
 function renderBoot(s){
-  var b=s.boot||{},r=s.rejected_requests||{};
-  tx('bootdetail',b.id?'boot '+String(b.id).slice(0,8)+' · pid '+b.pid:'boot は無い版');
-  tx('rejdetail','断った要求 '+fmtNum(r.total||0)+' · 重い口の断り '+fmtNum(s.heavy_rejected||0)+' · 上限 '+fmtNum(s.rejected_overload||0));
+var b=s.boot||{},r=s.rejected_requests||{};
+tx('bootdetail',b.id?'boot '+String(b.id).slice(0,8)+' · pid '+b.pid:'boot は無い版');
+tx('rejdetail','断った要求 '+fmtNum(r.total||0)+' · 重い口の断り '+fmtNum(s.heavy_rejected||0)+' · 上限 '+fmtNum(s.rejected_overload||0));
 }
 function renderStatus(s){
-  last=s;var c=s.cache||{},lim=function(v){return v?fmtNum(v):'無制限'};
-  renderBoot(s);tx('version',versionLabel(s));
-  tx('uptime','稼働 '+fmtDur(s.uptime_secs)+' · ログ '+(s.log_level||''));
-  tx('window','窓: 起動から '+fmtDur(s.since_start_secs==null?s.uptime_secs:s.since_start_secs)+' / 表は通算'+(s.restored_since?' ('+new Date(s.restored_since*1000).toLocaleDateString()+' から)':''));
-  $('window').title='total_requests などは起動から、hosts[] と clients[] は状態ファイルに残る通算です';
-  renderSettings(s.settings);
-  tx('reqtotal','累計 '+fmtNum(s.total_requests)+' 要求');tx('bytestotal','累計 '+fmtBytes(s.bytes_forwarded));tx('active',fmtNum(s.active_connections));
-  var dn=dnsStats(s,dnsSum);
-  tx('dnsmiss',dn.rate==null?'–':dn.rate.toFixed(1)+'%');
-  $('dnsmiss').title=dn.failed==null?'ミス率 = misses ÷ (hits + misses)。ミスの 1 回だけが OS に問い合わせます'
-    :'ミス率 = 名前解決に成功したミス ÷ (hits + stale_hits + 成功したミス)。名前解決に失敗した試みのミス '+fmtNum(dn.failed)+' 回 (/history の dns_fail_misses の割合) は数えません。失敗も入れると '+(dn.raw_rate==null?'–':dn.raw_rate.toFixed(1)+'%');
-  var dp=['ミス '+fmtNum(dn.misses)+' / '+fmtNum(dn.lookups),'ミス 1 回 '+fmtMs(dn.avg)];
-  if(dn.failed)dp.push('うち失敗 '+fmtNum(dn.failed));
-  if(dn.refreshes!=null)dp.push('先回り '+fmtNum(dn.refreshes)+' 回');
-  if(dn.warm!=null)dp.push('warm '+fmtNum(dn.warm)+' 件'+(dn.warmsecs?' ('+dn.warmsecs+' s)':''));
-  if(dn.negative)dp.push('失敗の再利用 '+fmtNum(dn.negative));
-  if(dn.stale)dp.push('古い答え '+fmtNum(dn.stale));
-  if(dn.reffail!=null)dp.push('引き直しの失敗 '+fmtNum(dn.reffail));
-  if(dn.reflate!=null)dp.push('遅れ '+fmtNum(dn.reflate));
-  if(dn.refms!=null&&dn.refreshes)dp.push('引き直し 1 回 '+fmtMs(dn.refms/dn.refreshes)+(dn.refmax==null?'':' (最大 '+fmtMs(dn.refmax)+')'));
-  dp.push('表 '+fmtNum(dn.entries)+' 件'+(dn.ttl==null?'':' (TTL '+dn.ttl+' s'+(dn.negttl==null?'':' / 失敗 '+dn.negttl+' s')+')'));
-  tx('dnsdetail',dp.join(' · '));
-  var mk=dnsMissKinds(s);
-  ih('st-dnskind',mk?stackHtml(mk.rows,mk.total,fmtNum):'');
-  ih('lg-dnskind',mk?legendHtml(mk.rows,function(r){return esc(r.name)+' '+fmtNum(r.avg)}):'');
-  tx('dnskindhint',mk?'ミス '+fmtNum(mk.total)+' 回の内訳 · cold = 初めて / expired = TTL 切れ / warm_stale = 先回りが間に合わなかった / negative = 失敗の再利用':'ミスの種類 (dns.misses_by_kind) を記録していません');
-  renderCpu(s);
-  var pk=peak(hist,span5(),'active_max','active'),cp=['上限 '+lim(s.max_conns),'山 '+(pk==null?'–':fmtNum(pk))+' (直近 5 分)','503 '+fmtNum(s.rejected_overload)];
-  if(s.evicted_idle!=null)cp.push('追い出し '+fmtNum(s.evicted_idle));
-  tx('connlimit',cp.join(' · '));$('connlimit').title='上限に当たった接続は 503 で断ります (断った数が 503)';
-  var fcls=barClass(pct(pk,s.max_conns));$('connlimit').style.color=fcls?'var(--'+fcls+')':'';
-  tx('threads','スレッド '+fmtNum(s.live_threads)+' / '+lim(s.max_threads)+' (空き '+fmtNum(s.idle_threads)+(s.queued_jobs?' · 待ち '+fmtNum(s.queued_jobs):'')+') · 接続上限 '+lim(s.max_conns)+(s.fds?' · fd '+fmtNum(s.fds)+' / '+fmtNum(s.max_fds)+' · プロセス全体 '+fmtNum(s.threads)+' スレッド':''));
-  var o=s.origin_connections||{};tx('origins','オリジン接続 新規 '+fmtNum(o.new)+' / 再利用 '+fmtNum(o.reused));
-  var hk=hitKpi(s);tx('hitratio',hk.pct==null?'–':hk.pct.toFixed(1)+'%');tx('hitdetail',hk.detail);
-  var m=c.memory||{},d=c.disk||{};
-  ih('memkpi',fmtBytes(m.used_bytes)+'<small>/ '+fmtBytes(m.limit_bytes)+'</small>');setBar('membar',pct(m.used_bytes,m.limit_bytes));
-  tx('memhint',fmtNum(m.entries)+' 件 · 予約 '+fmtBytes(m.reserved_bytes)+' · 余白 '+fmtBytes(m.keep_free_bytes));
-  ih('diskkpi',fmtBytes(d.used_bytes)+'<small>/ '+fmtBytes(d.limit_bytes)+'</small>');setBar('diskbar',pct(d.used_bytes,d.limit_bytes));
-  tx('diskhint',fmtNum(d.entries)+' 件 · 予約 '+fmtBytes(d.reserved_bytes)+' · 割当 '+(d.quota_mode||'')+(d.quota_bytes?' '+fmtBytes(d.quota_bytes):'')+(d.entry_limit_bytes&&d.entry_limit_bytes!==d.limit_bytes?' · 実データ上限 '+fmtBytes(d.entry_limit_bytes):''));
-  var sys=c.system||{},rows=[['保存',c.stores],['追い出し',c.evictions],['再検証',c.revalidations],['裏側の再検証',c.background_revalidations+' (進行中 '+c.revalidating+')'],['期限切れをそのまま配信',c.stale_served+(c.stale_during_revalidation!=null?' (再検証中 '+c.stale_during_revalidation+')':'')],['同時ミスの合流',c.coalesced+' (進行中 '+c.inflight+')'],['入場制御で見送り (初回)',c.admission_rejected],['キャッシュから配信',fmtBytes(c.bytes_served)],['RSS',fmtBytes(sys.process_rss_bytes)],['cgroup',cgroupMemText(sys)],['ホストのメモリ',sys.mem_total_bytes?(sys.mem_used_percent+'% 使用 / '+fmtBytes(sys.mem_total_bytes)):'–'],['メモリ圧迫',sys.mem_pressure?'あり':'なし']];
-  var names=causes.length?causes:CAUSES,byCause=names.map(function(){return 0});
-  (s.hosts||[]).forEach(function(h){(h.errors_by_cause||[]).forEach(function(v,i){byCause[i]+=v})});
-  var shown=names.map(function(n,i){return byCause[i]?n+' '+fmtNum(byCause[i]):null}).filter(Boolean);
-  rows.push(['エラーの原因 (通算)',shown.length?shown.join(' · '):'なし']);
-  tb('cachetbl',rows.map(function(r){return'<tr><td style="font-family:inherit">'+r[0]+'</td><td>'+(r[1]==null?'–':r[1])+'</td></tr>'}).join(''));
-  var sk=$('hostsort').value,all=(s.hosts||[]).slice();
-  all.sort(function(a,b){if(sk==='p95')return(b.p95_ms||0)-(a.p95_ms||0);if(sk==='errors')return(b.requests?b.errors/b.requests:0)-(a.requests?a.errors/a.requests:0)||b.errors-a.errors;if(sk==='dns')return(b.dns_ms_sum||0)-(a.dns_ms_sum||0)||(b.dns_misses||0)-(a.dns_misses||0);if(sk==='slow')return(b.avg_ms||0)-(a.avg_ms||0);if(sk==='bytes')return b.bytes-a.bytes;return b.requests-a.requests});
-  tb('hosts',all.slice(0,20).map(function(h){var hr=(h.hits+h.misses)>0?h.hits/(h.hits+h.misses)*100:null,er=h.requests?h.errors/h.requests*100:0;
-    var lat=h.timed?fmtMs(h.p50_ms)+' / <span style="color:'+latColor(h.p95_ms)+'">'+fmtMs(h.p95_ms)+'</span>':'–';
-    var dns=h.dns_misses?fmtMs(h.dns_ms_sum/h.dns_misses):'–',conn=h.timed?fmtMs(h.connect_ms_sum/h.timed):'–';
-    var fam=(h.v4_wins||h.v6_wins)?fmtNum(h.v4_wins)+' / '+fmtNum(h.v6_wins):'–';
-    return'<tr><td title="'+esc(h.host)+'">'+esc(h.host)+'</td><td>'+fmtNum(h.requests)+'</td><td>'+fmtNum(h.hits)+'</td><td>'+fmtNum(h.misses)+'</td><td>'+fmtNum(h.bypass)+'</td><td>'+fmtNum(h.errors)+'</td><td>'+fmtNum(h.blocked)+'</td><td>'+fmtBytes(h.bytes)+'</td><td>'+(hr==null?'<span class="tag">素通し</span>':hr.toFixed(0)+'%<span class="mini"><i style="width:'+hr+'%"></i></span>')+'</td><td>'+lat+'</td><td title="名前解決 (ミス 1 回) / 接続 1 回">'+dns+' / '+conn+'</td><td>'+fam+'</td><td style="color:'+(er>=5?'var(--bad)':er>0?'var(--warn)':'inherit')+'">'+(h.requests?er.toFixed(1)+'%':'–')+'</td></tr>'}).join('')||emptyRow(13,'まだ要求がありません'));
-  var csort=$('clientsort').value,cl=(s.clients||[]).slice(),nowS=Math.floor(Date.now()/1000);
-  cl.sort(function(a,b){if(csort==='bytes')return b.bytes-a.bytes;if(csort==='blocked')return b.blocked-a.blocked||b.requests-a.requests;if(csort==='last_seen')return b.last_seen-a.last_seen;return b.requests-a.requests});
-  tb('clients',cl.slice(0,20).map(function(c){var lat=c.timed?fmtMs(c.p50_ms)+' / '+fmtMs(c.p95_ms):'–';
-    return'<tr><td>'+esc(c.client)+'</td><td>'+fmtNum(c.requests)+'</td><td>'+fmtNum(c.hits)+'</td><td>'+fmtNum(c.bypass)+'</td><td>'+fmtNum(c.errors)+'</td><td style="color:'+(c.blocked?'var(--warn)':'inherit')+'">'+fmtNum(c.blocked)+'</td><td>'+fmtBytes(c.bytes)+'</td><td>'+lat+'</td><td title="'+new Date(c.last_seen*1000).toLocaleString()+'">'+ago(Math.max(0,nowS-c.last_seen))+'</td></tr>'}).join('')||emptyRow(9,'まだ要求がありません'));
-  var bl=s.blocklist||{};tx('blocklist',bl.entries?'ブロックリスト '+fmtNum(bl.entries)+' 件 · 拒否 '+fmtNum(bl.blocked)+(bl.error?' · エラーあり':''):'');
-  $('blocklist').title=bl.error||'';
-  var ov=bl.overrides||[];ih('boverrides',ov.length?'上書き: '+ov.map(function(o){return'<code>'+esc(o.host)+'</code> '+(o.action==='block'?'拒否':'許可')+(o.expires?' (~'+new Date(o.expires*1000).toLocaleString()+')':' (無期限)')}).join(' · '):'');
+last=s;var c=s.cache||{},lim=function(v){return v?fmtNum(v):'無制限'};
+renderBoot(s);tx('version',versionLabel(s));
+tx('uptime','稼働 '+fmtDur(s.uptime_secs)+' · ログ '+(s.log_level||''));
+tx('window','窓: 起動から '+fmtDur(s.since_start_secs==null?s.uptime_secs:s.since_start_secs)+' / 表は通算'+(s.restored_since?' ('+new Date(s.restored_since*1000).toLocaleDateString()+' から)':''));
+$('window').title='total_requests などは起動から、hosts[] と clients[] は状態ファイルに残る通算です';
+renderSettings(s.settings);
+tx('reqtotal','累計 '+fmtNum(s.total_requests)+' 要求');tx('bytestotal','累計 '+fmtBytes(s.bytes_forwarded));tx('active',fmtNum(s.active_connections));
+var dn=dnsStats(s,dnsSum);
+tx('dnsmiss',dn.rate==null?'–':dn.rate.toFixed(1)+'%');
+$('dnsmiss').title=dn.failed==null?'ミス率 = misses ÷ (hits + misses)。ミスの 1 回だけが OS に問い合わせます'
+:'ミス率 = 名前解決に成功したミス ÷ (hits + stale_hits + 成功したミス)。名前解決に失敗した試みのミス '+fmtNum(dn.failed)+' 回 (/history の dns_fail_misses の割合) は数えません。失敗も入れると '+(dn.raw_rate==null?'–':dn.raw_rate.toFixed(1)+'%');
+var dp=['ミス '+fmtNum(dn.misses)+' / '+fmtNum(dn.lookups),'ミス 1 回 '+fmtMs(dn.avg)];
+if(dn.failed)dp.push('うち失敗 '+fmtNum(dn.failed));
+if(dn.refreshes!=null)dp.push('先回り '+fmtNum(dn.refreshes)+' 回');
+if(dn.warm!=null)dp.push('warm '+fmtNum(dn.warm)+' 件'+(dn.warmsecs?' ('+dn.warmsecs+' s)':''));
+if(dn.negative)dp.push('失敗の再利用 '+fmtNum(dn.negative));
+if(dn.stale)dp.push('古い答え '+fmtNum(dn.stale));
+if(dn.reffail!=null)dp.push('引き直しの失敗 '+fmtNum(dn.reffail));
+if(dn.reflate!=null)dp.push('遅れ '+fmtNum(dn.reflate));
+if(dn.refms!=null&&dn.refreshes)dp.push('引き直し 1 回 '+fmtMs(dn.refms/dn.refreshes)+(dn.refmax==null?'':' (最大 '+fmtMs(dn.refmax)+')'));
+dp.push('表 '+fmtNum(dn.entries)+' 件'+(dn.ttl==null?'':' (TTL '+dn.ttl+' s'+(dn.negttl==null?'':' / 失敗 '+dn.negttl+' s')+')'));
+tx('dnsdetail',dp.join(' · '));
+var mk=dnsMissKinds(s);
+ih('st-dnskind',mk?stackHtml(mk.rows,mk.total,fmtNum):'');
+ih('lg-dnskind',mk?legendHtml(mk.rows,function(r){return esc(r.name)+' '+fmtNum(r.avg)}):'');
+tx('dnskindhint',mk?'ミス '+fmtNum(mk.total)+' 回の内訳 · cold = 初めて / expired = TTL 切れ / warm_stale = 先回りが間に合わなかった / negative = 失敗の再利用':'ミスの種類 (dns.misses_by_kind) を記録していません');
+renderCpu(s);
+var pk=peak(hist,span5(),'active_max','active'),cp=['上限 '+lim(s.max_conns),'山 '+(pk==null?'–':fmtNum(pk))+' (直近 5 分)','503 '+fmtNum(s.rejected_overload)];
+if(s.evicted_idle!=null)cp.push('追い出し '+fmtNum(s.evicted_idle));
+tx('connlimit',cp.join(' · '));$('connlimit').title='上限に当たった接続は 503 で断ります (断った数が 503)';
+var fcls=barClass(pct(pk,s.max_conns));$('connlimit').style.color=fcls?'var(--'+fcls+')':'';
+tx('threads','スレッド '+fmtNum(s.live_threads)+' / '+lim(s.max_threads)+' (空き '+fmtNum(s.idle_threads)+(s.queued_jobs?' · 待ち '+fmtNum(s.queued_jobs):'')+') · 接続上限 '+lim(s.max_conns)+(s.fds?' · fd '+fmtNum(s.fds)+' / '+fmtNum(s.max_fds)+' · プロセス全体 '+fmtNum(s.threads)+' スレッド':''));
+var o=s.origin_connections||{};tx('origins','オリジン接続 新規 '+fmtNum(o.new)+' / 再利用 '+fmtNum(o.reused));
+var hk=hitKpi(s);tx('hitratio',hk.pct==null?'–':hk.pct.toFixed(1)+'%');tx('hitdetail',hk.detail);
+var m=c.memory||{},d=c.disk||{};
+ih('memkpi',fmtBytes(m.used_bytes)+'<small>/ '+fmtBytes(m.limit_bytes)+'</small>');setBar('membar',pct(m.used_bytes,m.limit_bytes));
+tx('memhint',fmtNum(m.entries)+' 件 · 予約 '+fmtBytes(m.reserved_bytes)+' · 余白 '+fmtBytes(m.keep_free_bytes));
+ih('diskkpi',fmtBytes(d.used_bytes)+'<small>/ '+fmtBytes(d.limit_bytes)+'</small>');setBar('diskbar',pct(d.used_bytes,d.limit_bytes));
+tx('diskhint',fmtNum(d.entries)+' 件 · 予約 '+fmtBytes(d.reserved_bytes)+' · 割当 '+(d.quota_mode||'')+(d.quota_bytes?' '+fmtBytes(d.quota_bytes):'')+(d.entry_limit_bytes&&d.entry_limit_bytes!==d.limit_bytes?' · 実データ上限 '+fmtBytes(d.entry_limit_bytes):''));
+var sys=c.system||{},rows=[['保存',c.stores],['追い出し',c.evictions],['再検証',c.revalidations],['裏側の再検証',c.background_revalidations+' (進行中 '+c.revalidating+')'],['期限切れをそのまま配信',c.stale_served+(c.stale_during_revalidation!=null?' (再検証中 '+c.stale_during_revalidation+')':'')],['同時ミスの合流',c.coalesced+' (進行中 '+c.inflight+')'],['入場制御で見送り (初回)',c.admission_rejected],['キャッシュから配信',fmtBytes(c.bytes_served)],['RSS',fmtBytes(sys.process_rss_bytes)],['cgroup',cgroupMemText(sys)],['ホストのメモリ',sys.mem_total_bytes?(sys.mem_used_percent+'% 使用 / '+fmtBytes(sys.mem_total_bytes)):'–'],['メモリ圧迫',sys.mem_pressure?'あり':'なし']];
+var names=causes.length?causes:CAUSES,byCause=names.map(function(){return 0});
+(s.hosts||[]).forEach(function(h){(h.errors_by_cause||[]).forEach(function(v,i){byCause[i]+=v})});
+var shown=names.map(function(n,i){return byCause[i]?n+' '+fmtNum(byCause[i]):null}).filter(Boolean);
+rows.push(['エラーの原因 (通算)',shown.length?shown.join(' · '):'なし']);
+tb('cachetbl',rows.map(function(r){return'<tr><td style="font-family:inherit">'+r[0]+'</td><td>'+(r[1]==null?'–':r[1])+'</td></tr>'}).join(''));
+var sk=$('hostsort').value,all=(s.hosts||[]).slice();
+all.sort(function(a,b){if(sk==='p95')return(b.p95_ms||0)-(a.p95_ms||0);if(sk==='errors')return(b.requests?b.errors/b.requests:0)-(a.requests?a.errors/a.requests:0)||b.errors-a.errors;if(sk==='dns')return(b.dns_ms_sum||0)-(a.dns_ms_sum||0)||(b.dns_misses||0)-(a.dns_misses||0);if(sk==='slow')return(b.avg_ms||0)-(a.avg_ms||0);if(sk==='bytes')return b.bytes-a.bytes;return b.requests-a.requests});
+tb('hosts',all.slice(0,20).map(function(h){var hr=(h.hits+h.misses)>0?h.hits/(h.hits+h.misses)*100:null,er=h.requests?h.errors/h.requests*100:0;
+var lat=h.timed?fmtMs(h.p50_ms)+' / <span style="color:'+latColor(h.p95_ms)+'">'+fmtMs(h.p95_ms)+'</span>':'–';
+var dns=h.dns_misses?fmtMs(h.dns_ms_sum/h.dns_misses):'–',conn=h.timed?fmtMs(h.connect_ms_sum/h.timed):'–';
+var fam=(h.v4_wins||h.v6_wins)?fmtNum(h.v4_wins)+' / '+fmtNum(h.v6_wins):'–';
+return'<tr><td title="'+esc(h.host)+'">'+esc(h.host)+'</td><td>'+fmtNum(h.requests)+'</td><td>'+fmtNum(h.hits)+'</td><td>'+fmtNum(h.misses)+'</td><td>'+fmtNum(h.bypass)+'</td><td>'+fmtNum(h.errors)+'</td><td>'+fmtNum(h.blocked)+'</td><td>'+fmtBytes(h.bytes)+'</td><td>'+(hr==null?'<span class="tag">素通し</span>':hr.toFixed(0)+'%<span class="mini"><i style="width:'+hr+'%"></i></span>')+'</td><td>'+lat+'</td><td title="名前解決 (ミス 1 回) / 接続 1 回">'+dns+' / '+conn+'</td><td>'+fam+'</td><td style="color:'+(er>=5?'var(--bad)':er>0?'var(--warn)':'inherit')+'">'+(h.requests?er.toFixed(1)+'%':'–')+'</td></tr>'}).join('')||emptyRow(13,'まだ要求がありません'));
+var csort=$('clientsort').value,cl=(s.clients||[]).slice(),nowS=Math.floor(Date.now()/1000);
+cl.sort(function(a,b){if(csort==='bytes')return b.bytes-a.bytes;if(csort==='blocked')return b.blocked-a.blocked||b.requests-a.requests;if(csort==='last_seen')return b.last_seen-a.last_seen;return b.requests-a.requests});
+tb('clients',cl.slice(0,20).map(function(c){var lat=c.timed?fmtMs(c.p50_ms)+' / '+fmtMs(c.p95_ms):'–';
+return'<tr><td>'+esc(c.client)+'</td><td>'+fmtNum(c.requests)+'</td><td>'+fmtNum(c.hits)+'</td><td>'+fmtNum(c.bypass)+'</td><td>'+fmtNum(c.errors)+'</td><td style="color:'+(c.blocked?'var(--warn)':'inherit')+'">'+fmtNum(c.blocked)+'</td><td>'+fmtBytes(c.bytes)+'</td><td>'+lat+'</td><td title="'+new Date(c.last_seen*1000).toLocaleString()+'">'+ago(Math.max(0,nowS-c.last_seen))+'</td></tr>'}).join('')||emptyRow(9,'まだ要求がありません'));
+var bl=s.blocklist||{};tx('blocklist',bl.entries?'ブロックリスト '+fmtNum(bl.entries)+' 件 · 拒否 '+fmtNum(bl.blocked)+(bl.error?' · エラーあり':''):'');
+$('blocklist').title=bl.error||'';
+var ov=bl.overrides||[];ih('boverrides',ov.length?'上書き: '+ov.map(function(o){return'<code>'+esc(o.host)+'</code> '+(o.action==='block'?'拒否':'許可')+(o.expires?' (~'+new Date(o.expires*1000).toLocaleString()+')':' (無期限)')}).join(' · '):'');
 }
 function renderBad(){
-  tb('bad',badHosts(badLists,causes.length?causes:CAUSES,10).map(function(r){
-    return'<tr><td title="'+esc(r.host)+'">'+esc(r.host)+'</td><td>'+fmtNum(r.requests)+'</td><td style="color:'+(r.errors?'var(--bad)':'inherit')+'">'+fmtNum(r.errors)+'</td><td class="wrap">'+esc(r.causes.join(' · ')||'–')+'</td><td>'+fmtMs(r.dns_avg)+'</td><td>'+fmtMs(r.dns_sum)+'</td><td>'+fmtMs(r.conn_avg)+'</td></tr>'
-  }).join('')||emptyRow(7,badLists[0]||badLists[1]?'エラーも遅い名前解決もありません':'読み込み中…'));
+tb('bad',badHosts(badLists,causes.length?causes:CAUSES,10).map(function(r){
+return'<tr><td title="'+esc(r.host)+'">'+esc(r.host)+'</td><td>'+fmtNum(r.requests)+'</td><td style="color:'+(r.errors?'var(--bad)':'inherit')+'">'+fmtNum(r.errors)+'</td><td class="wrap">'+esc(r.causes.join(' · ')||'–')+'</td><td>'+fmtMs(r.dns_avg)+'</td><td>'+fmtMs(r.dns_sum)+'</td><td>'+fmtMs(r.conn_avg)+'</td></tr>'
+}).join('')||emptyRow(7,badLists[0]||badLists[1]?'エラーも遅い名前解決もありません':'読み込み中…'));
 }
 function renderErrors(j){
-  tb('errors',errorRows(j,20).map(errorRowHtml).join('')||emptyRow(8,'エラーはまだありません'));
-  tx('errhint','覚えているのは '+fmtNum(j&&j.kept)+' 件 / 上限 '+fmtNum(j&&j.capacity)+' · 起動からの通算 '+fmtNum(j&&j.recorded)+' 件 (プロセスのメモリだけ。再起動で消えます)');
+tb('errors',errorRows(j,20).map(errorRowHtml).join('')||emptyRow(8,'エラーはまだありません'));
+tx('errhint','覚えているのは '+fmtNum(j&&j.kept)+' 件 / 上限 '+fmtNum(j&&j.capacity)+' · 起動からの通算 '+fmtNum(j&&j.recorded)+' 件 (プロセスのメモリだけ。再起動で消えます)');
 }
 function renderConns(j){
-  var c=connRows(j,50);
-  tb('conns',c.rows.map(function(r){
-    var st=r.state==='relaying'?'var(--ok)':r.state==='parked'?'var(--muted)':r.state==='queued'?'var(--warn)':'inherit';
-    return'<tr><td>'+fmtNum(r.id)+'</td><td>'+esc(r.client)+'</td><td title="'+esc(r.target||'')+'">'+esc(r.target||'–')+'</td><td>'+esc(r.kind)+'</td><td style="color:'+st+'">'+esc(r.state)+'</td><td>'+ago(+r.age_secs||0)+'</td><td>'+fmtBytes(+r.bytes||0)+'</td><td>'+(r.rate_bps==null?'–':(+r.rate_bps>0?fmtBytes(+r.rate_bps)+'/s':'0'))+'</td><td>'+fmtNum(r.fds)+'</td></tr>'
-  }).join('')||emptyRow(9,c.lite?'lite プロファイルでは記録しません':'接続はありません'));
-  var parts=['開いている '+fmtNum(c.count)+' 本','トンネル '+fmtNum(c.kinds.connect)+' / keep-alive '+fmtNum(c.kinds.http),'転送 '+fmtBytes(c.bytes)];
-  Object.keys(c.states).sort().forEach(function(k){parts.push(k+' '+fmtNum(c.states[k]))});
-  tx('connhint',parts.join(' · '));
-  var idle=idleTunnels(j,300,20);
-  tb('idleconns',idle.rows.map(function(r){
-    var rv=r.revents?((r.revents.client||'–')+' / '+(r.revents.origin||'–')):'–';
-    return'<tr><td>'+fmtNum(r.id)+'</td><td title="'+esc(r.target||'')+'">'+esc(r.target||'–')+'</td><td>'+ago(+r.age_secs||0)+'</td><td style="color:var(--warn)">'+ago(+r.idle_secs||0)+'</td><td>'+fmtBytes(+r.bytes||0)+'</td><td>'+(r.half_closed?esc(r.half_closed)+' ('+ago(+r.half_closed_secs||0)+')':'–')+'</td><td style="color:'+(r.spins?'var(--bad)':'inherit')+'">'+fmtNum(+r.spins||0)+'</td><td>'+esc(rv)+'</td><td>'+fmtNum(+r.tid||0)+'</td></tr>';
-  }).join('')||emptyRow(9,idle.lite?'lite プロファイルでは記録しません':'300 秒以上動いていないトンネルはありません (idle_secs を持たない版では記録していません)'));
-  tx('idleconnhint','トンネル '+fmtNum(idle.tunnels)+' 本のうち '+fmtNum(idle.count)+' 本が '+idle.secs+' 秒以上 1 バイトも動いていません · 空回り '+fmtNum(idle.spins)+' (0 のまま '+fmtNum(idle.quiet)+' 本) · 半閉じ '+fmtNum(idle.half_closed)+' 本 · 空回りが 0 なら「待っている」、増え続けるなら「回っている」');
+var c=connRows(j,50);
+tb('conns',c.rows.map(function(r){
+var st=r.state==='relaying'?'var(--ok)':r.state==='parked'?'var(--muted)':r.state==='queued'?'var(--warn)':'inherit';
+return'<tr><td>'+fmtNum(r.id)+'</td><td>'+esc(r.client)+'</td><td title="'+esc(r.target||'')+'">'+esc(r.target||'–')+'</td><td>'+esc(r.kind)+'</td><td style="color:'+st+'">'+esc(r.state)+'</td><td>'+ago(+r.age_secs||0)+'</td><td>'+fmtBytes(+r.bytes||0)+'</td><td>'+(r.rate_bps==null?'–':(+r.rate_bps>0?fmtBytes(+r.rate_bps)+'/s':'0'))+'</td><td>'+fmtNum(r.fds)+'</td></tr>'
+}).join('')||emptyRow(9,c.lite?'lite プロファイルでは記録しません':'接続はありません'));
+var parts=['開いている '+fmtNum(c.count)+' 本','トンネル '+fmtNum(c.kinds.connect)+' / keep-alive '+fmtNum(c.kinds.http),'転送 '+fmtBytes(c.bytes)];
+Object.keys(c.states).sort().forEach(function(k){parts.push(k+' '+fmtNum(c.states[k]))});
+tx('connhint',parts.join(' · '));
+var idle=idleTunnels(j,300,20);
+tb('idleconns',idle.rows.map(function(r){
+var rv=r.revents?((r.revents.client||'–')+' / '+(r.revents.origin||'–')):'–';
+return'<tr><td>'+fmtNum(r.id)+'</td><td title="'+esc(r.target||'')+'">'+esc(r.target||'–')+'</td><td>'+ago(+r.age_secs||0)+'</td><td style="color:var(--warn)">'+ago(+r.idle_secs||0)+'</td><td>'+fmtBytes(+r.bytes||0)+'</td><td>'+(r.half_closed?esc(r.half_closed)+' ('+ago(+r.half_closed_secs||0)+')':'–')+'</td><td style="color:'+(r.spins?'var(--bad)':'inherit')+'">'+fmtNum(+r.spins||0)+'</td><td>'+esc(rv)+'</td><td>'+fmtNum(+r.tid||0)+'</td></tr>';
+}).join('')||emptyRow(9,idle.lite?'lite プロファイルでは記録しません':'300 秒以上動いていないトンネルはありません (idle_secs を持たない版では記録していません)'));
+tx('idleconnhint','トンネル '+fmtNum(idle.tunnels)+' 本のうち '+fmtNum(idle.count)+' 本が '+idle.secs+' 秒以上 1 バイトも動いていません · 空回り '+fmtNum(idle.spins)+' (0 のまま '+fmtNum(idle.quiet)+' 本) · 半閉じ '+fmtNum(idle.half_closed)+' 本 · 空回りが 0 なら「待っている」、増え続けるなら「回っている」');
 }
 function fmtMs(ms){return ms==null?'–':ms>=1000?(ms/1000).toFixed(1)+' s':Math.round(ms)+' ms'}
 // 段階は 1 ms を切ることが多い (loopback では全部そう) ので、細かい方は桁を残す
 function fmtMsFine(ms){return ms==null?'–':ms>=1000?(ms/1000).toFixed(2)+' s':ms>=10?Math.round(ms)+' ms'
-  :ms>0?(ms<1?ms.toFixed(3):ms.toFixed(2))+' ms':'0'}
+:ms>0?(ms<1?ms.toFixed(3):ms.toFixed(2))+' ms':'0'}
 function latColor(ms){return ms>=2000?'var(--bad)':ms>=500?'var(--warn)':'inherit'}
 function bl(a){var h=$('bhost').value.trim();if(h)runAct('/blocklist?host='+encodeURIComponent(h)+(a?'&action='+a:''),1)}
 [['bcheck',''],['ballow','allow'],['bblock','block'],['bclear','clear']].forEach(function(p){on(p[0],'click',function(){bl(p[1])})});
@@ -1047,63 +1047,63 @@ function versionLabel(s){return(s&&s.version||'')+(s&&s.build?' ('+s.build+')':'
 // (`settings.invalid` / `unknown`。T28.6) を 1 つ 1 行で出す (知らない鍵は綴りの近い候補つき。T29.27)。
 // DOM に触らない (check-dashboard.js が動かす)
 function settingsLines(st){
-  var parts=[];if(!st)return parts;
-  if(st.error)parts.push('<b>.env の解釈に失敗</b>: '+esc(st.error)+' (前の設定を維持)');
-  if(st.restart_required&&st.restart_required.length)parts.push('<b>再起動が必要</b>: '+st.restart_required.map(function(k){return'<code>'+esc(k)+'</code>'}).join(' ')+' が変更されました');
-  (st.invalid||[]).forEach(function(v){parts.push('<b>読めない値</b>: <code>'+esc(v.key)+'='+esc(v.value)+'</code> (既定のまま動いています)')});
-  (st.unknown||[]).forEach(function(u){parts.push('<b>知らない鍵</b>: <code>'+esc(u.key)+'</code>'+(u.suggest?' (もしかして <code>'+esc(u.suggest)+'</code>)':'')+' (読んでいません)')});
-  return parts;
+var parts=[];if(!st)return parts;
+if(st.error)parts.push('<b>.env の解釈に失敗</b>: '+esc(st.error)+' (前の設定を維持)');
+if(st.restart_required&&st.restart_required.length)parts.push('<b>再起動が必要</b>: '+st.restart_required.map(function(k){return'<code>'+esc(k)+'</code>'}).join(' ')+' が変更されました');
+(st.invalid||[]).forEach(function(v){parts.push('<b>読めない値</b>: <code>'+esc(v.key)+'='+esc(v.value)+'</code> (既定のまま動いています)')});
+(st.unknown||[]).forEach(function(u){parts.push('<b>知らない鍵</b>: <code>'+esc(u.key)+'</code>'+(u.suggest?' (もしかして <code>'+esc(u.suggest)+'</code>)':'')+' (読んでいません)')});
+return parts;
 }
 function renderSettings(st){
-  var el=$('settings');if(!st){el.hidden=true;return}
-  var parts=settingsLines(st);
-  if(!parts.length){el.hidden=true;return}
-  var when=st.last_reload?new Date(st.last_reload*1000).toLocaleTimeString():'';
-  parts.push('<span class="hint">'+esc(st.path||'.env')+' · 再読込 '+st.reloads+' 回'+(when?' · 最終 '+when:'')+' · 検知 '+esc(st.watch)+'</span>');
-  el.className='banner'+(st.error?' bad':'');el.innerHTML=parts.join('<br>');el.hidden=false;
+var el=$('settings');if(!st){el.hidden=true;return}
+var parts=settingsLines(st);
+if(!parts.length){el.hidden=true;return}
+var when=st.last_reload?new Date(st.last_reload*1000).toLocaleTimeString():'';
+parts.push('<span class="hint">'+esc(st.path||'.env')+' · 再読込 '+st.reloads+' 回'+(when?' · 最終 '+when:'')+' · 検知 '+esc(st.watch)+'</span>');
+el.className='banner'+(st.error?' bad':'');el.innerHTML=parts.join('<br>');el.hidden=false;
 }
 function fetchJson(u){return fetch(u,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json()})}
 // 非表示タブでのポーリング停止と、前の fetch 完了前の多重発火防止 (T45.70)
 function makePoller(fn){
-  var inFlight=false,pending=false;
-  function run(force){
-    var manual=force===true;
-    if(!manual&&($('pause').checked||document.hidden))return;
-    if(inFlight){if(manual)pending=true;return}
-    inFlight=true;pending=false;
-    var done=function(){inFlight=false;if(pending){pending=false;run(true)}};
-    try{Promise.resolve(fn()).then(done,done)}catch(e){inFlight=false;pending=false;throw e}
-  }
-  return run;
+var inFlight=false,pending=false;
+function run(force){
+var manual=force===true;
+if(!manual&&($('pause').checked||document.hidden))return;
+if(inFlight){if(manual)pending=true;return}
+inFlight=true;pending=false;
+var done=function(){inFlight=false;if(pending){pending=false;run(true)}};
+try{Promise.resolve(fn()).then(done,done)}catch(e){inFlight=false;pending=false;throw e}
+}
+return run;
 }
 var pollNear=makePoller(function(){
-  return fetchJson('/recent?rtt_client=lt100&n=500').then(function(j){nearWait=nearWaitKpi(j)}).catch(function(){nearWait=null})});
+return fetchJson('/recent?rtt_client=lt100&n=500').then(function(j){nearWait=nearWaitKpi(j)}).catch(function(){nearWait=null})});
 var pollStatus=makePoller(function(){
-  return fetchJson('/status').then(function(s){renderStatus(s);ok(true,'更新 '+new Date().toLocaleTimeString())}).catch(function(e){ok(false,'取得失敗: '+e.message)})});
+return fetchJson('/status').then(function(s){renderStatus(s);ok(true,'更新 '+new Date().toLocaleTimeString())}).catch(function(e){ok(false,'取得失敗: '+e.message)})});
 // 「悪いホスト」は /hosts (旧版は /status へフォールバック) を 30 秒ごと (T46.68)
 var pollBad=makePoller(function(){
-  var ps=['errors','dns'].map(function(k,i){
-    return fetchJson('/hosts?sort='+k+'&limit=50').catch(function(){return fetchJson('/status?sort='+k)})
-      .then(function(s){badLists[i]=s.hosts||[];renderBad()}).catch(function(){});
-  });
-  ps.push(fetchJson('/history?summary=1&since=restart').then(function(j){dnsSum=j}).catch(function(){}));
-  return Promise.all(ps)});
+var ps=['errors','dns'].map(function(k,i){
+return fetchJson('/hosts?sort='+k+'&limit=50').catch(function(){return fetchJson('/status?sort='+k)})
+.then(function(s){badLists[i]=s.hosts||[];renderBad()}).catch(function(){});
+});
+ps.push(fetchJson('/history?summary=1&since=restart').then(function(j){dnsSum=j}).catch(function(){}));
+return Promise.all(ps)});
 var pollSlo=makePoller(function(){
-  return fetchJson('/slo?days=7').then(renderSlo).catch(function(){$('slocard').hidden=true})});
+return fetchJson('/slo?days=7').then(renderSlo).catch(function(){$('slocard').hidden=true})});
 var pollRecent=makePoller(function(){
-  return Promise.all([
-    fetchJson('/errors?n=20').then(renderErrors).catch(function(){}),
-    fetchJson('/connections').then(renderConns).catch(function(){})])});
+return Promise.all([
+fetchJson('/errors?n=20').then(renderErrors).catch(function(){}),
+fetchJson('/connections').then(renderConns).catch(function(){})])});
 var pollEvents=makePoller(function(){return fetchJson('/events?n=200').then(renderEvents).catch(function(){})});
 var pollProfile=makePoller(function(){
-  return fetchJson('/profile?res='+($('range').value==='5'?5:60)).then(renderProfile).catch(function(){})});
+return fetchJson('/profile?res='+($('range').value==='5'?5:60)).then(renderProfile).catch(function(){})});
 var pollHistory=makePoller(function(){return fetchJson('/history?res='+$('range').value).then(function(h){
-  interval=h.interval_secs||5;bounds=h.bounds_ms||[];causes=h.causes||[];hist=toSamples(h);
-  kern=toKernel(h);redraw()}).catch(function(){})});
+interval=h.interval_secs||5;bounds=h.bounds_ms||[];causes=h.causes||[];hist=toSamples(h);
+kern=toKernel(h);redraw()}).catch(function(){})});
 try{var savedRange=localStorage.getItem('range');if(savedRange)$('range').value=savedRange}catch(e){}
 on('range','change',function(){
-  try{localStorage.setItem('range',$('range').value)}catch(e){}
-  hist=[];kern=[];pollHistory(true);pollProfile(true);
+try{localStorage.setItem('range',$('range').value)}catch(e){}
+hist=[];kern=[];pollHistory(true);pollProfile(true);
 });
 function runAct(u,refresh){fetchJson(u).then(function(j){tx('out',JSON.stringify(j,null,2));if(refresh)pollStatus(true)}).catch(function(e){tx('out',e.message)})}
 on('f-lookup','submit',function(e){e.preventDefault();var u=$('url').value.trim();if(u)runAct('/lookup?url='+encodeURIComponent(u))});
@@ -1114,10 +1114,10 @@ var resumeTimers=[];
 function clearResume(){while(resumeTimers.length)clearTimeout(resumeTimers.pop())}
 // タブ復帰時は主要口先行・重い口をずらして同時 4 本以下へ平準化 (T46.68)
 function pollAll(){
-  clearResume();
-  pollStatus();pollHistory();pollRecent();
-  resumeTimers.push(setTimeout(pollBad,250));
-  resumeTimers.push(setTimeout(function(){pollProfile();pollSlo();pollEvents();pollNear()},500));
+clearResume();
+pollStatus();pollHistory();pollRecent();
+resumeTimers.push(setTimeout(pollBad,250));
+resumeTimers.push(setTimeout(function(){pollProfile();pollSlo();pollEvents();pollNear()},500));
 }
 if(document.addEventListener)document.addEventListener('visibilitychange',function(){if(document.hidden)clearResume();else pollAll()});
 pollAll();setInterval(pollNear,30000);setInterval(pollEvents,30000);setInterval(pollStatus,2000);setInterval(pollHistory,5000);setInterval(pollBad,30000);setInterval(pollRecent,5000);setInterval(pollProfile,30000);setInterval(pollSlo,30000);

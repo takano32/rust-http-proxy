@@ -89,3 +89,24 @@ fn recent_ip_ring_is_capped_at_recent_ip_cap() {
     assert!(!e.recent_ips.contains(&ip(2)));
     assert!(e.recent_ips.contains(&ip(RECENT_IP_CAP as u8 + 2)));
 }
+
+/// T51.3: 8 IP を返す回転 CDN (例: login.live.com) が 2 プール (計 16 IP) を交互に返しても
+/// `RECENT_IP_CAP` (16) 内に収まり、`unchanged_streak` が 0 リセットされずバックオフが効く。
+#[test]
+fn t51_3_eight_ip_rotating_cdn_hits_overlap_backoff() {
+    let t0 = Instant::now();
+    let pool_a: Vec<IpAddr> = (1..=8).map(ip).collect();
+    let pool_b: Vec<IpAddr> = (9..=16).map(ip).collect();
+    let mut e = Entry::empty(t0, None);
+    e.apply_refresh(pool_a.clone(), t0);
+    // 2 回目: 完全に別プール B -> 初回は未知なので streak = 0、ただし A+B の 16 IP が履歴に残る
+    e.apply_refresh(pool_b.clone(), t0 + Duration::from_secs(45));
+    assert_eq!(e.unchanged_streak, 0);
+    assert_eq!(e.recent_ips.len(), 16);
+    // 3 回目: プール A へ戻る -> 履歴と重なるため streak = 1 へ伸びる
+    e.apply_refresh(pool_a, t0 + Duration::from_secs(90));
+    assert_eq!(e.unchanged_streak, 1);
+    // 4 回目: プール B へ戻る -> streak = 2
+    e.apply_refresh(pool_b, t0 + Duration::from_secs(180));
+    assert_eq!(e.unchanged_streak, 2);
+}

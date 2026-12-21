@@ -1,6 +1,6 @@
 [package]
 name = "proxy-web"
-version = "0.46.80"
+version = "0.51.90"
 edition = "2024"
 
 [lib]

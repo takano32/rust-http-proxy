@@ -14,7 +14,7 @@ pub(crate) struct Parts<'a> {
     pub(crate) local_port: u16,
 }
 
-/// accept した 1 本を受けるか ([`admit`] の結果)。
+/// accept した 1 本を受けるか ([`admit()`] の結果)。
 pub(crate) enum Admission {
     /// 受ける。`overflow` は上限の外の枠を使ったとき (T13.2 / T14.13)
     Accept { overflow: Option<OverflowGuard> },

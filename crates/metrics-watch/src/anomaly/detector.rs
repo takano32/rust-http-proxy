@@ -122,7 +122,7 @@ impl Detector {
 
     /// 標本 1 本ぶんを入れて、**変わり目 (立った / 解除された) だけ**を返す。
     ///
-    /// 窓を畳むのは [`summary::of`] (T14.24) で、`/history?summary=1` と同じ切り方
+    /// 窓を畳むのは [`crate::history::summary::of`] (T14.24) で、`/history?summary=1` と同じ切り方
     /// (`since <= t <= until`、5 秒の解像度)。**本番では `h` に今の標本が積まれた
     /// あとに呼ぶ** (履歴スレッドの `push` の直後)。
     ///
@@ -267,7 +267,11 @@ impl Detector {
                 >= w5.web_dns_misses.saturating_mul(DNS_MIN_SLOW_RATIO_PCT)
             && w5.web_dns_miss_avg_ms() >= r.dns_limit
             && w5.web_dns_ms_sum >= DNS_MIN_SUM_MS;
-        hits[I_ERRORS] = errors >= ERRORS_MIN;
+        let attempts = errors
+            .saturating_add(w5.connects())
+            .saturating_add(u64::from(w5.forward.count));
+        hits[I_ERRORS] = errors >= ERRORS_MIN
+            && errors.saturating_mul(100) >= attempts.saturating_mul(ERRORS_MIN_RATIO_PCT);
         hits[I_ACTIVE_HIGH] =
             (self.threshold > 0 && peak >= self.threshold as u64) || r.shot.is_some();
         hits[I_REJECTED] = r.delta.iter().any(|&d| d > 0);

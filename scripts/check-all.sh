@@ -8,6 +8,7 @@
 # 回すもの (この順。名前は `--only` / `--skip` に渡す名前):
 #   ・fmt       cargo fmt --all --check
 #   ・clippy    cargo clippy --workspace --all-targets -- -D warnings      (CI の check と同じ)
+#   ・doc       RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --workspace --no-deps --document-private-items (CI と同じ)
 #   ・docs      scripts/check-docs.sh                                      (最後の行が「差分 0 件。」)
 #   ・dashboard node scripts/check-dashboard.js
 #   ・unittest  python3 -m unittest discover -s scripts
@@ -25,7 +26,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd) || exit 1
 cd "$REPO_ROOT" || exit 1
 
-ALL="fmt clippy docs dashboard unittest versions shellcheck"
+ALL="fmt clippy doc docs dashboard unittest versions shellcheck"
 ONLY=
 SKIP=
 VERBOSE=0
@@ -104,6 +105,11 @@ check_docs() {
 
 step fmt cargo cargo fmt --all --check
 step clippy cargo cargo clippy -q --workspace --all-targets -- -D warnings
+# shellcheck disable=SC2317,SC2329
+check_doc() {
+  RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc -q --workspace --no-deps --document-private-items
+}
+step doc cargo check_doc
 step docs bash check_docs
 step dashboard node node scripts/check-dashboard.js
 step unittest python3 python3 -m unittest discover -s scripts

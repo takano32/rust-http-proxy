@@ -268,3 +268,32 @@ fn t50_2_non_web_port_timeouts_alone_do_not_fire_errors_anomaly() {
         "only 2 web errors should not fire errors anomaly: {fired:?}"
     );
 }
+
+#[test]
+fn t51_1_low_error_ratio_on_high_traffic_suppresses_errors_anomaly() {
+    let h = History::default();
+    let mut d = Detector::new();
+    let (mut t, _) = calm(&h, &mut d, 0, 60);
+    // 5 分窓に 200 本の成功 CONNECT がある高トラフィック下で 5 件のエラー (5/229 = 2.2% < 5%) は立たない
+    let mut fired = Vec::new();
+    for _ in 0..5 {
+        let mut p = connects(t, 40, 10);
+        p.errors = 1;
+        p.errors_by_cause[ErrCause::Timeout as usize] = 1;
+        fired.extend(feed(&h, &mut d, p));
+        t += 5;
+    }
+    assert!(
+        fired.iter().all(|f| f.kind != Kind::Errors),
+        "low error ratio (<5%) should not fire errors anomaly: {fired:?}"
+    );
+    // 同窓でさらにエラーが増え 5% 以上になれば立つ (計 13 件 / (224 + 13) = 5.5%)
+    let mut p = point(t);
+    p.errors = 8;
+    p.errors_by_cause[ErrCause::Timeout as usize] = 8;
+    let fired2 = feed(&h, &mut d, p);
+    assert!(
+        fired2.iter().any(|f| f.kind == Kind::Errors),
+        "error ratio >=5% with >=5 errors must fire: {fired2:?}"
+    );
+}
