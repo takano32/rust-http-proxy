@@ -504,3 +504,19 @@ fn state_names_are_running_then_syscalls_then_sleeping_and_other() {
     assert_eq!(names[NSTATES - 2], "sleeping");
     assert_eq!(names[NSTATES - 1], "other");
 }
+
+#[test]
+fn t53_2_conn_split_rollup_preserves_request_relay_idle_sum() {
+    let mut a = Sample {
+        conn_split: [120, 1_800, 950],
+        ..Default::default()
+    };
+    let b = Sample {
+        conn_split: [80, 1_200, 550],
+        ..Default::default()
+    };
+    a.merge_into(&b);
+    assert_eq!(a.conn_split, [200, 3_000, 1_500]);
+    let total: u64 = a.conn_split.iter().map(|&v| u64::from(v)).sum();
+    assert_eq!(total, 4_700);
+}

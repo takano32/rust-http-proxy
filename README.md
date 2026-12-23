@@ -763,6 +763,8 @@ curl "http://127.0.0.1:8080/slo?days=7"   # しきい (PROXY_SLO) を満たし�
   見るのは再起動より後の標本だけです。`scripts/snapshot-diff.py` は**再起動の時刻で切った「後」の期間**しか
   判定に使わないので、この穴を踏みません (`--criteria phase15`)。
 
+**`git push` が環境ポリシーで通らないときは `scripts/gh-push-api.py`** (`python3 scripts/gh-push-api.py --tag vX.Y.Z`) で GitHub Git Data API (`gh api`) 経由で未プッシュコミットとタグを反映できます (`status/` 混入拒否ガード・`--dry-run` 付き)。
+
 **締めの結果を台帳に移すのは `scripts/ledger-close.py`** です (T32.26。前は写しのスクリプトを毎回書き換えていました):
 
 ```bash

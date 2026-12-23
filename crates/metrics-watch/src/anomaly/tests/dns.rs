@@ -476,3 +476,44 @@ fn t50_3_cold_burst_with_healthy_canary_does_not_fire_dns_slow() {
         "healthy canary + cold burst under 350ms should not fire: {fired:?}"
     );
 }
+
+#[test]
+fn t53_0_healthy_canary_suppresses_mild_dns_slow_noise_but_fires_when_severe() {
+    let run = |avg_ms: u64, canary_ms: u64| -> Vec<Fired> {
+        let h = History::default();
+        let mut d = Detector::new();
+        let (t, _) = calm(&h, &mut d, 0, BASE_SECS);
+        let mut p = connects(t, 2, 10);
+        let misses = 18;
+        p.dns_misses = misses;
+        p.dns_ms_sum = misses * avg_ms;
+        p.web_dns_misses = misses;
+        p.web_dns_ms_sum = misses * avg_ms;
+        p.web_dns_slow_misses = 8;
+        let c = Counters {
+            t,
+            canary_dns_p50_ms: Some(12),
+            canary_dns_latest_ms: Some(canary_ms),
+            dns_cold_misses: 8,
+            dns_expired_misses: 6,
+            ..Counters::default()
+        };
+        let mut out = feed_with(&h, &mut d, p, c);
+        out.retain(|f| f.kind == Kind::DnsSlow);
+        out
+    };
+    assert!(
+        run(128, 12).is_empty(),
+        "canary 12ms + avg 128ms (< 150ms) mild jitter must not fire dns_slow"
+    );
+    assert_eq!(
+        run(200, 12).len(),
+        1,
+        "canary 12ms + avg 200ms (>= 150ms, non-cold-burst) must still fire dns_slow"
+    );
+    assert_eq!(
+        run(128, 60).len(),
+        1,
+        "unhealthy canary (60ms > 30ms) + avg 128ms must still fire dns_slow"
+    );
+}

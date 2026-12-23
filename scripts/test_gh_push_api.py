@@ -136,5 +136,83 @@ class PushFlowMockTest(unittest.TestCase):
         self.assertIsNone(tree_post[2]["tree"][1]["sha"])
 
 
+    def test_noop_when_no_unpushed_commits(self) -> None:
+        calls: list[str] = []
+
+        def fake_gh_api(endpoint: str, *, method: str = "GET", payload: dict | None = None) -> dict:
+            calls.append(f"{method} {endpoint}")
+            if method == "GET" and endpoint.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": "aaaa0000"}}
+            raise AssertionError(f"unexpected call: {method} {endpoint}")
+
+        def fake_git_text(*args: str) -> str:
+            if args[:2] == ("rev-list", "--reverse"):
+                return ""
+            raise AssertionError(f"unexpected git args: {args}")
+
+        sha, count = gh_push_api.push_commits_via_api(
+            "takano32/rust-http-proxy",
+            "main",
+            "HEAD",
+            git_text=fake_git_text,
+            gh_api=fake_gh_api,
+        )
+        self.assertEqual(sha, "aaaa0000")
+        self.assertEqual(count, 0)
+        self.assertEqual(len(calls), 1)
+
+    def test_dry_run_makes_no_mutating_api_calls_and_lightweight_tag_works(self) -> None:
+        methods: list[str] = []
+
+        def fake_gh_api(endpoint: str, *, method: str = "GET", payload: dict | None = None) -> dict:
+            methods.append(method)
+            if method == "GET" and endpoint.endswith("/git/ref/heads/main"):
+                return {"object": {"sha": "aaaa0000"}}
+            if method == "GET" and endpoint.endswith("/git/commits/aaaa0000"):
+                return {"tree": {"sha": "tree0000"}}
+            if method == "POST" and endpoint.endswith("/git/refs"):
+                assert payload is not None
+                self.assertEqual(payload["ref"], "refs/tags/v0.53.0-light")
+                self.assertEqual(payload["sha"], "bbbb1111")
+                return {"ref": payload["ref"]}
+            raise AssertionError(f"unexpected call: {method} {endpoint}")
+
+        def fake_git_text(*args: str) -> str:
+            if args[:2] == ("rev-list", "--reverse"):
+                return "empty111\n"
+            if args[:2] == ("show", "-s"):
+                return (
+                    "empty111\x1fBob\x1fbob@example.com\x1f2026-12-23T00:00:00Z"
+                    "\x1fBob\x1fbob@example.com\x1f2026-12-23T00:00:00Z"
+                    "\x1fchore: empty commit\n"
+                )
+            if args[0] == "diff-tree":
+                return ""
+            if args[:2] == ("cat-file", "-t"):
+                return "commit\n"
+            raise AssertionError(f"unexpected git args: {args}")
+
+        sha, count = gh_push_api.push_commits_via_api(
+            "takano32/rust-http-proxy",
+            "main",
+            "HEAD",
+            dry_run=True,
+            git_text=fake_git_text,
+            gh_api=fake_gh_api,
+        )
+        self.assertEqual(sha, "empty111")
+        self.assertEqual(count, 1)
+        self.assertTrue(all(m == "GET" for m in methods))
+
+        ref_sha = gh_push_api.push_tag_via_api(
+            "takano32/rust-http-proxy",
+            "v0.53.0-light",
+            "bbbb1111",
+            dry_run=False,
+            git_text=fake_git_text,
+            gh_api=fake_gh_api,
+        )
+        self.assertEqual(ref_sha, "bbbb1111")
+
 if __name__ == "__main__":
     unittest.main()

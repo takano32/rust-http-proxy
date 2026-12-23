@@ -207,3 +207,27 @@ pub(crate) fn spawn_connection(
 
 /// accept が失敗したときに次の試行まで待つ時間 (記述子切れでの空回りを止める)。
 pub(crate) const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[cfg(test)]
+mod t53_3_tests {
+    use super::*;
+
+    #[test]
+    fn t53_3_open_guard_burst_acquire_and_silent_drop_releases_all_slots() {
+        let limiter = Limiter::new();
+        {
+            let mut guards = Vec::new();
+            for expected in 1..=4 {
+                let (g, now) = OpenGuard::acquire(Arc::clone(&limiter));
+                assert_eq!(now, expected);
+                guards.push(g);
+            }
+            assert_eq!(limiter.open(), 4);
+        }
+        assert_eq!(
+            limiter.open(),
+            0,
+            "all slots must be released after silent connection drops"
+        );
+    }
+}

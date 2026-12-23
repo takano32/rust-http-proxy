@@ -256,11 +256,16 @@ impl Detector {
         // 100 ms 以上の遅いミスが [`DNS_MIN_SLOW_MISSES`] 回以上あることも要求する (T44.8)
         // canary が健全 (<= 30ms) で新規ドメイン (cold) 主体の窓は、平均 350 ms 未満なら
         // 外部権威サーバーの自然な遅延として dns_slow 誤警報を抑止する (T50.3)。
-        let cold_burst_with_healthy_canary = r.canary_dns_ms.is_some_and(|c| c <= 30)
+        let healthy_canary = r.canary_dns_ms.is_some_and(|c| c <= DNS_HEALTHY_CANARY_MS);
+        let cold_burst_with_healthy_canary = healthy_canary
             && r.dns_cold >= 10
             && r.dns_expired <= 2
             && w5.web_dns_miss_avg_ms() < 350.0;
+        // canary が健全なときの 100〜150 ms 級の軽微な揺らぎは外部権威側の散らばりとして抑止する (T53.0)。
+        let mild_slow_with_healthy_canary =
+            healthy_canary && w5.web_dns_miss_avg_ms() < DNS_HEALTHY_CANARY_MILD_AVG_MS;
         hits[I_DNS_SLOW] = !cold_burst_with_healthy_canary
+            && !mild_slow_with_healthy_canary
             && w5.web_dns_misses >= DNS_MIN_MISSES
             && w5.web_dns_slow_misses >= DNS_MIN_SLOW_MISSES
             && w5.web_dns_slow_misses.saturating_mul(100)

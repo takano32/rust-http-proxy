@@ -49,7 +49,7 @@ default-members = ["."]
 
 [package]
 name = "rust-http-proxy"
-version = "0.52.90"
+version = "0.53.90"
 edition = "2024"
 
 [dependencies]

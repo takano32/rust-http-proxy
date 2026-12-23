@@ -120,6 +120,10 @@ pub(crate) const DNS_MIN_MISSES: u64 = 3;
 pub(crate) const DNS_MIN_SLOW_MISSES: u64 = 5;
 /// (2) かつ、成功した Web ミスのうち 100 ms 以上の遅いミスがこの割合 (%) 以上のときだけ (T46.13)。
 pub(crate) const DNS_MIN_SLOW_RATIO_PCT: u64 = 30;
+/// (2) `canary` がこの ms 以下ならリゾルバ健全とみなす上限 (T50.3・T53.0)。
+pub(crate) const DNS_HEALTHY_CANARY_MS: u64 = 30;
+/// (2) `canary` 健全時に軽微な冷え込み (`100〜150 ms`) で `dns_slow` 誤警報を抑止する平均上限 (ms。T53.0)。
+pub(crate) const DNS_HEALTHY_CANARY_MILD_AVG_MS: f64 = 150.0;
 /// (2) かつ、5 分の窓のミスの**合計**がこの ms 以上のときだけ (T22.2)。
 ///
 /// T21.3 (serve-stale) で `expired` のミスが減り、窓に残るのは初めて引く名前 (`cold`) の

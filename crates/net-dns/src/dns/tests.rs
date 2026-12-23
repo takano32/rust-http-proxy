@@ -584,3 +584,37 @@ fn t52_3_recent_ip_cap_16_mixed_v4_v6_saturation_and_overlap_backoff() {
         "OVERLAP_BACKOFF_CAP=3 must cap rotating CDN TTL at 8x (480s)"
     );
 }
+
+#[test]
+fn t53_1_dual_stack_rotating_cdn_hits_backoff_cap_and_resets_on_disjoint() {
+    let now = Instant::now();
+    let mut e = Entry::empty(now, None);
+    let set_a = vec![
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 1)),
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 2)),
+        IpAddr::V6(std::net::Ipv6Addr::new(0x2603, 0x1027, 0, 0, 0, 0, 0, 1)),
+    ];
+    let set_b = vec![
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 2)),
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 3)),
+        IpAddr::V6(std::net::Ipv6Addr::new(0x2603, 0x1027, 0, 0, 0, 0, 0, 2)),
+    ];
+    let set_c = vec![
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 3)),
+        IpAddr::V4(std::net::Ipv4Addr::new(20, 190, 159, 4)),
+        IpAddr::V6(std::net::Ipv6Addr::new(0x2603, 0x1027, 0, 0, 0, 0, 0, 1)),
+    ];
+    e.apply_refresh(set_a.clone(), now);
+    for round in [set_b, set_c, set_a] {
+        assert!(e.apply_refresh(round, now));
+    }
+    assert_eq!(e.unchanged_streak, super::entry::OVERLAP_BACKOFF_CAP);
+    assert_eq!(
+        super::entry::effective_ttl(Duration::from_secs(60), e.unchanged_streak),
+        Duration::from_secs(480)
+    );
+    // 完全に別プールへ切り替わった場合は即座に基本 TTL (streak=0) へ戻る
+    let disjoint = vec![IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 99))];
+    assert!(e.apply_refresh(disjoint, now));
+    assert_eq!(e.unchanged_streak, 0);
+}
