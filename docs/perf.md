@@ -460,18 +460,18 @@ T16.99 の数字 (`conn` 役 0.0013 コア、`dns_warm_max` 15、`warm_evicted` 
 `scripts/testdata/deployed-2026-11-28-profile_hourly.json` (4.1 KiB。T41.0) は、0.40.0 の締めの「後」の `/profile?res=60` (2026-11-28、1,440 標本) を窓の頭から 1 時間ずつ 24 に束ね、役割ごとの `cpu_us` と標本の数・要求の数・全体の `cpu_us` だけを残したものです (スレッドの名前・状態の内訳・段の時間は入れていません)。判定表 `T41` の暇なときの費用の行は窓の全体の和しか読まないので、0.40.0 の締めの行 (時間で決まる役割で 1.03 倍、T36 の読み方なら 1.13 倍) と、役割の分け方の根拠の相関を、上の 2 日の写しと合わせて試験 (`scripts/test_snapshot_criteria_t41.py`) が出し直します。
 `scripts/testdata/deployed-2026-12-07-conn_split.json`・`deployed-2026-12-09-conn_split.json`・`deployed-2026-12-11-conn_split.json` (57〜113 KiB。T43.2) は、0.41.2 の 2 回の停止の隣の `/profile?res=60` (2026-12-07 の 12.1 時間と 2026-12-09 の 24 時間) と、0.42.0 の締めの `/profile?res=60` (2026-12-11 の 24 時間) から、判定表 `T43` の `conn` 役の CPU の行が読む数字 (標本ごとの時刻・要求の数・全体の `cpu_us`・connect の段の `relay` の数と和・`conn` 役と `history` 役の CPU と標本の数・`conn_split`) と、隣のスナップショットの `/history` の名前解決の失敗の数だけを抜いたものです (スレッドの名前・状態の内訳・ほかの段・接続元・宛先は入れていません)。0.42.0 の締め (1.020 倍で満たした。`T41` の読み方は 1.167 倍の判定できず) と、帯の根拠の同じ版の別の日 (0.79 倍・1.26 倍) と、空きを秒で割る根拠を、試験 (`scripts/test_snapshot_criteria_t43.py`) が出し直します。
 
-**いまの数字は 2026-12-23、tokyo (`tokyo.sorahost.net:60357`) に 0.52.90 をデプロイして 14.8 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
+**いまの数字は 2026-12-24、tokyo (`tokyo.sorahost.net:60357`) に 0.53.90 をデプロイして 12.3 時間の実測**です ([`docs/status.md`](status.md) の「デプロイ先の現在地」と同じ版。
 `scripts/check-docs.sh` のいまの数字の版の検査が見ます。T32.28)。出どころはスナップショット 1 枚 (`scripts/collect-deployed.sh --closeout tokyo.sorahost.net:60357 status/tokyo`
-が取った `status/tokyo/2026-12-23T060439Z-snapshot.json`)。版は `0.52.90+7b6e82b6` (2026-12-22 15:13:46Z 起動、途中再起動 0 回) です。
-数字の本文と判定 (既定 `T48` で**満たした 15 / 16・届かず 0・判定できず 1** (`conn` 役 CPU 1.160 倍は同じ版の日ごとのぶれ帯内)、本体リグレッション無し) は [`docs/tasks/T52.md`](tasks/T52.md) の 0.52.90 14.8 時間締め実測にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
+が取った `status/tokyo/2026-12-23T210546Z-snapshot.json`)。版は `0.53.90+89b484a6` (2026-12-23 08:47:09Z 起動、途中再起動 0 回) です。
+数字の本文と判定 (既定 `T48` で**満たした 14 / 16・届かず 1・判定できず 1**。届かず `時間で決まる裏の役割` 1.16 倍と判定できず `無言の再起動` はいずれも既存 `emergency_flush` 85% 閾値 vs キャッシュ自動予算 90% 上限の不整合による 30 秒連打が同一原因、T53 本体リグレッション無し・`T54.0` へ起票) は [`docs/tasks/T53.md`](tasks/T53.md) の 0.53.90 12.3 時間締め実測にあり、[`docs/status.md`](status.md) の「デプロイ先の現在地」はそこを指しています (T28.21 で、締めのたびに表を書き写すのをやめました)。**スナップショットはリポジトリに入れません** (利用者の閲覧先ホストと接続元 IP が並びます)。
 
-| 項目 | tokyo (0.52.90、14.8 時間) |
+| 項目 | tokyo (0.53.90、12.3 時間) |
 |---|---|
-| 要求 | 21,128 本 (0.396 /s)・転送 823.1 MiB。接続元は全部 `10.255.0.1` (手前の NAT) |
-| CPU | 役割ごとの CPU は schedstat の ns。`conn` CPU (`T48`) **1.160 倍** (秒ベース 1.160、同じ版の日ごとぶれ帯 1.1〜1.3 倍の内)、時間で決まる裏の役割 173 → 178 us/秒 (1.03 倍)、cgroup 2,617 us/要求 (0.0010 コア・絞り 0.0%) |
-| エラー | CONNECT 確立 − RTT の p95 は +0.1 ms (p50 20.0 / p95 292.0 ms、取り分 -1.3 ms)。`/log` error 0 行、`local` 403 0 件、`known_peer_web_errors` **`0.00000`** (0/17,095、T38.1 `0.00000`)、`errors` anomaly **0 件** (`0.000 件/時`、T52.1 で完全解消)、`dns_slow` anomaly 1 件 (`0.067 件/時`、成功ミス平均 99 ms < 500 ms)、`dns-refresh` 合計 158.3 回/時 (前 33.4h 比 1.03 倍、最大ホスト `login.microsoftonline.com` 12.0 回/時)、`stale_retries` 0.00% (0/1,262) |
-| メモリ | RSS 23.8 MiB (`rss_anon` 19.7 MB / `stacks_resident` 1.6 MB)。キャッシュ予算 201.7 MiB、`cgroup` 32.6 MiB (回収不可 28.7 MiB)。heap の残りの増えは **+1.5 MB** (`malloc_trim` 18 回で 42.4 MB 返却) |
-| 断った要求 | 何も送らずに閉じた接続は `silent_closes` 1,025 本、`rejected_requests` 4 本 (`request_line` 2・`method` 1・`header_timeout` 1) |
+| 要求 | 24,029 本 (0.549 /s)・転送 2.8 GiB。接続元は全部 `10.255.0.1` (手前の NAT) |
+| CPU | 役割ごとの CPU は schedstat の ns。`conn` CPU (`T48`) **`0.428` 倍** (要求 62.3 us・中継 11.4 us/MiB・空き 392.1 us/成功要求、秒ベース 1.059 倍)、時間で決まる裏の役割 169 → 197 us/秒 (1.16 倍、`cache-probe` 24 → 53 us/秒 = 2.24 倍が主因)、cgroup 2,152 us/要求 (0.0012 コア・絞り 0.0%) |
+| エラー | CONNECT 確立 − RTT の p95 は +0.3 ms (p50 129.0 / p95 265.0 ms、取り分 -0.8 ms)。`/log` error 0 行、`local` 403 0 件、`known_peer_web_errors` **`0.00005`** (1/21,408、T38.1 `0.00000`)、`origin_connections.pool` 命中率 **75.15%** (127/169)、`dns-refresh` 合計 188.9 回/時 (前 17.5h 比 1.17 倍、最大ホスト `login.microsoftonline.com` 11.5 回/時)、`stale_retries` 0.00% (0/1,495)、`/events` anomaly 0 件 (16:48:20Z 以降は `pressure` 512 件でリング占有) |
+| メモリ | RSS 211.0 MiB (`rss_anon` 216.0 MB / `stacks_resident` 1.0 MB、うち `cache.memory` 186.9 MiB / 77 件)。キャッシュ予算 198.6 MiB、`cgroup` 223.8 MiB (回収不可 219.7 MiB / 256 MiB)。heap の残りの増えは **+1.7 MB** (`malloc_trim` 14 回で 34.1 MB 返却) |
+| 断った要求 | 何も送らずに閉じた接続は `silent_closes` 354 本 (690.2 本/24h)、`rejected_requests` 4 本 (`request_line` 4) |
 
 - **利用者の待ちは実質 1 RTT** で、コードで縮められる所はほぼ残っていません (T14.99 の結論のまま。2026-10-25 の洗い出しでも同じ)。待ちの尾・失敗・`dns_slow` のほとんどは、死んだメールサーバーへの総当たりという使われ方です。
 - **接続元が全部 `10.255.0.1` に見えます** (手前の NAT の内側の番地)。tokyo では接続元ごとの上限・許可・追跡は効きません。
