@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-server"
-version = "0.54.90"
+version = "0.55.90"
 dependencies = [
  "proxy-base",
  "proxy-blocklist",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "rust-http-proxy"
-version = "0.54.90"
+version = "0.55.90"
 dependencies = [
  "proxy-endpoints",
  "proxy-run",

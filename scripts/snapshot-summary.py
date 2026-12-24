@@ -69,13 +69,22 @@ def emergency_flush_excerpt(d, sr):
         return {}
     ev_rows = (part(d, "events").get("events") or [])
     log_rows = (part(d, "log").get("lines") or [])
+    silent_times = [s["at"] for s in sr["silent"] if isinstance(s.get("at"), (int, float))]
+    latest_silent = max(silent_times) if silent_times else None
+    lo = (latest_silent - EMERGENCY_LOG_LOOKBACK_SECS) if latest_silent is not None else None
+
+    def _in_window(ts):
+        if latest_silent is None:
+            return True
+        return isinstance(ts, (int, float)) and lo <= ts <= latest_silent
+
     flushes = []
     seen = set()
     for e in ev_rows:
         if not isinstance(e, dict):
             continue
         text = e.get("text") or ""
-        if EMERGENCY_FLUSH_MARK in text:
+        if EMERGENCY_FLUSH_MARK in text and _in_window(e.get("at")):
             key = (e.get("at"), text)
             if key not in seen:
                 seen.add(key)
@@ -84,7 +93,7 @@ def emergency_flush_excerpt(d, sr):
         if not isinstance(row, dict):
             continue
         msg = row.get("msg") or ""
-        if EMERGENCY_FLUSH_MARK in msg:
+        if EMERGENCY_FLUSH_MARK in msg and _in_window(row.get("at")):
             key = (row.get("at"), msg)
             if key not in seen:
                 seen.add(key)
@@ -94,11 +103,8 @@ def emergency_flush_excerpt(d, sr):
         return {}
 
     # 無言の再起動の直前 (LOOKBACK 以内かつ <= silent_at) のログ末尾を最大 EMERGENCY_LOG_TAIL_LIMIT 件抜く
-    silent_times = [s["at"] for s in sr["silent"] if isinstance(s.get("at"), (int, float))]
     tail_logs = []
-    if silent_times:
-        latest_silent = max(silent_times)
-        lo = latest_silent - EMERGENCY_LOG_LOOKBACK_SECS
+    if latest_silent is not None:
         candidates = [
             row for row in log_rows
             if isinstance(row, dict)

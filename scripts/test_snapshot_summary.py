@@ -1128,6 +1128,22 @@ class EmergencyFlushExcerptTest(unittest.TestCase):
             out = run([paths["a"]])
         self.assertNotIn("### 異常終了直前の退避", out)
 
+    def test_stale_prior_boot_emergency_flush_is_excluded(self):
+        snap = self._base_snapshot(silent=True, with_flush=False)
+        t = snap["taken_at"]
+        snap["events"]["events"].append({
+            "at": t - 10800,
+            "kind": "pressure",
+            "text": "emergency flush (cgroup 85%): stale prior boot line",
+        })
+        snap["log"]["lines"] = [
+            r for r in snap["log"]["lines"] if "emergency flush" not in r["msg"]
+        ]
+        with written(a=snap) as paths:
+            out = run([paths["a"]])
+        self.assertNotIn("stale prior boot line", out)
+        self.assertNotIn("### 異常終了直前の退避", out)
+
     def test_silent_restart_without_emergency_flush_record_stays_quiet(self):
         snap = self._base_snapshot(silent=True, with_flush=False)
         snap["log"]["lines"] = [r for r in snap["log"]["lines"] if "emergency flush" not in r["msg"]]
