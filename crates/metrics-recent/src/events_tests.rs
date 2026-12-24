@@ -198,3 +198,31 @@ fn a_full_ring_fits_in_96_kib() {
     let bytes: usize = events.iter().map(|e| e.to_json().len() + 1).sum();
     assert!(bytes <= 96 * 1024, "{} B", bytes);
 }
+
+/// T54.2: 緊急退避の `pressure` が連続しても 1 時間に 1 件までに抑えられ、起動 `start` が残る。
+#[test]
+fn t54_2_emergency_pressure_is_rate_limited_to_preserve_lifecycle_events() {
+    let _g = guard();
+    push(EventKind::Start, "boot v0.54.90");
+    let slot = AtomicU64::new(u64::MAX);
+    let mut written = 0usize;
+    for _ in 0..600 {
+        if note_emergency_pressure_at(&slot, 500_000, "emergency flush (cgroup 92%)") {
+            written += 1;
+        }
+    }
+    assert_eq!(written, 1, "同一時間内は 1 件だけに畳み込まれる");
+    assert!(note_emergency_pressure_at(
+        &slot,
+        500_001,
+        "emergency flush (cgroup 93%)"
+    ));
+    let (events, _) = select(0, 10);
+    assert_eq!(events.len(), 3);
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == EventKind::Start && e.text == "boot v0.54.90"),
+        "起動 start イベントがリングに残る"
+    );
+}

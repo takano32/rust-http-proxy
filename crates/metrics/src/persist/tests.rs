@@ -222,10 +222,15 @@ fn emergency_flush_persists_memory_breakdown_and_log_tail_across_abrupt_restart(
         None,
         "平常時は発火しない"
     );
+    assert_eq!(
+        memory_danger_from(Some(219 << 20), Some(256 << 20), 0.0, 0.0),
+        None,
+        "T54.0: キャッシュ自動予算 (90%) 内側の 85.5% では発火しない"
+    );
     assert!(
-        memory_danger_from(Some(220 << 20), Some(256 << 20), 0.0, 0.0)
+        memory_danger_from(Some(236 << 20), Some(256 << 20), 0.0, 0.0)
             .is_some_and(|r| r.contains("cgroup")),
-        "85% 以上で発火"
+        "92% 以上で発火"
     );
     assert!(
         memory_danger_from(None, None, 12.5, 0.0).is_some_and(|r| r.contains("psi some")),
@@ -272,4 +277,23 @@ fn emergency_flush_persists_memory_breakdown_and_log_tail_across_abrupt_restart(
     );
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(crate::persist_recent::path_next_to(&path));
+}
+
+/// T54.0: 緊急退避のクールダウンは指数バックオフで伸び、上限 1,800 秒で頭打ちになる。
+#[test]
+fn t54_0_emergency_cooldown_backs_off_exponentially_to_cap() {
+    assert_eq!(emergency_cooldown_secs(0), 30);
+    assert_eq!(emergency_cooldown_secs(1), 60);
+    assert_eq!(emergency_cooldown_secs(2), 120);
+    assert_eq!(emergency_cooldown_secs(3), 240);
+    assert_eq!(emergency_cooldown_secs(4), 480);
+    assert_eq!(emergency_cooldown_secs(5), 960);
+    assert_eq!(emergency_cooldown_secs(6), 1_800);
+    assert_eq!(emergency_cooldown_secs(20), EMERGENCY_MAX_COOLDOWN_SECS);
+    const {
+        assert!(
+            EMERGENCY_MEM_PCT > 90,
+            "キャッシュ自動予算上限 (90%) を厳密に上回ること"
+        );
+    }
 }

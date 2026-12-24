@@ -459,3 +459,23 @@ fn staged_disk_ballast_ceiling_is_capped_when_cold() {
     );
     assert_eq!(disk_reserve_ceiling(Reserve::Off, MIB, 5, 1, false), 0);
 }
+
+/// T54.1: 256 MiB cgroup では `cgroup_keep_free` が 10% (25.6 MiB) の安全床を保ち、
+/// 自動予算の天井 (90%) が緊急退避閾値 (92%) を下回る。
+#[test]
+fn t54_1_cgroup_256mib_keeps_ten_percent_headroom_below_emergency_threshold() {
+    let limit = 256 * MIB;
+    let mut mg = margins();
+    let mut m = mem(64 * GIB, 16 * GIB);
+    m.cgroups.push(cgroup(limit, 32 * MIB, None));
+    let b = mem_budget_for(&m, 0, 100, &mut mg, 1_000);
+    let expected_keep = limit / 10;
+    assert_eq!(b.cgroup_keep_free, expected_keep);
+    assert!(
+        b.cap <= limit - expected_keep,
+        "cap {} must leave >= 10% headroom in 256 MiB cgroup",
+        b.cap
+    );
+    let ceiling_pct = (limit - expected_keep) * 100 / limit;
+    assert_eq!(ceiling_pct, 90);
+}

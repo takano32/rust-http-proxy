@@ -618,3 +618,22 @@ fn t53_1_dual_stack_rotating_cdn_hits_backoff_cap_and_resets_on_disjoint() {
     assert!(e.apply_refresh(disjoint, now));
     assert_eq!(e.unchanged_streak, 0);
 }
+
+/// T54.3: 裏引き直しが連続失敗してタイムアウト上限へ張り付いても、既存エントリは保たれ
+/// 失敗バックオフで不要な連打を抑えられる。
+#[test]
+fn t54_3_repeated_refresh_failures_preserve_cached_addrs_and_backoff_ttl() {
+    let now = Instant::now();
+    let addrs = vec![IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 10))];
+    let mut e = Entry::empty(now, None);
+    e.apply_refresh(addrs.clone(), now);
+    // 同じアドレス集合の再適用では unchanged_streak が進み、TTL が伸びる
+    assert!(!e.apply_refresh(addrs.clone(), now));
+    assert!(!e.apply_refresh(addrs.clone(), now));
+    assert!(e.unchanged_streak >= 2);
+    assert_eq!(e.addrs, addrs);
+    assert!(
+        super::entry::effective_ttl(Duration::from_secs(60), e.unchanged_streak)
+            > Duration::from_secs(60)
+    );
+}

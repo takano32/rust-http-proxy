@@ -304,6 +304,24 @@ pub fn note_state_file(path: &std::path::Path, what: &str, err: &std::io::Error)
     );
 }
 
+/// 緊急メモリ退避の `pressure` 出来事を **1 時間に 1 回まで**に抑えて記録する (T54.2)。
+///
+/// 圧迫が長時間続いても 512 枠の `/events` リングを `pressure` で埋め尽くさず、
+/// 起動 `start`・`shutdown`・`anomaly` の履歴を押し出さないようにする。
+pub fn note_emergency_pressure(text: &str) {
+    static LAST_HOUR: AtomicU64 = AtomicU64::new(u64::MAX);
+    note_emergency_pressure_at(&LAST_HOUR, crate::cache::now_epoch() / 3600, text);
+}
+
+fn note_emergency_pressure_at(slot: &AtomicU64, hour: u64, text: &str) -> bool {
+    if once_per_hour_at(slot, hour) {
+        push(EventKind::Pressure, text);
+        true
+    } else {
+        false
+    }
+}
+
 /// [`poll`] が覚えている前回の状態 (0 = まだ見ていない / 偽、1 = 真)。
 static LAST_V4_FIRST: AtomicU8 = AtomicU8::new(0);
 static LAST_PRESSURE: AtomicU8 = AtomicU8::new(0);

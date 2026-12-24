@@ -92,6 +92,8 @@ pub struct Store {
     table_writes: AtomicU64,
     /// 直近の緊急退避時刻 (epoch 秒。連打防止用。T45.73)
     last_emergency_at: AtomicU64,
+    /// 連続した緊急退避回数 (指数バックオフ用。T54.0)
+    emergency_streak: AtomicU64,
 }
 
 impl Store {
@@ -174,6 +176,7 @@ impl Store {
             tables: Mutex::new(tables),
             table_writes: AtomicU64::new(0),
             last_emergency_at: AtomicU64::new(0),
+            emergency_streak: AtomicU64::new(0),
         });
         Ok((store, loaded))
     }
@@ -333,12 +336,19 @@ impl Store {
         cache: &Cache,
         now_secs: u64,
     ) -> Option<usize> {
-        let reason = memory_danger_reason(cache)?;
+        let Some(reason) = memory_danger_reason(cache) else {
+            self.emergency_streak.store(0, Ordering::Relaxed);
+            return None;
+        };
         let last = self.last_emergency_at.load(Ordering::Relaxed);
-        if now_secs.saturating_sub(last) < EMERGENCY_COOLDOWN_SECS {
+        let streak = self.emergency_streak.load(Ordering::Relaxed);
+        let cooldown = emergency_cooldown_secs(streak);
+        if last > 0 && now_secs.saturating_sub(last) < cooldown {
             return None;
         }
         self.last_emergency_at.store(now_secs, Ordering::Relaxed);
+        self.emergency_streak
+            .store(streak.saturating_add(1), Ordering::Relaxed);
         Some(self.emergency_flush(metrics, cache, &reason))
     }
 
@@ -346,10 +356,10 @@ impl Store {
     pub fn emergency_flush(&self, metrics: &Metrics, cache: &Cache, reason: &str) -> usize {
         let breakdown = format_memory_breakdown(cache, metrics);
         log_warn!(None, "emergency flush ({}): {}", reason, breakdown);
-        crate::events::push(
-            crate::events::EventKind::Pressure,
-            &format!("emergency flush ({}): {}", reason, breakdown),
-        );
+        crate::events::note_emergency_pressure(&format!(
+            "emergency flush ({}): {}",
+            reason, breakdown
+        ));
         let written = self.write_recent(metrics);
         if let Some(r) = self.recent.as_ref() {
             let _ = r.sync_data();
@@ -509,14 +519,26 @@ pub fn start(path: PathBuf, metrics: &Arc<Metrics>) -> Option<(Arc<Store>, JoinH
     Some((store, handle))
 }
 
-/// OOM 直前退避を発火する cgroup メモリ使用率閾値 (%) (T45.73)。
-pub const EMERGENCY_MEM_PCT: u64 = 85;
+/// OOM 直前退避を発火する cgroup メモリ使用率閾値 (%) (T45.73 / T54.0)。
+///
+/// キャッシュ自動予算の上限 (cgroup の `keep_free = 10%` → 90%) より高く置き、
+/// 定常的なキャッシュ満杯だけで緊急退避が連打されないようにする。
+pub const EMERGENCY_MEM_PCT: u64 = 92;
 /// OOM 直前退避を発火する PSI memory some avg10 閾値 (%) (T45.73)。
 pub const EMERGENCY_PSI_SOME: f64 = 10.0;
 /// OOM 直前退避を発火する PSI memory full avg10 閾値 (%) (T45.73)。
 pub const EMERGENCY_PSI_FULL: f64 = 2.0;
-/// 緊急退避の連打を抑えるクールダウン間隔 (秒。T45.73)。
+/// 緊急退避の連打を抑える初回のクールダウン間隔 (秒。T45.73 / T54.0)。
 pub const EMERGENCY_COOLDOWN_SECS: u64 = 30;
+/// 連続緊急退避時の最大クールダウン間隔 (秒。30 分。T54.0)。
+pub const EMERGENCY_MAX_COOLDOWN_SECS: u64 = 1_800;
+
+/// 連続発火回数に応じた指数バックオフ付きクールダウン間隔 (秒。T54.0)。
+pub fn emergency_cooldown_secs(streak: u64) -> u64 {
+    EMERGENCY_COOLDOWN_SECS
+        .saturating_mul(1u64 << streak.min(6))
+        .min(EMERGENCY_MAX_COOLDOWN_SECS)
+}
 
 mod memory;
 #[cfg(test)]

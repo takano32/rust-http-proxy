@@ -97,3 +97,36 @@ fn t52_2_peer_closed_entry_is_discarded_and_live_sibling_hits() {
     assert_eq!(st.hits, 1);
     assert_eq!(st.misses, 0);
 }
+
+/// T54.4: 高再利用パターン (命中 75% 相当) でも期限切れ・先閉じ破棄とヒット計上が一致する。
+#[test]
+fn t54_4_high_reuse_pool_accounts_hits_misses_and_discards() {
+    let pool = Pool::new(2, Duration::from_secs(60));
+    let origin = "http://reuse.test:80";
+    // 3 ヒット
+    for _ in 0..3 {
+        let (c, _s) = super::tests::pair();
+        pool.put(
+            origin,
+            BufReader::new(OriginStream::Plain(c)),
+            Duration::from_secs(5),
+        );
+        assert!(pool.get(origin, Duration::from_secs(5)).is_some());
+    }
+    // 1 ミス (相手側クローズ済みのみ)
+    let (dead_c, dead_s) = super::tests::pair();
+    pool.put(
+        origin,
+        BufReader::new(OriginStream::Plain(dead_c)),
+        Duration::from_secs(5),
+    );
+    drop(dead_s);
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(pool.get(origin, Duration::from_secs(5)).is_none());
+
+    let st = pool.stats();
+    assert_eq!(st.hits, 3);
+    assert_eq!(st.misses, 1);
+    assert_eq!(st.discard_peer_closed, 1);
+    assert!((st.hit_ratio() - 0.75).abs() < 1e-9);
+}

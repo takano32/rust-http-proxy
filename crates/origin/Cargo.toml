@@ -1,6 +1,6 @@
 [package]
 name = "proxy-origin"
-version = "0.52.90"
+version = "0.54.90"
 edition = "2024"
 
 [lib]
